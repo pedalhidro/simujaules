@@ -108,13 +108,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # backend/.cargo/config.toml builds with target-cpu=native, and without
+      # --target that applies to host artefacts too, so the cached target/
+      # (the serde_derive proc-macro dylib included) only runs on a CPU with
+      # the same instruction set. A cache saved on one runner model crashed
+      # rustc with SIGILL on another and blocked a deploy (2026-12-05), so
+      # the key carries a hash of the CPU's feature flags: a different CPU
+      # misses the cache and builds from scratch.
+      - name: CPU identity for the cargo cache
+        id: cpu
+        run: echo "isa=$(grep -m1 '^flags' /proc/cpuinfo | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             backend/target
-          key: cargo-backend-${{ runner.os }}-${{ hashFiles('backend/Cargo.lock') }}
+          key: cargo-backend-${{ runner.os }}-${{ steps.cpu.outputs.isa }}-${{ hashFiles('backend/Cargo.lock') }}
       - name: Build the native backend
         run: cargo build --release
         working-directory: backend
