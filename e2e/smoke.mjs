@@ -1399,6 +1399,34 @@ async function groupGraph(browser, port, F) {
       for (const rc of NET_REFS) await clickCell(page, rc);
       return { refs: (await uiText(page, ["ref-display"]))["ref-display"], ...(await g("n-density")) };
     });
+    // Pair flow and the segment search are raster-engine features. In graph
+    // mode the app must say so (v88) — a note under the pair-flow option, and
+    // a segment-search message that names graph mode — never run a search on
+    // a field the map is not showing, and never start a worker.
+    await step("n.graph-pairflow-says-so", async () => {
+      await setChecked(page, "want-pairflow", true);
+      const shown = (id) => page.evaluate((id) => {
+        const el = document.getElementById(id);
+        return !!el && el.offsetParent !== null && el.textContent.trim().length > 1;
+      }, id);
+      if (!(await shown("pair-graph-note"))) throw new Error("no graph-mode note under the pair-flow option");
+      const run = await runGraphCompute(page);
+      const picker = await page.evaluate(() => document.getElementById("passes-source-row").style.display !== "none");
+      if (picker) throw new Error("the channel picker is shown for a graph-mode result");
+      const c0 = await page.evaluate(() => window.__smoke.created);
+      await clickId(page, "maxseg-run");
+      await page.waitForFunction(() => /1B/.test(document.getElementById("maxseg-meta").textContent), null, { timeout: STEP_TIMEOUT, polling: 50 });
+      const c1 = await page.evaluate(() => window.__smoke.created);
+      if (c1 !== c0) throw new Error(`the segment search started ${c1 - c0} worker(s) on a graph-mode result`);
+      const ui = await uiText(page, ["maxseg-meta", "pair-graph-note"]);
+      // Off again when graph mode goes off; back on with it.
+      await setChecked(page, "vec-graph-mode", false);
+      const hidden = !(await shown("pair-graph-note"));
+      await setChecked(page, "vec-graph-mode", true);
+      if (!hidden || !(await shown("pair-graph-note"))) throw new Error("the note does not follow the graph-mode checkbox");
+      await setChecked(page, "want-pairflow", false);
+      return { ...run, ...ui };
+    });
     await step("n.graph-path", async () => {
       await setChecked(page, "want-density", false);
       await setSrcDst(page, NET_SRC, NET_DST);

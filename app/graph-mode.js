@@ -75,6 +75,12 @@ export function syncGraphModeUI() {
       else { delete row.dataset.i18nTitle; row.title = ""; }
     }
   }
+  // Pair flow (2B) is an output of the raster engines: a graph-mode run
+  // ignores the option. The checkbox keeps its state (it applies again when
+  // graph mode goes off); a note under it says the run will not compute it,
+  // instead of the run dropping it silently (v88).
+  const pairNote = document.getElementById("pair-graph-note");
+  if (pairNote) pairNote.style.display = graph ? "" : "none";
   // Compare: stays available — graph mode does run the comparison now.
   const cmp = document.getElementById("vec-compare");
   if (cmp) {
