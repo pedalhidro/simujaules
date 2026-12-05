@@ -13,6 +13,82 @@ import {
 import { formatEnergy, formatSci } from "./estimate.js";
 import { COLORMAPS, colormap, routeColour } from "./colormaps.js";
 
+// ---- Passes channel (v86) ---------------------------------------------------
+// A density run with the pair-flow option carries up to two more fields the
+// passes layer can show instead of the usual density (#passes-source):
+//   "pairs"  — the trips between references that fit the pair budget, along
+//              their routes (share of those trips per cell): importance;
+//   "latent" — compare runs only: the trips the network does not serve and the
+//              terrain would, along their terrain routes: latent demand.
+// "all" (default) is the density of every route to every reachable cell.
+// The picker is a view choice over cached arrays — never a recompute.
+// Returns { kind, field } for the pair channels, or null for "all".
+export function displayedPairChannel(r = state.lastResult) {
+  // A graph-mode result on screen is not this raster result's to restyle.
+  if (state.lastGraphResult && graphModeActive()) return null;
+  const pf = r && r.pairFlow;
+  if (!pf) return null;
+  const sel = document.getElementById("passes-source")?.value || "all";
+  if (sel === "pairs" && pf.importance) return { kind: "pairs", field: pf.importance };
+  if (sel === "latent" && pf.latent) return { kind: "latent", field: pf.latent };
+  return null;
+}
+
+// The field the passes layer is showing right now — what the max-density
+// segment search (3C.c) runs on, so "find segment" always answers for the
+// channel on screen. Mirrors rerenderCachedResult's selection.
+export function displayedPassesField(r = state.lastResult) {
+  if (!r) return null;
+  const pair = displayedPairChannel(r);
+  if (pair) return { kind: pair.kind, field: pair.field };
+  const energySel = document.getElementById("energy-source")?.value || "constrained";
+  if (r.passesAlt && energySel === "unconstrained" && r.passesAlt.unconstrained) {
+    return { kind: "all", field: r.passesAlt.unconstrained };
+  }
+  return { kind: "all", field: r.passes };
+}
+
+// Show the picker only when the cached result has pair-flow fields, offer
+// "latent" only when it exists, and write the counts line under it.
+export function syncPassesSourceUI() {
+  const row = document.getElementById("passes-source-row");
+  const sel = document.getElementById("passes-source");
+  const metaEl = document.getElementById("pairflow-meta");
+  if (!row || !sel) return;
+  // Nothing to pick while a graph-mode result is the one on screen (the
+  // raster result it replaced may still be cached).
+  const pf = (state.lastGraphResult && graphModeActive())
+    ? null : (state.lastResult && state.lastResult.pairFlow);
+  if (!pf) {
+    row.style.display = "none";
+    sel.value = "all";
+    if (metaEl) metaEl.textContent = "";
+    return;
+  }
+  row.style.display = "";
+  const latentOpt = sel.querySelector('option[value="latent"]');
+  if (latentOpt) latentOpt.hidden = latentOpt.disabled = !pf.latent;
+  if (sel.value === "latent" && !pf.latent) sel.value = "all";
+  if (!metaEl) return;
+  // Live references that can be a trip's origin AND destination: K·(K−1) is
+  // the ceiling the counts are read against.
+  const total = pf.refs * (pf.refs - 1);
+  const pct = (n) => (total > 0 ? (100 * n / total).toFixed(1) : "0.0");
+  const lines = [
+    t(pf.onNetwork ? "pair.meta_net" : "pair.meta_terrain",
+      pf.pairs.toLocaleString(), formatEnergy(pf.budget), pct(pf.pairs), pf.refs),
+  ];
+  if (pf.latent) {
+    lines.push(t("pair.meta_latent", pf.pairsLatent.toLocaleString(),
+                 formatEnergy(pf.budget / pf.slack), formatEnergy(pf.budget), pct(pf.pairsLatent)));
+  }
+  if (pf.popM != null && pf.refs > 0) {
+    lines.push(t("pair.meta_people", Math.round(pf.popM / pf.refs).toLocaleString()));
+  }
+  if (pf.truncated) lines.push(`<span style="color:#ffb86b">${t("pair.meta_truncated", formatEnergy(pf.eMax))}</span>`);
+  metaEl.innerHTML = lines.join("<br/>");
+}
+
 // Re-render the cached energy + passes overlays with the currently-selected
 // colormap. Called from renderResult (after a compute), from the colormap
 // selector, and from any of the per-field range inputs.
@@ -37,15 +113,23 @@ export function rerenderCachedResult() {
   const energy = (r.energyAlt && energySel !== "constrained" && r.energyAlt[energySel])
     ? r.energyAlt[energySel]
     : r.energy;
-  const dualPasses = energySel === "difference" && r.passes && r.passesAlt?.unconstrained;
+  // A pair-flow channel (#passes-source) replaces the passes field whatever
+  // the scenario picker says — it is one field, so never the dual view.
+  const pairCh = displayedPairChannel(r);
+  const dualPasses = !pairCh && energySel === "difference" && r.passes && r.passesAlt?.unconstrained;
   // Network-constrained if this result carries a compare (energyAlt ⇒ a network
   // was used) OR the network is currently constraining the grid. (energySel alone
   // is "constrained" by default even for a plain terrain compute — the old bug.)
   const networkUsed = !!r.energyAlt || networkConstraintActive();
-  applyDensityChannelGroups(energySel, networkUsed, dualPasses);
-  const passes = (r.passesAlt && energySel === "unconstrained" && r.passesAlt.unconstrained)
-    ? r.passesAlt.unconstrained
-    : r.passes;
+  // The tweak controls sit under the group of what is shown: the latent
+  // demand is a terrain field, the within-budget trips ride the run's grid.
+  applyDensityChannelGroups(
+    pairCh ? (pairCh.kind === "latent" ? "unconstrained" : "constrained") : energySel,
+    networkUsed, dualPasses);
+  const passes = pairCh ? pairCh.field
+    : (r.passesAlt && energySel === "unconstrained" && r.passesAlt.unconstrained)
+      ? r.passesAlt.unconstrained
+      : r.passes;
 
   // -- Energy layer. In density mode this is the per-cell mean energy
   // across reference points (Infinity where unreachable from every ref);
@@ -136,7 +220,9 @@ export function rerenderCachedResult() {
       usePercentileBounds: true,
       percentiles: [10, 90],
       maxAboveMin: true,
-      densityNormalize: true, // counts → density units (matches multi-ref density)
+      // counts → density units (matches multi-ref density). A pair-flow
+      // channel is already a share of trips: shown as is.
+      densityNormalize: !pairCh,
       userMin: readRangeInput("passes-vmin", null),
       userMax: readRangeInput("passes-vmax", null),
       gamma: Number.isFinite(gamma) ? gamma : 1,

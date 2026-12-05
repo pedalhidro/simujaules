@@ -1127,6 +1127,10 @@ const drop = (o, ...keys) => { const r = { ...o }; for (const k of keys) delete 
 const NET_SRC = [60, 50];          // snaps onto the network
 const NET_DST = [130, 190];
 const NET_REFS = [[40, 45], [50, 195], [90, 95], [160, 50], [165, 195], [130, 140]];
+// Trip budget (kJ) for m.net-density-pairflow: splits the 30 trips between
+// these references into some that fit on the network, some that fit only
+// over the terrain, and some that fit neither way.
+const PAIR_BUDGET = "40";
 
 // (Re)place source + destination. Toggling density mode drops src/dst, so the
 // first click after it sets the SOURCE; verify both displays.
@@ -1190,6 +1194,84 @@ async function groupNet(browser, port, F) {
       const run = await runCompute(page);
       const kpi = await uiText(page, ["kpi-out1", "kpi-out2", "kpi-meta", "kpi-warn"]);
       return { refs, ...run, kpi, ...drop(await singleDigest(page, "m-density"), "_buf") };
+    });
+    // Pair flow (v86) on a density COMPARE run: the trips between references
+    // that fit a budget, summed along their routes (importance), and the
+    // trips only the terrain allows (latent demand). Both scenarios then
+    // carry the accessibility matrix, so 3B also reads the terrain. The
+    // channel picker is a view over cached arrays; the segment search runs on
+    // the channel shown. Restores the plain density state afterwards.
+    await step("m.net-density-pairflow", async () => {
+      await setChecked(page, "vec-compare", true);
+      await setChecked(page, "want-pairflow", true);
+      await setValue(page, "pair-budget", PAIR_BUDGET);
+      await setValue(page, "pair-slack", "1.1");
+      const run = await runCompute(page);
+      if (/wasm/i.test(run.status)) throw new Error("a pair-flow run must stay on the JS engine: " + run.status);
+      const ui = await uiText(page, ["pairflow-meta", "kpi-terrain", "kpi-out2", "kpi-meta"]);
+      const picker = await page.evaluate(() => ({
+        shown: document.getElementById("passes-source-row").style.display !== "none",
+        latent: !document.querySelector('#passes-source option[value="latent"]').disabled,
+        terrainShown: document.getElementById("kpi-terrain").style.display !== "none",
+      }));
+      if (!picker.shown || !picker.latent || !picker.terrainShown) throw new Error("pair-flow UI not shown: " + JSON.stringify(picker));
+      // The highlighted numbers, whatever the language: trips within the
+      // budget on the network, then the latent ones; in 3B the last two are
+      // the network's share of the terrain's reach and the recoverable trips.
+      const spans = (id) => page.evaluate((id) => [...document.querySelectorAll(`#${id} span.v`)].map((e) => e.textContent), id);
+      const num = (x) => parseFloat(String(x).replace(/[^\d.]/g, ""));
+      const flow = (await spans("pairflow-meta")).map(num);
+      const pairs = NET_REFS.length * (NET_REFS.length - 1);
+      if (!(flow[0] > 0 && flow[0] < pairs)) throw new Error(`the budget should split the ${pairs} trips: ` + ui["pairflow-meta"]);
+      if (!(flow[1] > 0 && flow[0] + flow[1] <= pairs)) throw new Error("no latent demand on this fixture: " + ui["pairflow-meta"]);
+      // The network can only cost reach: it delivers ≤ 100 % of the terrain's,
+      // and with slack > 1 the latent trips are among the recoverable ones.
+      const terr = (await spans("kpi-terrain")).map(num);
+      const eff = terr[terr.length - 2], recoverable = terr[terr.length - 1];
+      if (!(eff > 0 && eff <= 100)) throw new Error("network efficiency out of range: " + ui["kpi-terrain"]);
+      // Channel picker: three different overlays, no worker.
+      const views = {};
+      const c0 = await page.evaluate(() => window.__smoke.created);
+      for (const v of ["pairs", "latent", "all"]) {
+        await setValue(page, "passes-source", v);
+        await waitIdle(page);
+        views[v] = (await mapDigest(page, { compact: true })).images;
+      }
+      const c1 = await page.evaluate(() => window.__smoke.created);
+      if (c1 !== c0) throw new Error(`channel picker spawned ${c1 - c0} worker(s)`);
+      const j = (v) => JSON.stringify(views[v]);
+      if (j("pairs") === j("all") || j("latent") === j("all") || j("pairs") === j("latent")) throw new Error("channels render the same overlay");
+      // Segment search on each pair channel (it fits the map to the segment:
+      // the view is put back below, the next steps click by cell).
+      const view0 = await page.evaluate(() => { const m = window.__smokeMap; const c = m.getCenter(); return { lat: c.lat, lng: c.lng, zoom: m.getZoom() }; });
+      const segs = {};
+      for (const v of ["pairs", "latent"]) {
+        await setValue(page, "passes-source", v);
+        await waitIdle(page);
+        const w0 = await page.evaluate(() => window.__smoke.maxsegWrites);
+        await setValue(page, "maxseg-len", "2");
+        await setValue(page, "maxseg-nseg", "1");
+        await clickId(page, "maxseg-run");
+        await page.waitForFunction((w0) => {
+          const el = document.getElementById("maxseg-meta");
+          return window.__smoke.maxsegWrites > w0 && window.__smoke.live === 0 && /L = /.test(el.textContent);
+        }, w0, { timeout: STEP_TIMEOUT, polling: 50 });
+        await waitIdle(page);
+        segs[v] = { ...(await uiText(page, ["maxseg-meta"])), map: (await mapDigest(page, { compact: true })).vectors };
+        // The pair-flow label reads as a share of trips ("… 12.3% …").
+        if (!/\d%/.test(segs[v]["maxseg-meta"])) throw new Error("segment label is not the pair-flow one: " + segs[v]["maxseg-meta"]);
+      }
+      // The per-reference CSV gains the terrain columns.
+      const csv = (await downloadFrom(page, "kpi-export-csv")).buf.toString("utf8");
+      if (!/terrain_count_E1/.test(csv)) throw new Error("per-reference CSV lacks the terrain columns");
+      // Back to the plain density state the next steps start from.
+      await clickId(page, "maxseg-clear");
+      await page.evaluate((v) => window.__smokeMap.setView([v.lat, v.lng], v.zoom, { animate: false }), view0);
+      await setValue(page, "passes-source", "all");
+      await setChecked(page, "want-pairflow", false);
+      await setChecked(page, "vec-compare", false);
+      await waitIdle(page);
+      return { ...run, ui, flow, recoverable, views, segs, csvSha: sha(csv) };
     });
     await step("m.net-path", async () => {
       await setChecked(page, "want-density", false);

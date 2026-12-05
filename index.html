@@ -1409,6 +1409,29 @@
           <label data-i18n="ref.load_file" style="margin-top: 6px;">Load reference points (GeoJSON)</label>
           <input type="file" id="ref-file" accept=".geojson,.json" />
           <button type="button" class="secondary" id="ref-export" data-i18n="btn.export_refs" style="margin-top: 4px;">Export references (GeoJSON)</button>
+          <!-- Pair flow (v86): the trips between references that fit a budget,
+               summed along their routes — the field behind the "importance
+               segments" (3C: canal "pares dentro do orçamento" + 3C.c) and,
+               with "Comparar com cenário sem rede", the "latent demand" of
+               the trips only the terrain allows. Browser JS engine only (the
+               Rust/wasm engine has no such output), like top-N. -->
+          <label style="display: flex; align-items: center; gap: 6px; margin-top: 8px;">
+            <input type="checkbox" id="want-pairflow" />
+            <span data-i18n="pair.want" data-i18n-title="pair.want.title">Fluxo par-a-par (segmentos de importância)</span>
+          </label>
+          <div id="pairflow-extra" style="display: none;">
+            <div class="row">
+              <div>
+                <label for="pair-budget" data-i18n="pair.budget" data-i18n-title="pair.budget.title">orçamento por viagem (kJ)</label>
+                <input type="number" id="pair-budget" value="200" min="0" step="any" />
+              </div>
+              <div>
+                <label for="pair-slack" data-i18n="pair.slack" data-i18n-title="pair.slack.title">folga do terreno ×</label>
+                <input type="number" id="pair-slack" value="1.2" min="1" max="5" step="0.05" />
+              </div>
+            </div>
+            <div class="hint" data-i18n="pair.hint" style="margin-top: 3px;">—</div>
+          </div>
         </div>
       </details>
 
@@ -1518,6 +1541,10 @@
           </table>
           <div class="meta" id="kpi-out1" style="margin-top: 6px;">—</div>
           <div class="meta" id="kpi-out2">—</div>
+          <!-- Compare runs (v86): the same KPIs on free terrain, the share of
+               the terrain's reach the network delivers, and the trips only
+               the terrain allows. -->
+          <div class="meta" id="kpi-terrain" style="margin-top: 4px; display: none;"></div>
           <div class="meta" id="kpi-meta" style="color: var(--muted);"></div>
           <div class="meta" id="kpi-warn" style="color: #ffb86b; display: none;"></div>
           <button type="button" class="secondary" id="kpi-export-csv" data-i18n="btn.kpi_csv" style="margin-top: 4px;">Export per-reference CSV</button>
@@ -1998,6 +2025,10 @@
           <h4 data-i18n="help.h.maxseg">Segmento de densidade máxima</h4>
           <p data-i18n-html="help.p.maxseg"></p>
 
+          <h4 data-i18n="help.h.pairflow">Segmentos de importância e intervenções (fluxo par-a-par)</h4>
+          <p data-i18n-html="help.p.pairflow"></p>
+          <p data-i18n-html="help.p.pairflow_latent"></p>
+
           <h4 data-i18n="help.h.network">Restrição por rede vetorial (.gpkg)</h4>
           <p data-i18n-html="help.p.network"></p>
           <p data-i18n-html="help.p.network_extra"></p>
@@ -2193,6 +2224,18 @@
            Shown only once a run produced passes (JS toggles #passes-row). -->
       <details class="group" id="passes-row" open style="display: none;">
         <summary data-i18n="group.result_density">3C. Densidade de trajetos</summary>
+
+        <!-- Shown only when the run carried the pair-flow option (v86): which
+             field the passes layer — and the 3C.c segment search — shows. -->
+        <div id="passes-source-row" style="display: none; margin-bottom: 6px;">
+          <label for="passes-source" data-i18n="psrc.label">Canal exibido</label>
+          <select id="passes-source">
+            <option value="all"    data-i18n="psrc.all">todos os trajetos (densidade)</option>
+            <option value="pairs"  data-i18n="psrc.pairs">viagens dentro do orçamento (importância)</option>
+            <option value="latent" data-i18n="psrc.latent">demanda latente (só o terreno permite)</option>
+          </select>
+          <div class="meta" id="pairflow-meta" style="margin-top: 3px;"></div>
+        </div>
 
         <!-- 3C.a. Density on the vector NETWORK. Holds the PRIMARY tweaks
              (#passes-primary) whenever the displayed channel is the network

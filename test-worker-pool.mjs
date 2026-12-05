@@ -553,5 +553,175 @@ for (const dmode of ["from", "round"]) {
     "round mode excluded from pulling (outbound path, round-trip energy)");
 }
 
+// ---- 6. pair flow (pairBudget: ref↔ref trips within a budget, summed along their routes) ----
+// The reference is brute force: one single-source run per ordered pair, with
+// the destination as goal, gives that trip's route; the pair flow must be the
+// cell-by-cell count of the routes of the counted trips. (dijkstra() and
+// densityField() use different heaps, which can only disagree on exact f64
+// cost ties — none on this fixture.) prefs adds a masked ref (cell 0, never
+// an origin nor a destination) and a ref sharing ref 0's cell (a trip to
+// one's own cell is not a trip; two refs on one destination cell count twice).
+const prefs = [[40, 60], [100, 200], [180, 30], [220, 230], [0, 0], [40, 60]];
+const PK = prefs.length;
+const pCellsAll = Int32Array.from(prefs, ([r, c]) => r * W + c);
+const pmsgBase = (over) => msg({
+  wantDensity: true, refPoints: prefs, goalR: -1, goalC: -1,
+  wantMatrix: true, matrixCells: new Int32Array(pCellsAll), ...over,
+});
+const medianBudget = (mat) => {
+  const v = [];
+  for (let i = 0; i < PK; i++) for (let j = 0; j < PK; j++) {
+    if (pCellsAll[i] !== pCellsAll[j] && Number.isFinite(mat[i * PK + j])) v.push(mat[i * PK + j]);
+  }
+  v.sort((a, b) => a - b);
+  return v[v.length >> 1];
+};
+const countPairs = (mat, budget, exclude = null) => {
+  let n = 0;
+  for (let i = 0; i < PK; i++) for (let j = 0; j < PK; j++) {
+    if (pCellsAll[i] === pCellsAll[j]) continue;
+    if (exclude && exclude[i * PK + j]) continue;
+    if (mat[i * PK + j] <= budget) n++;
+  }
+  return n;
+};
+const sameU32 = (a, b) => { for (let i = 0; i < N; i++) if (a[i] !== b[i]) return false; return true; };
+for (const dmode of ["from", "to", "round"]) {
+  console.log(`pair flow mode=${dmode}: brute-force routes, pooled ≡ single, outputs untouched`);
+  const plain = run(pmsgBase({ densityMode: dmode, mode: dmode }));
+  const B = medianBudget(plain.matrix);
+  const single = run(pmsgBase({ densityMode: dmode, mode: dmode, pairBudget: B }));
+  assert(single.pairFlow instanceof Uint32Array && single.pairFlow.length === N, "pairFlow is a Uint32Array over the grid");
+  const want = countPairs(plain.matrix, B);
+  assert(want > 0 && want < PK * (PK - 1), `the budget splits the trips (${want} counted)`);
+  assert(single.pairCount === want, `pairCount = trips within the budget by the matrix (${single.pairCount})`);
+  let same = true;
+  for (let i = 0; i < N; i++) {
+    if (single.passes[i] !== plain.passes[i]) same = false;
+    if (single.energy[i] !== plain.energy[i] && !(single.energy[i] === Infinity && plain.energy[i] === Infinity)) same = false;
+  }
+  for (let i = 0; i < PK * PK; i++) if (single.matrix[i] !== plain.matrix[i]) same = false;
+  assert(same, "density, energy and matrix are bit-identical with the option on");
+
+  const brute = new Uint32Array(N);
+  let traced = 0;
+  for (let i = 0; i < PK; i++) {
+    const [sr, sc] = prefs[i];
+    if (!mask[pCellsAll[i]]) continue;
+    for (let j = 0; j < PK; j++) {
+      if (pCellsAll[i] === pCellsAll[j] || !(plain.matrix[i * PK + j] <= B)) continue;
+      const [gr, gc] = prefs[j];
+      const legs = dmode === "round" ? ["from", "to"] : [dmode];
+      for (const leg of legs) {
+        const r = run(msg({ mode: leg, seedR: sr, seedC: sc, goalR: gr, goalC: gc }));
+        for (const idx of r.path) brute[idx]++;
+      }
+      traced++;
+    }
+  }
+  assert(traced === want, `traced ${traced} trips one by one`);
+  assert(sameU32(single.pairFlow, brute), "pairFlow = cell-by-cell count of the counted trips' routes");
+
+  const merged = new Uint32Array(N);
+  let mergedCount = 0;
+  for (const [lo, hi] of [[0, 2], [2, 4], [4, PK]]) {
+    const part = run(pmsgBase({
+      refPoints: prefs.slice(lo, hi), densityMode: dmode, mode: dmode, densityPartial: true, pairBudget: B,
+    }));
+    for (let i = 0; i < N; i++) merged[i] += part.pairFlow[i];
+    mergedCount += part.pairCount;
+  }
+  assert(mergedCount === single.pairCount && sameU32(merged, single.pairFlow), "pooled slices sum to the single run (exact integers)");
+}
+{
+  console.log("pair flow: exclude mask");
+  const plain = run(pmsgBase({ densityMode: "from", mode: "from" }));
+  const B1 = medianBudget(plain.matrix);
+  // B0 < B1: the lower quartile of the same values.
+  const vals = [];
+  for (let i = 0; i < PK; i++) for (let j = 0; j < PK; j++) {
+    if (pCellsAll[i] !== pCellsAll[j] && Number.isFinite(plain.matrix[i * PK + j])) vals.push(plain.matrix[i * PK + j]);
+  }
+  vals.sort((a, b) => a - b);
+  const B0 = vals[vals.length >> 2];
+  const exclude = new Uint8Array(PK * PK);
+  for (let i = 0; i < PK * PK; i++) exclude[i] = plain.matrix[i] <= B0 ? 1 : 0;
+  const all1 = run(pmsgBase({ densityMode: "from", mode: "from", pairBudget: B1 }));
+  const all0 = run(pmsgBase({ densityMode: "from", mode: "from", pairBudget: B0 }));
+  const band = run(pmsgBase({ densityMode: "from", mode: "from", pairBudget: B1, pairExclude: new Uint8Array(exclude) }));
+  assert(band.pairCount === countPairs(plain.matrix, B1, exclude) && band.pairCount > 0 && band.pairCount < all1.pairCount,
+    `excluded trips are not counted (${band.pairCount} of ${all1.pairCount})`);
+  let additive = true;
+  for (let i = 0; i < N; i++) if (all1.pairFlow[i] !== all0.pairFlow[i] + band.pairFlow[i]) additive = false;
+  assert(additive, "flow(≤ B1) = flow(≤ B0) + flow(B0 < · ≤ B1, the ≤ B0 trips excluded)");
+  // A pool slice carries its own rows of the mask.
+  const merged = new Uint32Array(N);
+  for (const [lo, hi] of [[0, 3], [3, PK]]) {
+    const part = run(pmsgBase({
+      refPoints: prefs.slice(lo, hi), densityMode: "from", mode: "from", densityPartial: true,
+      pairBudget: B1, pairExclude: exclude.slice(lo * PK, hi * PK),
+    }));
+    for (let i = 0; i < N; i++) merged[i] += part.pairFlow[i];
+  }
+  assert(sameU32(merged, band.pairFlow), "sliced exclude rows give the single run's flow");
+  const none = run(pmsgBase({ densityMode: "from", mode: "from", pairBudget: B1, pairExclude: new Uint8Array(PK * PK).fill(1) }));
+  let zero = none.pairCount === 0;
+  for (let i = 0; i < N; i++) if (none.pairFlow[i] !== 0) zero = false;
+  assert(zero, "everything excluded → an all-zero flow");
+  let threw = false;
+  try { run(pmsgBase({ densityMode: "from", mode: "from", pairBudget: B1, pairExclude: new Uint8Array(3) })); } catch { threw = true; }
+  assert(threw, "a mask of the wrong size is an error, not a silent misread");
+}
+{
+  console.log("pair flow: 16 directions (long moves stamp the cells they sweep)");
+  const plain = run(pmsgBase({ densityMode: "from", mode: "from", nDirs: 16 }));
+  const B = medianBudget(plain.matrix);
+  // K = 6 ≥ 3 refs → long-edge tables; 2-ref slices integrate on demand.
+  const single = run(pmsgBase({ densityMode: "from", mode: "from", nDirs: 16, pairBudget: B }));
+  const merged = new Uint32Array(N);
+  for (const [lo, hi] of [[0, 2], [2, 4], [4, PK]]) {
+    const part = run(pmsgBase({
+      refPoints: prefs.slice(lo, hi), densityMode: "from", mode: "from", densityPartial: true, nDirs: 16, pairBudget: B,
+    }));
+    for (let i = 0; i < N; i++) merged[i] += part.pairFlow[i];
+  }
+  assert(sameU32(merged, single.pairFlow), "pooled slices sum to the single run");
+  // Every node of every counted trip's route carries at least that trip
+  // (stamps only add), and long moves were actually used and stamped.
+  const nodes = new Uint32Array(N);
+  let longEdges = 0;
+  for (let i = 0; i < PK; i++) {
+    if (!mask[pCellsAll[i]]) continue;
+    for (let j = 0; j < PK; j++) {
+      if (pCellsAll[i] === pCellsAll[j] || !(plain.matrix[i * PK + j] <= B)) continue;
+      const r = run(msg({ mode: "from", seedR: prefs[i][0], seedC: prefs[i][1], goalR: prefs[j][0], goalC: prefs[j][1], nDirs: 16 }));
+      for (let n = 0; n < r.path.length; n++) {
+        nodes[r.path[n]]++;
+        if (n > 0) {
+          const a = r.path[n - 1], b = r.path[n];
+          if (Math.max(Math.abs(((a / W) | 0) - ((b / W) | 0)), Math.abs((a % W) - (b % W))) > 1) longEdges++;
+        }
+      }
+    }
+  }
+  let covers = true, stamped = 0;
+  for (let i = 0; i < N; i++) {
+    if (single.pairFlow[i] < nodes[i]) covers = false;
+    if (single.pairFlow[i] > nodes[i]) stamped++;
+  }
+  assert(longEdges > 0, `the routes use long moves (${longEdges})`);
+  assert(covers, "every route node carries at least its trips");
+  assert(stamped > 0, `cells swept by long moves are stamped (${stamped})`);
+}
+{
+  console.log("pair flow: absent when not requested / without ref cells / under maximize");
+  const off = run(pmsgBase({ densityMode: "from", mode: "from" }));
+  assert(off.pairFlow == null, "no pairFlow without pairBudget");
+  const noCells = run(msg({ wantDensity: true, refPoints: prefs, densityMode: "from", mode: "from", goalR: -1, goalC: -1, pairBudget: 1e9 }));
+  assert(noCells.pairFlow == null, "no pairFlow without matrixCells");
+  const maxi = run(pmsgBase({ densityMode: "from", mode: "from", maximize: true, pairBudget: 1e9 }));
+  assert(maxi.pairFlow == null, "no pairFlow under maximize");
+}
+
 console.log(failures === 0 ? "\nALL TESTS PASSED" : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

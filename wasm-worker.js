@@ -47,6 +47,9 @@ async function wasmInstance(spec) {
 function wasmJob(msg) {
   if (!msg || msg.kind !== "run" || !msg.wasm || !msg.wasm.module) return null;
   if (msg.wantDensity) {
+    // Pair flow (msg.pairBudget > 0) is a JS-engine output: the module has no
+    // such accumulator, so that slice goes to energy-worker.js whole.
+    if (msg.pairBudget > 0) return null;
     return msg.densityPartial && Array.isArray(msg.refPoints) && msg.refPoints.length > 0 ? 0 : null;
   }
   const hasGoal = msg.goalR >= 0 && msg.goalC >= 0;

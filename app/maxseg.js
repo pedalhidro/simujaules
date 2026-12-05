@@ -8,6 +8,7 @@ import { escapeHtml, state } from "./state.js";
 import { cellFracToLatLng } from "./graph-mode.js";
 import { COLORMAPS } from "./colormaps.js";
 import { buildComputeGrid } from "./grid.js";
+import { displayedPassesField } from "./render.js";
 
 // ---- Max-density segment (3C.c) --------------------------------------------
 // Post-hoc analysis over the LAST computed passes/density field: the search
@@ -66,11 +67,14 @@ function runMaxseg() {
   const gen = state.maxsegGen; // clearMaxseg just bumped it
   const cgen = state.computeGen;
 
-  // Same channel the passes layer is showing (a compare run can display the
-  // unconstrained scenario) — mirrors rerenderCachedResult's selection.
-  const energySel = document.getElementById("energy-source")?.value || "constrained";
-  const field = (r.passesAlt && energySel === "unconstrained" && r.passesAlt.unconstrained)
-    ? r.passesAlt.unconstrained : r.passes;
+  // Same channel the passes layer is showing: a compare run can display the
+  // unconstrained scenario, and a pair-flow run the within-budget trips
+  // ("pairs" → the most important existing corridor) or the latent demand
+  // ("latent" → where a new link would serve the most trips). One selection
+  // rule, shared with rerenderCachedResult (render.js displayedPassesField).
+  const shown = displayedPassesField(r);
+  const field = shown.field;
+  const channel = shown.kind;
 
   const { H, W, dxM, dyM } = state.dem;
   const km = parseFloat(document.getElementById("maxseg-len")?.value);
@@ -131,7 +135,7 @@ function runMaxseg() {
     if (m.kind === "error") { done(); say(t("maxseg.failed", m.message)); return; }
     if (m.kind !== "maxseg-done") return;
     done();
-    renderMaxseg(m, { f, Wc, fieldMean, minCellM });
+    renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel });
   };
   w.onerror = (err) => {
     if (gen !== state.maxsegGen) return;
@@ -170,7 +174,7 @@ export function recolorMaxsegStrokes() {
   for (const s of ms.strokes) s.stroke.setStyle({ color: maxsegColour(s.t) });
 }
 
-function renderMaxseg(m, { f, Wc, fieldMean, minCellM }) {
+function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel }) {
   const { H, W } = state.dem;
   const segs = (m.segments && m.segments.length) ? m.segments : [m];
   // Density ratio (mean along segment ÷ field mean) per segment; the palette
@@ -195,14 +199,24 @@ function renderMaxseg(m, { f, Wc, fieldMean, minCellM }) {
     }
     const meanD = seg.lengthM > 0 ? seg.sum / seg.lengthM : 0;
     const ratio = ratios[si];
-    const label = (segs.length > 1 ? `S${si + 1}: ` : "") + t(
-      "maxseg.result",
-      (seg.lengthM / 1000).toFixed(2),
-      meanD.toExponential(2),
-      ratio.toFixed(1),
-      Math.round(f * minCellM),
-      Number.isFinite(seg.straightness) ? seg.straightness.toFixed(2) : "—",
-    );
+    // Pair-flow channels: the field is a SHARE of the counted trips, so the
+    // mean along the segment reads directly as "x % of those trips ride each
+    // metre of it" — said in the label instead of a bare density number.
+    const label = (segs.length > 1 ? `S${si + 1}: ` : "") + (channel === "pairs" || channel === "latent"
+      ? t(channel === "pairs" ? "maxseg.result_pairs" : "maxseg.result_latent",
+          (seg.lengthM / 1000).toFixed(2),
+          (100 * meanD).toFixed(2),
+          ratio.toFixed(1),
+          Math.round(f * minCellM),
+          Number.isFinite(seg.straightness) ? seg.straightness.toFixed(2) : "—")
+      : t(
+        "maxseg.result",
+        (seg.lengthM / 1000).toFixed(2),
+        meanD.toExponential(2),
+        ratio.toFixed(1),
+        Math.round(f * minCellM),
+        Number.isFinite(seg.straightness) ? seg.straightness.toFixed(2) : "—",
+      ));
     // Dark casing under each stroke: the segments hug the brightest corridor
     // cells by construction — exactly where a single thin line would vanish
     // into the hot end of the colormap.

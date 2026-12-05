@@ -1,5 +1,6 @@
 // Accessibility KPIs (3B) from the ref↔ref energy matrix, and their CSV exports.
 import "./run.js"; // evaluation order — see ../app.js
+import { reachCounts, reachGap, recoverableTrips } from "../lib/pair-flow.js";
 import { t } from "./i18n.js";
 import { state } from "./state.js";
 import { kpiInvalidate, makeRefIcon } from "./points.js";
@@ -18,8 +19,23 @@ import { kpiInvalidate, makeRefIcon } from "./points.js";
 // threshold ≤ eMax; beyond that the matrix is budget-truncated and the KPIs
 // are lower bounds (the block warns). Threshold edits re-evaluate the cached
 // matrix only — like the style knobs, they must never trigger a recompute.
+//
+// A compare run (v86) also brings the TERRAIN scenario's matrix (matAlt, same
+// form): what the relief alone allows, the ceiling no network can beat. The
+// block then reads both — the same KPIs on free terrain, the share of the
+// terrain's reach the network delivers, and the trips only the terrain
+// allows (the most any new link can add). Still threshold-only arithmetic.
 
-export function installKpiResult(matrix, snap, outdated) {
+// Engine rows → outbound rows ("to" rows hold e(j→i): transpose once).
+function outboundMatrix(matrix, K, mode) {
+  if (mode !== "to") return matrix;
+  const mat = new Float32Array(K * K);
+  for (let i = 0; i < K; i++)
+    for (let j = 0; j < K; j++) mat[i * K + j] = matrix[j * K + i];
+  return mat;
+}
+
+export function installKpiResult(matrix, snap, outdated, matrixAlt = null) {
   if (!matrix || !snap) {
     if (outdated && snap) {
       // The native backend predates the matrix: keep the block visible with
@@ -36,19 +52,15 @@ export function installKpiResult(matrix, snap, outdated) {
     return;
   }
   const K = snap.refs.length;
-  let mat = matrix;
-  if (snap.mode === "to") {
-    mat = new Float32Array(K * K);
-    for (let i = 0; i < K; i++)
-      for (let j = 0; j < K; j++) mat[i * K + j] = matrix[j * K + i];
-  }
+  const mat = outboundMatrix(matrix, K, snap.mode);
+  const matAlt = (matrixAlt && matrixAlt.length === K * K) ? outboundMatrix(matrixAlt, K, snap.mode) : null;
   // Marker recoloring is only valid while the on-map refs still ARE the
   // run's refs — a mid-run ref edit already invalidated once, but the
   // arriving result re-installs against its own snapshot.
   const refsMatch = state.refPoints.length === K &&
     state.refPoints.every(([r, c], i) => snap.refs[i].r === r && snap.refs[i].c === c);
   state.kpi = {
-    mat, K, refs: snap.refs, popM: snap.popM,
+    mat, matAlt, K, refs: snap.refs, popM: snap.popM,
     eMax: snap.eMax, eMaxMode: snap.eMaxMode, mode: snap.mode, refsMatch,
   };
   // Prefill M from the census proxy; editable (non-census sampling needs a
@@ -63,17 +75,8 @@ export function installKpiResult(matrix, snap, outdated) {
   renderKpiBlock();
 }
 
-// count_i(E) over the outbound matrix — one O(K²) pass per threshold.
-function kpiCounts(mat, K, E) {
-  const counts = new Int32Array(K);
-  for (let i = 0; i < K; i++) {
-    let n = 0;
-    const row = i * K;
-    for (let j = 0; j < K; j++) if (mat[row + j] <= E) n++;
-    counts[i] = n;
-  }
-  return counts;
-}
+// count_i(E) over the outbound matrix — one O(K²) pass per threshold
+// (lib/pair-flow.js reachCounts).
 
 // Current KPI inputs (initiative defaults live in index.html), resolved M
 // (census prefill or hand-entered), and both per-ref count vectors. Shared
@@ -97,16 +100,32 @@ function kpiEval() {
   // displayed threshold values stay what the user typed.
   const corrRaw = parseFloat(document.getElementById("kpi-corr")?.value);
   const corr = Number.isFinite(corrRaw) ? Math.min(1.5, Math.max(1, corrRaw)) : 1;
-  const { mat, K } = kpi;
-  const c1 = kpiCounts(mat, K, eK * corr);
-  const c2 = kpiCounts(mat, K, eJ * corr);
-  let pass1 = 0, pass2 = 0;
+  const { mat, matAlt, K } = kpi;
+  const c1 = reachCounts(mat, K, eK * corr);
+  const c2 = reachCounts(mat, K, eJ * corr);
   const perRef = popM != null ? popM / K : 0;
-  for (let i = 0; i < K; i++) {
-    if (popM != null && perRef * c1[i] >= kPeople) pass1++;
-    if (c2[i] / K >= jPct / 100 - 1e-12) pass2++;
+  const passes = (a, b) => {
+    let p1 = 0, p2 = 0;
+    for (let i = 0; i < K; i++) {
+      if (popM != null && perRef * a[i] >= kPeople) p1++;
+      if (b[i] / K >= jPct / 100 - 1e-12) p2++;
+    }
+    return [p1, p2];
+  };
+  const [pass1, pass2] = passes(c1, c2);
+  const ev = { eK, kPeople, eJ, jPct, popM, corr, c1, c2, pass1, pass2, K, terrain: null };
+  if (matAlt) {
+    // The same counts on free terrain, and the gap at E₁.
+    const t1 = reachCounts(matAlt, K, eK * corr);
+    const t2 = reachCounts(matAlt, K, eJ * corr);
+    const [tp1, tp2] = passes(t1, t2);
+    ev.terrain = {
+      c1: t1, c2: t2, pass1: tp1, pass2: tp2,
+      gap: reachGap(c1, t1),
+      recoverable: recoverableTrips(mat, matAlt, eK * corr, eK * corr),
+    };
   }
-  return { eK, kPeople, eJ, jPct, popM, corr, c1, c2, pass1, pass2, K };
+  return ev;
 }
 
 function renderKpiBlock() {
@@ -120,6 +139,8 @@ function renderKpiBlock() {
   const metaEl = document.getElementById("kpi-meta");
   const warnEl = document.getElementById("kpi-warn");
   if (kpi.unavailable) {
+    const terr = document.getElementById("kpi-terrain");
+    if (terr) { terr.style.display = "none"; terr.textContent = ""; }
     if (out1) out1.textContent = "—";
     if (out2) out2.textContent = "—";
     if (metaEl) metaEl.textContent = "";
@@ -135,6 +156,30 @@ function renderKpiBlock() {
       : t("kpi.out1_need_pop");
   }
   if (out2) out2.innerHTML = t("kpi.out2", pct(ev.pass2), ev.jPct, ev.eJ);
+  // Compare runs: what the terrain alone would give, and how much of it the
+  // network delivers at E₁.
+  const terrEl = document.getElementById("kpi-terrain");
+  if (terrEl) {
+    const tr = ev.terrain;
+    if (!tr) { terrEl.style.display = "none"; terrEl.textContent = ""; }
+    else {
+      const reach = (mean) => (ev.popM != null
+        ? Math.round((ev.popM / ev.K) * mean).toLocaleString()
+        : `${(100 * mean / ev.K).toFixed(1)}%`);
+      const lines = [
+        ev.popM != null
+          ? t("kpi.terrain_kpis", pct(tr.pass1), pct(tr.pass2))
+          : t("kpi.terrain_kpi2", pct(tr.pass2)),
+        t(ev.popM != null ? "kpi.terrain_gap" : "kpi.terrain_gap_frac",
+          ev.eK, reach(tr.gap.meanNet), reach(tr.gap.meanTer),
+          tr.gap.efficiency != null ? (100 * tr.gap.efficiency).toFixed(1) : "—"),
+        t("kpi.terrain_recoverable", tr.recoverable.toLocaleString(), ev.eK,
+          (100 * tr.recoverable / Math.max(1, ev.K * (ev.K - 1))).toFixed(1)),
+      ];
+      terrEl.innerHTML = lines.join("<br/>");
+      terrEl.style.display = "";
+    }
+  }
   if (metaEl) {
     const budget = kpi.eMax > 0 ? `${kpi.eMax} kJ${kpi.mode === "round" ? ` (${kpi.eMaxMode})` : ""}` : t("kpi.meta_no_budget");
     let s = t("kpi.meta", kpi.K, kpi.mode, budget);
@@ -194,10 +239,15 @@ function kpiExportRefsCsv() {
   const ev = kpiEval();
   if (!kpi || !ev) return;
   const num = (v) => (v == null ? "" : v);
+  // Compare runs add the terrain scenario's counts: a reference with a low
+  // network count and a high terrain one is held back by the network, one
+  // with both low by the relief itself.
+  const tr = ev.terrain;
   const lines = [
     `# simujaules accessibility — per-reference table`,
     `# K=${kpi.K} mode=${kpi.mode} eMax_kJ=${kpi.eMax}${kpi.mode === "round" ? ` eMaxMode=${kpi.eMaxMode}` : ""} M=${num(ev.popM)} E1_kJ=${ev.eK} K_people=${ev.kPeople} E2_kJ=${ev.eJ} J_pct=${ev.jPct} grid_corr=${ev.corr}`,
-    `index,row,col,lat,lng,count_E1,acc_pop_E1,frac_refs_E1,kpi1_pass,count_E2,frac_refs_E2,kpi2_pass`,
+    `index,row,col,lat,lng,count_E1,acc_pop_E1,frac_refs_E1,kpi1_pass,count_E2,frac_refs_E2,kpi2_pass` +
+      (tr ? `,terrain_count_E1,terrain_acc_pop_E1,terrain_count_E2` : ""),
   ];
   const perRef = ev.popM != null ? ev.popM / kpi.K : null;
   for (let i = 0; i < kpi.K; i++) {
@@ -212,6 +262,7 @@ function kpiExportRefsCsv() {
       ev.c2[i],
       (ev.c2[i] / kpi.K).toFixed(4),
       ev.c2[i] / kpi.K >= ev.jPct / 100 - 1e-12 ? 1 : 0,
+      ...(tr ? [tr.c1[i], perRef != null ? Math.round(perRef * tr.c1[i]) : "", tr.c2[i]] : []),
     ].join(","));
   }
   kpiDownload("simujaules-access-refs.csv", lines.join("\n") + "\n");

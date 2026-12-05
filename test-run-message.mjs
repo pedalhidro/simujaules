@@ -51,13 +51,23 @@ ok(throws(() => buildRunMessage({ ...inputs(), maximize: true })), "buildRunMess
 ok(throws(() => buildRunMessage()), "buildRunMessage refuses no argument");
 
 const cells = new Int32Array([7, 13]);
-const slice = densitySliceMessage({ ...base, wantNetworkInterp: true }, { refPoints: [[1, 2]], matrixCells: cells });
+const sliceIn = (over) => ({ refPoints: [[1, 2]], matrixCells: null, pairBudget: 0, pairExclude: null, ...over });
+const slice = densitySliceMessage({ ...base, wantNetworkInterp: true }, sliceIn({ matrixCells: cells }));
 ok(slice.densityPartial === true && slice.wantMatrix === true && slice.matrixCells === cells, "slice asks for raw accumulators + the matrix");
 ok(slice.wantNetworkInterp === false, "a slice never runs the network IDW fill");
 ok(slice.refPoints.length === 1 && base.refPoints === null, "slice narrows refPoints without touching the base");
-const plain = densitySliceMessage(base, { refPoints: [[1, 2]], matrixCells: null });
+ok(slice.pairBudget === 0 && slice.pairExclude === null, "no pair flow unless asked");
+const plain = densitySliceMessage(base, sliceIn());
 ok(plain.wantMatrix === false && plain.matrixCells === null, "no matrix cells → wantMatrix false");
-ok(throws(() => densitySliceMessage(base, { refPoints: [[1, 2]] })), "densitySliceMessage refuses a missing matrixCells");
+for (const k of Object.keys(sliceIn())) {
+  const p = sliceIn(); delete p[k];
+  ok(throws(() => densitySliceMessage(base, p)), `densitySliceMessage refuses a missing "${k}"`);
+}
+const excl = new Uint8Array([0, 1]);
+const pair = densitySliceMessage(base, sliceIn({ matrixCells: cells, pairBudget: 200, pairExclude: excl }));
+ok(pair.pairBudget === 200 && pair.pairExclude === excl, "pair flow: budget and exclude mask pass through");
+ok(throws(() => densitySliceMessage(base, sliceIn({ pairBudget: 200 }))), "pair flow without the ref cells is refused");
+ok(throws(() => densitySliceMessage(base, sliceIn({ matrixCells: cells, pairExclude: excl }))), "an exclude mask without a budget is refused");
 
 // ---- what the worker reads ---------------------------------------------------
 console.log("worker ⇄ builder key parity");

@@ -601,6 +601,22 @@ function densityField(opts) {
     // Optional move set from buildMoves() (4–128 directions). null = the
     // classic 8 (bit-parity default; the probe always runs with null).
     moves = null,
+    // Optional PAIR FLOW (JS engine only — the Rust/wasm port has no such
+    // output, so the app keeps a pair-flow run on this worker):
+    //   { cells, budget, exclude }
+    // `cells` = flat cells of ALL K refs (Int32Array, −1 = off-grid — the
+    // matrix's refCells), `budget` = energy threshold in kJ, `exclude` =
+    // Uint8Array (this slice's rows × K, row-major) or null. For each ref k
+    // the destinations that count are the OTHER refs j whose trip is within
+    // the budget (the same value the matrix row holds: E[cell_j], or the
+    // masked round-trip total) and whose exclude[k·K + j] is 0; each one
+    // seeds weight 1 at its cell and the weights are summed up the SAME
+    // shortest-path tree(s) the density passes use — so pairFlow[c] = number
+    // of counted trips whose optimal route crosses c (round: per leg).
+    // Long-move stamping is the passes' (stampLongPasses). Reuses the passes
+    // scratch, so the only extra memory is the Uint32 accumulator. Never on
+    // the probe (maxSettled) — a truncated tree is not the optimal one.
+    pair = null,
   } = opts;
   const N = H * W;
   const mv = moves || buildMoves(8, W, dx, dy);
@@ -659,6 +675,17 @@ function densityField(opts) {
   // ref index.
   const KC = refCells ? refCells.length : 0;
   const matrix = refCells ? new Float32Array(refPoints.length * KC).fill(Infinity) : null;
+  // Pair flow: exact integer counts (a Uint32 holds K² trips up to K = 65 535,
+  // and integer sums make the pool merge order-independent).
+  const pCells = pair ? pair.cells : null;
+  const KP = pCells ? pCells.length : 0;
+  const pBudget = pair ? pair.budget : 0;
+  const pExcl = pair ? (pair.exclude || null) : null;
+  if (pExcl && pExcl.length !== refPoints.length * KP) {
+    throw new Error(`pair flow: exclude mask has ${pExcl.length} entries, expected ${refPoints.length * KP}`);
+  }
+  const pairFlow = pair ? new Uint32Array(N) : null;
+  let pairCount = 0;
 
   const E = new Float32Array(N).fill(Infinity);
   const settled = new Uint8Array(N);
@@ -811,12 +838,42 @@ function densityField(opts) {
         const cj = refCells[j];
         if (cj >= 0) matrix[k * KC + j] = E[cj];
       }
-      for (let j = 0; j < len; j++) {
-        const idx = order[j];
-        density[idx] += passes[idx] / N;
-        energySum[idx] += E[idx]; energyCount[idx] += 1;
-        E[idx] = Infinity; settled[idx] = 0; parents[idx] = -1; passes[idx] = 0;
-        if (pLong) pLong[idx] = 0;
+      if (!pairFlow) {
+        for (let j = 0; j < len; j++) {
+          const idx = order[j];
+          density[idx] += passes[idx] / N;
+          energySum[idx] += E[idx]; energyCount[idx] += 1;
+          E[idx] = Infinity; settled[idx] = 0; parents[idx] = -1; passes[idx] = 0;
+          if (pLong) pLong[idx] = 0;
+        }
+      } else {
+        // Pair flow: bank the density first (the same per-cell operations as
+        // the loop above, so density / energy stay bit-identical with the
+        // option on), which frees the passes scratch for the pair walk.
+        for (let j = 0; j < len; j++) { const idx = order[j]; density[idx] += passes[idx] / N; passes[idx] = 0; }
+        const seedIdx = refR * W + refC, row = k * KP;
+        let seeded = 0;
+        for (let j = 0; j < KP; j++) {
+          const cj = pCells[j];
+          if (cj < 0 || cj === seedIdx) continue;
+          // A finite E means settled (the heap is drained), so every seed is
+          // in `order` and the walk + reset below cover it.
+          if (!(E[cj] <= pBudget)) continue;
+          if (pExcl && pExcl[row + j]) continue;
+          passes[cj] += 1; seeded++;
+        }
+        if (seeded) {
+          pairCount += seeded;
+          for (let j = len - 1; j >= 0; j--) { const idx = order[j]; const p = parents[idx]; if (p >= 0) passes[p] += passes[idx]; }
+          stampLongPasses(passes, parents, pLong, order, len, mv.sweepByDelta, settled);
+          for (let j = 0; j < len; j++) { const idx = order[j]; pairFlow[idx] += passes[idx]; }
+        }
+        for (let j = 0; j < len; j++) {
+          const idx = order[j];
+          energySum[idx] += E[idx]; energyCount[idx] += 1;
+          E[idx] = Infinity; settled[idx] = 0; parents[idx] = -1; passes[idx] = 0;
+          if (pLong) pLong[idx] = 0;
+        }
       }
     } else {
       const lf = search(refR, refC, false, E, settled, parents, order, pLong, longTables(false));
@@ -847,12 +904,39 @@ function densityField(opts) {
           matrix[k * KC + j] = Math.fround(fi + bi);
         }
       }
+      if (pairFlow) {
+        // Pair flow (round): a trip counts on the SAME predicate + f32
+        // rounding as the matrix entry above, and rides both trees — out on
+        // the forward one, back on the reverse one.
+        for (let j = 0; j < lf; j++) passes[order[j]] = 0;
+        for (let j = 0; j < lb; j++) passes2[order2[j]] = 0;
+        const seedIdx = refR * W + refC, row = k * KP;
+        let seeded = 0;
+        for (let j = 0; j < KP; j++) {
+          const cj = pCells[j];
+          if (cj < 0 || cj === seedIdx) continue;
+          const fi = E[cj], bi = E2[cj];
+          if (!(fi < Infinity && bi < Infinity) || (eMaxTotalCap > 0 && fi + bi > eMaxTotalCap)) continue;
+          if (!(Math.fround(fi + bi) <= pBudget)) continue;
+          if (pExcl && pExcl[row + j]) continue;
+          passes[cj] += 1; passes2[cj] += 1; seeded++;
+        }
+        if (seeded) {
+          pairCount += seeded;
+          for (let j = lf - 1; j >= 0; j--) { const idx = order[j]; const p = parents[idx]; if (p >= 0) passes[p] += passes[idx]; }
+          stampLongPasses(passes, parents, pLong, order, lf, mv.sweepByDelta, settled);
+          for (let j = lb - 1; j >= 0; j--) { const idx = order2[j]; const p = parents2[idx]; if (p >= 0) passes2[p] += passes2[idx]; }
+          stampLongPasses(passes2, parents2, pLong2, order2, lb, mv.sweepByDelta, settled2);
+          for (let j = 0; j < lf; j++) { const idx = order[j]; pairFlow[idx] += passes[idx]; }
+          for (let j = 0; j < lb; j++) { const idx = order2[j]; pairFlow[idx] += passes2[idx]; }
+        }
+      }
       for (let j = 0; j < lf; j++) { const idx = order[j]; E[idx] = Infinity; settled[idx] = 0; parents[idx] = -1; passes[idx] = 0; if (pLong) pLong[idx] = 0; }
       for (let j = 0; j < lb; j++) { const idx = order2[j]; E2[idx] = Infinity; settled2[idx] = 0; parents2[idx] = -1; passes2[idx] = 0; if (pLong2) pLong2[idx] = 0; }
     }
     if (onProgress) onProgress((k + 1) / K);
   }
-  return { density, energySum, energyCount, matrix };
+  return { density, energySum, energyCount, matrix, pairFlow, pairCount };
 }
 
 // ------- A* with iterative-penalization for top-N routes -------
@@ -2168,6 +2252,8 @@ self.onmessage = (ev) => {
     matrixCells = null,                                   // Int32Array of ALL K refs' flat cells (−1 = off-grid)
     nDirs = 8,                                            // move directions: 4 | 8 | 16 | 32 | 64 | 128
     stringPull = false,                                   // post-hoc shortcutting of the displayed route(s)
+    pairBudget = 0,                                       // density only: pair-flow threshold in kJ (0 = off; needs matrixCells)
+    pairExclude = null,                                   // Uint8Array (refs × K) of trips NOT to count, or null
   } = msg;
 
   const wantPath = goalR >= 0 && goalC >= 0;
@@ -2242,6 +2328,8 @@ self.onmessage = (ev) => {
   let energy;
   let passes = null;
   let matrixOut = null;     // density accessibility matrix (non-partial path)
+  let pairFlowOut = null;   // density pair flow (non-partial path)
+  let pairCountOut = 0;
   let path = null;          // single best path (top-N supersedes this with `routes`)
   let pathEnergy = null;
   let pathLengthCells = null;
@@ -2275,7 +2363,7 @@ self.onmessage = (ev) => {
       // over explored cells only (see densityField). The `density` it
       // returns already carries the first /N (matching the old per-ref
       // path); the second /N + avgE happen below.
-      const { density, energySum, energyCount, matrix } = densityField({
+      const { density, energySum, energyCount, matrix, pairFlow, pairCount } = densityField({
         height, mask: effMask, H, W,
         refPoints, dmode,
         cost, dx, dy,
@@ -2286,6 +2374,12 @@ self.onmessage = (ev) => {
         // never reaches this branch, so refCells stays probe-clean.
         refCells: (wantMatrix && !maximize && matrixCells) ? matrixCells : null,
         moves,
+        // Pair flow: the trips between refs within pairBudget, summed along
+        // their optimal routes. Same gates as the matrix (never under
+        // maximize; the probe never reaches this branch).
+        pair: (pairBudget > 0 && !maximize && matrixCells)
+          ? { cells: matrixCells, budget: pairBudget, exclude: pairExclude || null }
+          : null,
         onProgress: (frac) => postMessage({ kind: "progress", progress: frac }),
       });
 
@@ -2297,12 +2391,15 @@ self.onmessage = (ev) => {
         const t1 = performance.now();
         const transfer = [density.buffer, energySum.buffer, energyCount.buffer];
         if (matrix) transfer.push(matrix.buffer);
+        if (pairFlow) transfer.push(pairFlow.buffer);
         postMessage(
           {
             kind: "done",
             partial: true,
             density, energySum, energyCount,
             matrix: matrix || null,
+            pairFlow: pairFlow || null,
+            pairCount,
             elapsedMs: t1 - t0,
           },
           transfer,
@@ -2322,6 +2419,8 @@ self.onmessage = (ev) => {
       passes = density;
       energy = avgE;
       matrixOut = matrix || null;
+      pairFlowOut = pairFlow || null;
+      pairCountOut = pairCount;
     } else if (mode === "from") {
       const r = dijkstra({
         height, mask: effMask, H, W,
@@ -2590,10 +2689,12 @@ self.onmessage = (ev) => {
       elapsedMs: t1 - t0,
     };
     if (matrixOut) out.matrix = matrixOut;
+    if (pairFlowOut) { out.pairFlow = pairFlowOut; out.pairCount = pairCountOut; }
     if (stringPulled) out.stringPulled = true;
     const transfer = [energy.buffer];
     if (passes) transfer.push(passes.buffer);
     if (matrixOut) transfer.push(matrixOut.buffer);
+    if (pairFlowOut) transfer.push(pairFlowOut.buffer);
     postMessage(out, transfer);
   } catch (err) {
     postMessage({ kind: "error", message: err.message });

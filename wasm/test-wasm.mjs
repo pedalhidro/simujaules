@@ -130,6 +130,7 @@ function msgFor(c, wasm) {
     wantPasses: !!c.wantPasses, wantDensity: !!c.refs, densityPartial: c.partial ?? !!c.refs,
     refPoints: c.refs ?? null, maximize: !!c.maximize, nDirs: c.nDirs ?? 8,
     wantMatrix: !!c.matrixCells, matrixCells: c.matrixCells ? Int32Array.from(c.matrixCells) : null,
+    pairBudget: c.pairBudget ?? 0, pairExclude: null,
     wantNetworkInterp: !!c.interp, interpMaxDistance: 50, interpSmoothing: c.interp ? 2 : 0,
     height: new Float32Array(height), mask: new Uint8Array(mask),
     networkMask: c.network ? new Uint8Array(c.network) : null,
@@ -216,6 +217,11 @@ const routedCases = [
   { label: "single with destination → JS", mode: "from", goal: [200, 200], wantPasses: true, fallback: false },
   { label: "non-partial density → JS", mode: "from", eMax: 20000, refs, partial: false, fallback: false },
   { label: "nDirs=12 (wasm rejects) → JS", mode: "from", eMax: 20000, wantPasses: true, nDirs: 12, fallback: true },
+  // Pair flow (v86) is a JS-engine output — the module has no such
+  // accumulator. A pool slice that asks for it must be served by JS, with
+  // the flow in the reply (a wasm reply would silently drop it).
+  { label: "density slice with pair flow → JS", mode: "from", eMax: 20000, refs,
+    matrixCells: refs.map(([r, c]) => r * W + c), pairBudget: 15000, pairFlow: true, fallback: false },
 ];
 
 const js = loadWorker(false);
@@ -277,7 +283,11 @@ for (const e of engines) {
     const dE = diff(a.energy, b.energy);
     const dP = diff(a.passes, b.passes);
     const samePath = JSON.stringify(a.path) === JSON.stringify(b.path);
-    const ok = !b.engine && !!fallback === c.fallback && dE.max === 0 && dE.bad === 0 && dP.max === 0 && samePath;
+    const dF = diff(a.pairFlow, b.pairFlow);
+    const flowOk = c.pairFlow
+      ? b.pairFlow instanceof Uint32Array && b.pairCount > 0 && b.pairCount === a.pairCount && dF.max === 0
+      : b.pairFlow == null;
+    const ok = !b.engine && !!fallback === c.fallback && dE.max === 0 && dE.bad === 0 && dP.max === 0 && samePath && flowOk;
     allOk &&= ok;
     console.log(`${c.label}: identical to JS=${dE.max === 0 && dP.max === 0 && samePath}${fallback ? ` (fallback: ${fallback.reason})` : ""} ${ok ? "✓" : "✗"}`);
   }

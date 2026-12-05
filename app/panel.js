@@ -140,6 +140,8 @@ const PERSIST_IDS = [
   // every other parameter (they were only in bundle metadata until v83).
   "n-dirs", "string-pull",
   "n-refs", "ref-sampling", "refs-visible",
+  // Pair flow (v86): the option, its trip budget and the terrain slack.
+  "want-pairflow", "pair-budget", "pair-slack",
   "backend-url", "orchestrator-url", "cloud-keep-warm", "cloud-machine", "cloud-no-fallback", "n-routes", "penalty", "repulsion-mode",
   "routes-colormap", "colormap",
   // Vector network
@@ -153,7 +155,7 @@ const PERSIST_IDS = [
   // Visualization
   "basemap-select", "tile-visible", "tile-opacity", "relief-visible", "relief-opacity",
   "energy-visible", "energy-opacity", "energy-source", "vmin", "vmax",
-  "passes-visible", "passes-opacity", "passes-vmin", "passes-vmax",
+  "passes-visible", "passes-opacity", "passes-source", "passes-vmin", "passes-vmax",
   "passes-gamma", "passes-mean-window", "passes-blend",
   "passes-vmin-b", "passes-vmax-b", "passes-gamma-b", "passes-mean-window-b",
   "maxseg-len", "maxseg-turn", "maxseg-elong", "maxseg-lookback", "maxseg-nseg",
@@ -167,7 +169,7 @@ const PERSIST_IDS = [
 // activeColormap assignment + applyColormapToLegend() call below instead.
 const PERSIST_REFIRE = [
   "mode", "want-density", "want-topn", "basemap-select",
-  "vec-graph-mode",
+  "vec-graph-mode", "want-pairflow",
 ];
 // The compute-source selector is a radiogroup (no single element to dispatch a
 // change on), so its restore + UI reconcile is handled inline in

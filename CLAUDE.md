@@ -89,7 +89,9 @@ hashes.
   `dem-smoothing.js` (`smoothHeightsInPlace`), `water-raster.js` (the OSM
   water-mask rasterisers), `census-sampler.js` (Sobol/Halton + polygon
   helpers), `maxseg-coarsen.js`, `pool-merge.js` (the density pool's
-  slot-order merge), `run-message.js` (the engine's run
+  slot-order merge), `pair-flow.js` (the pair-flow analysis: exclusion mask,
+  shares, reach counts, network-vs-terrain gap — see PAIR FLOW below),
+  `run-message.js` (the engine's run
   message — one builder for the app, MCP and census), `changelog.js` (the
   `CHANGELOG.md` parser behind the help modal). RULE: a pure helper that a test or headless tool
   needs goes HERE and is imported — never copy a function out of `app/` or
@@ -102,7 +104,8 @@ hashes.
   tooling with its own `package.json`, never deployed). It serves a tree,
   drives the REAL page in headless Chromium through ~70 steps (fields,
   routes, top-N, density pools on both engines, GeoPackage network + graph
-  mode, Geoman drawing, config / dataset / bundle round trips, GPX overlay,
+  mode, the pair-flow compare run with its channel picker and segment
+  search, Geoman drawing, config / dataset / bundle round trips, GPX overlay,
   a canned Overpass pull, the OSM and FGB water pulls on a coastal DEM) and
   writes a report of deterministic digests —
   every overlay image, vector layer and exported bundle file hashed. Two
@@ -243,6 +246,47 @@ hashes.
   the literal by hand. The NATIVE backend's request params (`/density`,
   `/single`) are a separate wire format, still built in `app/run.js` and
   mirrored by hand in `backend/test-backend.mjs`.
+
+- PAIR FLOW IS A JS-ENGINE OUTPUT (v86). The density run's opt-in
+  `#want-pairflow` answers "which stretches carry the trips people can make":
+  `densityField`'s `pair` option counts the ordered ref→ref trips whose
+  matrix value is ≤ `pairBudget` (and not flagged in `pairExclude`), seeds
+  weight 1 at each destination cell and accumulates it up the SAME tree(s)
+  the density just used (both legs in round; long moves stamped). A compare
+  run adds the LATENT DEMAND: the terrain scenario counts only the trips
+  that fit `budget / slack` there and that the network scenario did not
+  serve. Rules: (a) JS ENGINE ONLY — `backend/src/main.rs`, hence the wasm
+  modules, has no such accumulator: `densityEngine({pair})` returns null,
+  `wasm-worker.js` hands a `pairBudget > 0` slice to JS, and the runner
+  skips the native backend for BOTH scenarios of a compare (the exclusion
+  compares the two matrices entry by entry — they must come from one
+  engine). Porting it is a parity change (`main.rs` + `wasm/build.sh` +
+  `test-backend.mjs`), not a cleanup. (b) `readPairFlowOpts()`
+  (`app/engines.js`) is the ONE gate: the runner, `currentRunOpts` (the
+  estimate) and the engine choice all read it — must not drift, like
+  `densityPoolSize`, which takes `pair` for the worker's extra 4 B/cell.
+  (c) The trip test is the matrix sample itself (`E[cell_j] <= budget`; in
+  round the density's own within-budget predicate and `Math.fround(fi +
+  bi)`, the value the matrix stores), so the
+  field counts exactly the trips the matrix says — never test a recomputed
+  f64 energy instead; `test-pair-flow.mjs` asserts fields ≡ matrices and
+  `test-worker-pool.mjs` section 6 asserts flow ≡ brute-force route tracing.
+  (d) The option must leave density / energySum / matrix BIT-IDENTICAL (the
+  density is banked first; the walk then reuses the `passes` scratch) —
+  test-asserted. (e) Slices return raw `Uint32` counts (exact integers, on
+  the slot merger like every other summed output); the app turns them into
+  a share of the counted trip legs (`pairFlowShare`), rendered with
+  `densityNormalize: false`. (f) Never on the probe or under maximize — the
+  matrix's own rule. (g) The exclusion mask is built from scenario A's
+  matrix in the ENGINE's row orientation, not from the outbound-transposed
+  copy in `state.kpi`. The terrain matrix lives in `state.kpi.matAlt`, the
+  fields in `state.lastResult.pairFlow`; neither is exported in a bundle.
+  (h) `#passes-source` (all routes / within-budget trips / latent demand)
+  and the 3B terrain lines are VIEWS over cached arrays — never a recompute
+  — and the 3C.c segment search reads `displayedPassesField()`, the
+  renderer's own selection, so it always answers for the channel on screen.
+  What it is NOT: a removal test. Use is an upper bound on importance; the
+  confirmation (barrier over the stretch, re-run, compare KPIs) is manual.
 
 - THE WASM ENGINE IS THE BACKEND ENGINE (v80). `wasm/src/lib.rs`
   `include!`s `backend/src/main.rs` verbatim, so there is no third engine to
@@ -561,6 +605,7 @@ node test-app-shell.mjs                    # imports ≡ sw.js precache ≡ depl
 node test-changelog.mjs                    # CHANGELOG.md parser + newest entry ≡ sw.js VERSION
 node test-run-message.mjs                  # run-message builder ≡ keys the worker reads; every sender uses it
 node test-pool-merge.mjs                   # density-pool merge: every arrival order gives the same bits
+node test-pair-flow.mjs                    # pair flow: lib/pair-flow.js + fields ≡ matrices on a compare run
 node census/test-census-sampler.mjs        # in-browser census sampler helpers (lib/census-sampler.js)
 node census/test-census-density.mjs        # census density harness end-to-end (needs npm install in census/)
 node mcp/test-mcp.mjs                      # MCP server over real stdio vs direct engine runs (needs npm install in census/ AND mcp/)
