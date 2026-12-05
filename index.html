@@ -2236,6 +2236,7 @@
           <select id="passes-source">
             <option value="all"    data-i18n="psrc.all">todos os trajetos (densidade)</option>
             <option value="pairs"  data-i18n="psrc.pairs">viagens dentro do orçamento (importância)</option>
+            <option value="terrain" data-i18n="psrc.terrain">viagens dentro do orçamento — pelo terreno livre</option>
             <option value="latent" data-i18n="psrc.latent">demanda latente (só o terreno permite)</option>
           </select>
           <div class="meta" id="pairflow-meta" style="margin-top: 3px;"></div>
@@ -2328,6 +2329,13 @@
             <div>
               <label for="maxseg-lookback" data-i18n="maxseg.lookback" data-i18n-title="maxseg.lookback.title">janela anti-ida-e-volta local (km)</label>
               <input type="number" id="maxseg-lookback" placeholder="auto" min="0" step="any" data-i18n-title="maxseg.lookback.title" />
+            </div>
+            <!-- Geographic diversity between consecutive segments (v89): the
+                 SEARCH weighs the density by distance to the nearest segment
+                 already found ÷ this spacing (capped at 1). 0 = off. -->
+            <div>
+              <label for="maxseg-spacing" data-i18n="maxseg.spacing" data-i18n-title="maxseg.spacing.title">espaçamento entre segmentos (km)</label>
+              <input type="number" id="maxseg-spacing" value="0" min="0" step="any" data-i18n-title="maxseg.spacing.title" />
             </div>
           </div>
           <!-- Shape knobs: multiplicative penalties in the SEARCH scoring only —

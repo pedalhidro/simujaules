@@ -514,18 +514,24 @@ runBtn.addEventListener("click", async () => {
   // Engine per scenario (v80): the wasm engine when densityEngine picks it and
   // its module loads — otherwise the JS worker; the pool is sized for the
   // engine it actually runs (densityPoolSize, shared with the estimate).
-  // `pair` ({ budget, exclude }) asks for the pair flow on top (either
-  // engine; exclude = K×K mask of trips not to count, or null) — it needs the
-  // matrix.
+  // `pair` ({ budget, exclude, budget2 }) asks for the pair flow on top
+  // (either engine; exclude = K×K mask of trips not to count, or null) — it
+  // needs the matrix. `budget2` (> 0, optional) adds a second, never-masked
+  // count in the same run: the compare run's terrain scenario asks for the
+  // latent demand AND every trip the budget allows over the terrain (v90).
   const computeDensityField = async ({ useNetwork, progressBase = 0, progressScale = 1, wantMatrix: sliceMatrix = false, pair = null }) => {
     const round = densityMode === "round";
     const pairSpec = (pair && sliceMatrix && matrixCells) ? pair : null;
-    let engine = densityEngine({ N, K, round, nDirs, hasNet: useNetwork, pair: !!pairSpec });
+    const pairBudget2 = (pairSpec && pairSpec.budget2 > 0) ? pairSpec.budget2 : 0;
+    // How many Uint32 flow accumulators a worker holds (0, 1 or 2) — what the
+    // pool size and the engine choice budget for.
+    const nPair = pairSpec ? (pairBudget2 > 0 ? 2 : 1) : 0;
+    let engine = densityEngine({ N, K, round, nDirs, hasNet: useNetwork, pair: nPair });
     const wasmSpec = engine ? await loadWasmEngine(engine) : null;
     if (gen !== state.computeGen) return new Promise(() => {});
     if (!wasmSpec) engine = null;
     noteRunEngine(engine);
-    const poolN = densityPoolSize({ N, K, round, nDirs, hasNet: useNetwork, engine, pair: !!pairSpec });
+    const poolN = densityPoolSize({ N, K, round, nDirs, hasNet: useNetwork, engine, pair: nPair });
     return new Promise((resolve) => {
       const density = new Float64Array(N);
       const energySum = new Float64Array(N);
@@ -539,6 +545,8 @@ runBtn.addEventListener("click", async () => {
       // slice's buffers until its turn.
       const pairFlow = pairSpec ? new Uint32Array(N) : null;
       let pairCount = 0;
+      const pairFlow2 = pairBudget2 > 0 ? new Uint32Array(N) : null;
+      let pairCount2 = 0;
       const workerFrac = new Float64Array(poolN);
       const sliceLen = new Float64Array(poolN);
       let remaining = poolN;
@@ -556,6 +564,10 @@ runBtn.addEventListener("click", async () => {
           if (pairFlow && part.pairFlow) {
             const pf = part.pairFlow;
             for (let i = 0; i < N; i++) pairFlow[i] += pf[i];
+          }
+          if (pairFlow2 && part.pairFlow2) {
+            const pf = part.pairFlow2;
+            for (let i = 0; i < N; i++) pairFlow2[i] += pf[i];
           }
         },
       });
@@ -583,9 +595,13 @@ runBtn.addEventListener("click", async () => {
             workerFrac[slot] = m.progress;
             poolProgress();
           } else if (m.kind === "done") {
-            merger.add(slot, { density: m.density, energySum: m.energySum, energyCount: m.energyCount, pairFlow: m.pairFlow || null });
+            merger.add(slot, {
+              density: m.density, energySum: m.energySum, energyCount: m.energyCount,
+              pairFlow: m.pairFlow || null, pairFlow2: m.pairFlow2 || null,
+            });
             if (matrix && m.matrix) matrix.set(m.matrix, lo * K);
             if (pairFlow) pairCount += m.pairCount || 0;
+            if (pairFlow2) pairCount2 += m.pairCount2 || 0;
             workerFrac[slot] = 1;
             poolProgress();
             // This slice's worker is done — terminate it now rather than
@@ -605,7 +621,7 @@ runBtn.addEventListener("click", async () => {
               for (let i = 0; i < N; i++) {
                 energy[i] = energyCount[i] > 0 ? energySum[i] / energyCount[i] : Infinity;
               }
-              resolve({ energy, passes: density, matrix, pairFlow, pairCount });
+              resolve({ energy, passes: density, matrix, pairFlow, pairCount, pairFlow2, pairCount2 });
             }
           } else if (m.kind === "engine-fallback") {
             stopTicker();
@@ -634,6 +650,7 @@ runBtn.addEventListener("click", async () => {
               matrixCells: matrix ? matrixCells : null,
               pairBudget: pairSpec ? pairSpec.budget : 0,
               pairExclude,
+              pairBudget2,
             }),
             height, mask, networkMask,
             // The compiled engine (structured clone shares the code).
@@ -1063,7 +1080,9 @@ runBtn.addEventListener("click", async () => {
   // The pair-flow part of a density result: raw Uint32 trip counts → shares
   // of the counted trip legs (lib/pair-flow.js), plus what the meta line and
   // the display picker need. `A` is the run's own scenario; `B` (compare
-  // only) is the terrain scenario with the network's trips excluded.
+  // only) is the terrain scenario: its first count has the network's trips
+  // excluded (latent demand), its second is every trip the budget allows
+  // over the terrain (v90).
   const pairFlowResult = (A, B = null) => {
     if (!pairOn || !A || !A.pairFlow) return null;
     const round = densityMode === "round";
@@ -1076,6 +1095,9 @@ runBtn.addEventListener("click", async () => {
       pairs: A.pairCount,
       latent: (B && B.pairFlow) ? pairFlowShare(B.pairFlow, B.pairCount, round) : null,
       pairsLatent: (B && B.pairFlow) ? B.pairCount : 0,
+      // Same budget as `importance`, no slack, no exclusion — over the terrain.
+      terrain: (B && B.pairFlow2) ? pairFlowShare(B.pairFlow2, B.pairCount2, round) : null,
+      pairsTerrain: (B && B.pairFlow2) ? B.pairCount2 : 0,
       // Beyond the run's own budget the trees are truncated: a lower bound.
       truncated: eMax > 0 && pairOpts.budget > eMax,
       eMax,
@@ -1092,7 +1114,9 @@ runBtn.addEventListener("click", async () => {
     // relief allows — the ceiling no network can beat (v86).
     // Pair flow: A counts the trips within the budget (importance of what
     // exists); B counts only the trips the network does NOT serve and the
-    // terrain would, with the slack applied (latent demand).
+    // terrain would, with the slack applied (latent demand) — and, as a
+    // second count in the same run, every trip the budget allows over the
+    // terrain (the terrain's own "trips within the budget").
     const A = await densityField({
       useNetwork: true, progressBase: 0, progressScale: 0.5, wantMatrix,
       pair: pairOn ? { budget: pairOpts.budget, exclude: null } : null,
@@ -1101,7 +1125,7 @@ runBtn.addEventListener("click", async () => {
     const B = await densityField({
       useNetwork: false, progressBase: 0.5, progressScale: 0.5, wantMatrix,
       pair: (pairOn && A.matrix)
-        ? { budget: pairOpts.budget / pairOpts.slack, exclude: pairExcludeMask(A.matrix, pairOpts.budget) }
+        ? { budget: pairOpts.budget / pairOpts.slack, exclude: pairExcludeMask(A.matrix, pairOpts.budget), budget2: pairOpts.budget }
         : null,
     });
     if (gen !== state.computeGen) return;

@@ -102,7 +102,7 @@ function portalArrays(msg) {
 function runDensityPartial(engine, msg) {
   const { H, W, dx, dy, cost, eMax = 0, eMaxMode = "leg", refPoints, densityMode = "from",
           maximize = false, wantMatrix = false, matrixCells = null, nDirs = 8,
-          pairBudget = 0, pairExclude = null,
+          pairBudget = 0, pairExclude = null, pairBudget2 = 0,
           height, mask, networkMask = null } = msg;
   const portals = portalArrays(msg);
   // The JS engine's own gates (energy-worker.js run handler): never under
@@ -110,6 +110,8 @@ function runDensityPartial(engine, msg) {
   const matrix = !!(wantMatrix && !maximize && matrixCells);
   const pair = !!(pairBudget > 0 && !maximize && matrixCells);
   const exclude = pair && pairExclude ? pairExclude : null;
+  const pair2 = pair && pairBudget2 > 0;   // the second, never-masked count
+  const wire = (b) => (Number.isFinite(b) ? b : Number.MAX_VALUE);
   const params = {
     h: H, w: W, dx, dy, cost, eMax, eMaxMode, densityMode,
     refPoints, hasNetwork: !!networkMask, maximize,
@@ -121,17 +123,21 @@ function runDensityPartial(engine, msg) {
     // rides at the END of the body (this slice's rows × K bytes).
     // (JSON has no Infinity: an unbounded budget travels as the largest
     // double — the module counts a trip only when its energy is finite.)
-    ...(pair ? { pairBudget: Number.isFinite(pairBudget) ? pairBudget : Number.MAX_VALUE, hasPairExclude: !!exclude } : {}),
+    ...(pair ? { pairBudget: wire(pairBudget), hasPairExclude: !!exclude } : {}),
+    ...(pair2 ? { pairBudget2: wire(pairBudget2) } : {}),
   };
   const arrays = [height, mask, ...(networkMask ? [networkMask] : []), ...portals.arrays,
                   ...(exclude ? [exclude] : [])];
   const outs = call(engine, params, arrays, 0);
   // Fixed head, then the optional tails in the module's order: matrix, then
-  // the pair flow's two (counts u32×N, number of trips f64×1).
+  // the pair flow's two (counts u32×N, number of trips f64×1), then the
+  // second count's two.
   let o = 3;
   const m = matrix ? outs[o++] : null;
   const pf = pair ? outs[o++] : null;
   const pc = pair ? outs[o++] : null;
+  const pf2 = pair2 ? outs[o++] : null;
+  const pc2 = pair2 ? outs[o++] : null;
   if (outs.length !== o) throw new Error(`wasm engine returned ${outs.length} arrays, expected ${o}`);
   return {
     density: new Float64Array(outs[0]),
@@ -140,6 +146,8 @@ function runDensityPartial(engine, msg) {
     matrix: m ? new Float32Array(m) : null,
     pairFlow: pf ? new Uint32Array(pf) : null,
     pairCount: pc ? new Float64Array(pc)[0] : 0,
+    pairFlow2: pf2 ? new Uint32Array(pf2) : null,
+    pairCount2: pc2 ? new Float64Array(pc2)[0] : 0,
   };
 }
 
@@ -180,6 +188,7 @@ self.onmessage = async (ev) => {
       transfer = [r.density.buffer, r.energySum.buffer, r.energyCount.buffer];
       if (r.matrix) transfer.push(r.matrix.buffer);
       if (r.pairFlow) transfer.push(r.pairFlow.buffer);
+      if (r.pairFlow2) transfer.push(r.pairFlow2.buffer);
     } else {
       const r = runSingle(engine, msg);
       out = {

@@ -16,7 +16,11 @@
 //   (d) at a reference's own cell the flow is exactly the trips that start
 //       or end there (every counted trip crosses both of its ends);
 //   (e) a larger slack never adds latent trips; slack 1 is the plain gap;
-//   (f) the terrain never does worse than the network (efficiency ≤ 1).
+//   (f) the terrain never does worse than the network (efficiency ≤ 1);
+//   (g) the terrain's own within-budget count (v90, the second count of the
+//       terrain run) = the terrain matrix's entries within the budget
+//       = served by the network + latent at slack 1, and leaves the latent
+//       count untouched.
 // The engine's own invariants (flow ≡ brute-force route tracing, pooled ≡
 // single, 16 directions) are in test-worker-pool.mjs, section 6.
 // Run: node test-pair-flow.mjs
@@ -147,13 +151,13 @@ const K = refs.length;
 const cells = Int32Array.from(refs, ([r, c]) => r * W + c);
 if (!refs.every(([r, c]) => network[r * W + c])) throw new Error("fixture: every reference must sit on a street");
 
-const scenario = (dmode, useNetwork, pairBudget, pairExclude) => run({
+const scenario = (dmode, useNetwork, pairBudget, pairExclude, pairBudget2 = 0) => run({
   kind: "run", H, W, dx: 30, dy: 30, cost,
   height: new Float32Array(height), mask: new Uint8Array(mask),
   networkMask: useNetwork ? new Uint8Array(network) : null,
   wantDensity: true, refPoints: refs, densityMode: dmode, mode: dmode,
   densityPartial: true, goalR: -1, goalC: -1,
-  wantMatrix: true, matrixCells: new Int32Array(cells), pairBudget, pairExclude,
+  wantMatrix: true, matrixCells: new Int32Array(cells), pairBudget, pairExclude, pairBudget2,
 });
 
 // Trips within `budget` in a matrix, in the engine's own row orientation
@@ -239,6 +243,38 @@ for (const dmode of ["from", "to", "round"]) {
   let worse = 0;
   for (let i = 0; i < K * K; i++) if (Bt.matrix[i] > A.matrix[i]) worse++;
   assert(worse === 0, "(f) no trip costs more on the free terrain than on the network");
+
+  // (g) the terrain scenario as the app sends it (v90): the latent demand
+  // AND, as a second count in the same run, every trip the budget allows
+  // over the terrain — no slack, nothing excluded.
+  const Bg = await scenario(dmode, false, B / slack, exclude, B);
+  let sameLatent = Bg.pairCount === Bt.pairCount;
+  for (let i = 0; i < N; i++) if (Bg.pairFlow[i] !== Bt.pairFlow[i]) sameLatent = false;
+  assert(sameLatent, "(g) the latent count is the same with the terrain count riding along");
+  const onTerrain = within(Bt.matrix, B);
+  assert(Bg.pairFlow2 instanceof Uint32Array && Bg.pairCount2 === onTerrain,
+    `(g) terrain trips counted (${Bg.pairCount2}) = terrain-matrix entries within ${B.toFixed(1)} kJ (${onTerrain})`);
+  // At a reference's cell: at least the trips that start or end there. (Not
+  // "exactly", unlike (d): with this many trips over open terrain, a third
+  // pair's route does cross another reference's cell on this fixture.)
+  let short = 0;
+  for (let i = 0; i < K; i++) {
+    let n = 0;
+    for (let j = 0; j < K; j++) {
+      if (j === i) continue;
+      if (Bt.matrix[i * K + j] <= B) n++;
+      if (Bt.matrix[j * K + i] <= B) n++;
+    }
+    if (Bg.pairFlow2[cells[i]] < n * legs) short++;
+  }
+  assert(short === 0, "(g) terrain flow at a reference's cell ≥ the terrain trips that start or end there");
+  // Every trip the network serves the terrain serves too (f), so the
+  // terrain's trips are the served ones plus the plain gap (slack 1).
+  assert(Bg.pairCount2 === A.pairCount + B1.pairCount,
+    `(g) terrain trips = served by the network (${A.pairCount}) + latent at slack 1 (${B1.pairCount})`);
+  let below = 0;
+  for (let i = 0; i < N; i++) if (Bg.pairFlow2[i] < B1.pairFlow[i]) below++;
+  assert(below === 0, "(g) the latent flow at slack 1 is part of the terrain flow, cell by cell");
 }
 
 console.log(failures ? `\n${failures} FAILURE(S)` : "\nall pair-flow checks passed");

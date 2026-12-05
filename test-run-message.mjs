@@ -51,12 +51,12 @@ ok(throws(() => buildRunMessage({ ...inputs(), maximize: true })), "buildRunMess
 ok(throws(() => buildRunMessage()), "buildRunMessage refuses no argument");
 
 const cells = new Int32Array([7, 13]);
-const sliceIn = (over) => ({ refPoints: [[1, 2]], matrixCells: null, pairBudget: 0, pairExclude: null, ...over });
+const sliceIn = (over) => ({ refPoints: [[1, 2]], matrixCells: null, pairBudget: 0, pairExclude: null, pairBudget2: 0, ...over });
 const slice = densitySliceMessage({ ...base, wantNetworkInterp: true }, sliceIn({ matrixCells: cells }));
 ok(slice.densityPartial === true && slice.wantMatrix === true && slice.matrixCells === cells, "slice asks for raw accumulators + the matrix");
 ok(slice.wantNetworkInterp === false, "a slice never runs the network IDW fill");
 ok(slice.refPoints.length === 1 && base.refPoints === null, "slice narrows refPoints without touching the base");
-ok(slice.pairBudget === 0 && slice.pairExclude === null, "no pair flow unless asked");
+ok(slice.pairBudget === 0 && slice.pairExclude === null && slice.pairBudget2 === 0, "no pair flow unless asked");
 const plain = densitySliceMessage(base, sliceIn());
 ok(plain.wantMatrix === false && plain.matrixCells === null, "no matrix cells → wantMatrix false");
 for (const k of Object.keys(sliceIn())) {
@@ -68,6 +68,9 @@ const pair = densitySliceMessage(base, sliceIn({ matrixCells: cells, pairBudget:
 ok(pair.pairBudget === 200 && pair.pairExclude === excl, "pair flow: budget and exclude mask pass through");
 ok(throws(() => densitySliceMessage(base, sliceIn({ pairBudget: 200 }))), "pair flow without the ref cells is refused");
 ok(throws(() => densitySliceMessage(base, sliceIn({ matrixCells: cells, pairExclude: excl }))), "an exclude mask without a budget is refused");
+const pair2 = densitySliceMessage(base, sliceIn({ matrixCells: cells, pairBudget: 150, pairExclude: excl, pairBudget2: 200 }));
+ok(pair2.pairBudget === 150 && pair2.pairBudget2 === 200, "pair flow: the second (unmasked) budget passes through");
+ok(throws(() => densitySliceMessage(base, sliceIn({ matrixCells: cells, pairBudget2: 200 }))), "a second pair budget without the first is refused");
 
 // ---- what the worker reads ---------------------------------------------------
 console.log("worker ⇄ builder key parity");

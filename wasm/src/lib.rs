@@ -26,7 +26,11 @@
 //                                       refs·cols when requested][, pair_flow
 //                                       u32×N + pair_count f64×1 when
 //                                       Params.pairBudget asked for the pair
-//                                       flow — always the LAST two]
+//                                       flow][, pair_flow2 u32×N + pair_count2
+//                                       f64×1 when Params.pairBudget2 asked
+//                                       for the second count — the pair
+//                                       outputs are always the LAST ones, in
+//                                       this order]
 //                              kind 1 → energy f32×N[, passes f64×N when
 //                                       want_passes]
 //   release()                drop the results (the page copies them out first)
@@ -147,6 +151,11 @@ pub unsafe extern "C" fn run(ptr: *mut u8, len: usize, kind: u32) -> u32 {
             if !acc.pair_flow.is_empty() {
                 b.push(Buf::U32(acc.pair_flow));
                 b.push(Buf::F64(vec![acc.pair_count as f64]));
+            }
+            // … and its optional second count (Params.pairBudget2).
+            if !acc.pair_flow2.is_empty() {
+                b.push(Buf::U32(acc.pair_flow2));
+                b.push(Buf::F64(vec![acc.pair_count2 as f64]));
             }
             b
         }

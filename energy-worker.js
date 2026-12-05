@@ -617,6 +617,11 @@ function densityField(opts) {
     // Long-move stamping is the passes' (stampLongPasses). Reuses the passes
     // scratch, so the only extra memory is the Uint32 accumulator. Never on
     // the probe (maxSettled) — a truncated tree is not the optimal one.
+    //   `budget2` (optional, > 0) asks for a SECOND, independent count in the
+    // same run: every trip within budget2, never masked — a compare run's
+    // terrain scenario uses it for "the trips the budget allows over free
+    // terrain" next to its masked latent-demand count (v90). Same seeds test,
+    // same trees, its own accumulator (`pairFlow2` / `pairCount2`).
     pair = null,
   } = opts;
   const N = H * W;
@@ -687,6 +692,9 @@ function densityField(opts) {
   }
   const pairFlow = pair ? new Uint32Array(N) : null;
   let pairCount = 0;
+  const pBudget2 = (pair && pair.budget2 > 0) ? pair.budget2 : 0;
+  const pairFlow2 = pBudget2 > 0 ? new Uint32Array(N) : null;
+  let pairCount2 = 0;
 
   const E = new Float32Array(N).fill(Infinity);
   const settled = new Uint8Array(N);
@@ -853,24 +861,34 @@ function densityField(opts) {
         // option on), which frees the passes scratch for the pair walk.
         for (let j = 0; j < len; j++) { const idx = order[j]; density[idx] += passes[idx] / N; passes[idx] = 0; }
         const seedIdx = refR * W + refC, row = k * KP;
-        let seeded = 0;
-        for (let j = 0; j < KP; j++) {
-          const cj = pCells[j];
-          if (cj < 0 || cj === seedIdx) continue;
-          // A finite E means settled (the heap is drained), so every seed is
-          // in `order` and the walk + reset below cover it. (Finite is tested
-          // on its own: an unreached cell must not count under an infinite
-          // budget — it is outside `order` and would never be reset.)
-          const ej = E[cj];
-          if (!(ej < Infinity && ej <= pBudget)) continue;
-          if (pExcl && pExcl[row + j]) continue;
-          passes[cj] += 1; seeded++;
-        }
-        if (seeded) {
-          pairCount += seeded;
-          for (let j = len - 1; j >= 0; j--) { const idx = order[j]; const p = parents[idx]; if (p >= 0) passes[p] += passes[idx]; }
-          stampLongPasses(passes, parents, pLong, order, len, mv.sweepByDelta, settled);
-          for (let j = 0; j < len; j++) { const idx = order[j]; pairFlow[idx] += passes[idx]; }
+        // One count: seed the trips within `budget` (minus `excl`), sum them
+        // up the tree into `out`. Expects `passes` zero over `order`.
+        const walk = (budget, excl, out) => {
+          let seeded = 0;
+          for (let j = 0; j < KP; j++) {
+            const cj = pCells[j];
+            if (cj < 0 || cj === seedIdx) continue;
+            // A finite E means settled (the heap is drained), so every seed
+            // is in `order` and the walk + reset below cover it. (Finite is
+            // tested on its own: an unreached cell must not count under an
+            // infinite budget — it is outside `order` and would never be
+            // reset.)
+            const ej = E[cj];
+            if (!(ej < Infinity && ej <= budget)) continue;
+            if (excl && excl[row + j]) continue;
+            passes[cj] += 1; seeded++;
+          }
+          if (seeded) {
+            for (let j = len - 1; j >= 0; j--) { const idx = order[j]; const p = parents[idx]; if (p >= 0) passes[p] += passes[idx]; }
+            stampLongPasses(passes, parents, pLong, order, len, mv.sweepByDelta, settled);
+            for (let j = 0; j < len; j++) { const idx = order[j]; out[idx] += passes[idx]; }
+          }
+          return seeded;
+        };
+        pairCount += walk(pBudget, pExcl, pairFlow);
+        if (pairFlow2) {
+          for (let j = 0; j < len; j++) passes[order[j]] = 0;
+          pairCount2 += walk(pBudget2, null, pairFlow2);
         }
         for (let j = 0; j < len; j++) {
           const idx = order[j];
@@ -912,35 +930,40 @@ function densityField(opts) {
         // Pair flow (round): a trip counts on the SAME predicate + f32
         // rounding as the matrix entry above, and rides both trees — out on
         // the forward one, back on the reverse one.
-        for (let j = 0; j < lf; j++) passes[order[j]] = 0;
-        for (let j = 0; j < lb; j++) passes2[order2[j]] = 0;
         const seedIdx = refR * W + refC, row = k * KP;
-        let seeded = 0;
-        for (let j = 0; j < KP; j++) {
-          const cj = pCells[j];
-          if (cj < 0 || cj === seedIdx) continue;
-          const fi = E[cj], bi = E2[cj];
-          if (!(fi < Infinity && bi < Infinity) || (eMaxTotalCap > 0 && fi + bi > eMaxTotalCap)) continue;
-          if (!(Math.fround(fi + bi) <= pBudget)) continue;
-          if (pExcl && pExcl[row + j]) continue;
-          passes[cj] += 1; passes2[cj] += 1; seeded++;
-        }
-        if (seeded) {
-          pairCount += seeded;
-          for (let j = lf - 1; j >= 0; j--) { const idx = order[j]; const p = parents[idx]; if (p >= 0) passes[p] += passes[idx]; }
-          stampLongPasses(passes, parents, pLong, order, lf, mv.sweepByDelta, settled);
-          for (let j = lb - 1; j >= 0; j--) { const idx = order2[j]; const p = parents2[idx]; if (p >= 0) passes2[p] += passes2[idx]; }
-          stampLongPasses(passes2, parents2, pLong2, order2, lb, mv.sweepByDelta, settled2);
-          for (let j = 0; j < lf; j++) { const idx = order[j]; pairFlow[idx] += passes[idx]; }
-          for (let j = 0; j < lb; j++) { const idx = order2[j]; pairFlow[idx] += passes2[idx]; }
-        }
+        // One count (zeroes both passes scratches first).
+        const walk = (budget, excl, out) => {
+          for (let j = 0; j < lf; j++) passes[order[j]] = 0;
+          for (let j = 0; j < lb; j++) passes2[order2[j]] = 0;
+          let seeded = 0;
+          for (let j = 0; j < KP; j++) {
+            const cj = pCells[j];
+            if (cj < 0 || cj === seedIdx) continue;
+            const fi = E[cj], bi = E2[cj];
+            if (!(fi < Infinity && bi < Infinity) || (eMaxTotalCap > 0 && fi + bi > eMaxTotalCap)) continue;
+            if (!(Math.fround(fi + bi) <= budget)) continue;
+            if (excl && excl[row + j]) continue;
+            passes[cj] += 1; passes2[cj] += 1; seeded++;
+          }
+          if (seeded) {
+            for (let j = lf - 1; j >= 0; j--) { const idx = order[j]; const p = parents[idx]; if (p >= 0) passes[p] += passes[idx]; }
+            stampLongPasses(passes, parents, pLong, order, lf, mv.sweepByDelta, settled);
+            for (let j = lb - 1; j >= 0; j--) { const idx = order2[j]; const p = parents2[idx]; if (p >= 0) passes2[p] += passes2[idx]; }
+            stampLongPasses(passes2, parents2, pLong2, order2, lb, mv.sweepByDelta, settled2);
+            for (let j = 0; j < lf; j++) { const idx = order[j]; out[idx] += passes[idx]; }
+            for (let j = 0; j < lb; j++) { const idx = order2[j]; out[idx] += passes2[idx]; }
+          }
+          return seeded;
+        };
+        pairCount += walk(pBudget, pExcl, pairFlow);
+        if (pairFlow2) pairCount2 += walk(pBudget2, null, pairFlow2);
       }
       for (let j = 0; j < lf; j++) { const idx = order[j]; E[idx] = Infinity; settled[idx] = 0; parents[idx] = -1; passes[idx] = 0; if (pLong) pLong[idx] = 0; }
       for (let j = 0; j < lb; j++) { const idx = order2[j]; E2[idx] = Infinity; settled2[idx] = 0; parents2[idx] = -1; passes2[idx] = 0; if (pLong2) pLong2[idx] = 0; }
     }
     if (onProgress) onProgress((k + 1) / K);
   }
-  return { density, energySum, energyCount, matrix, pairFlow, pairCount };
+  return { density, energySum, energyCount, matrix, pairFlow, pairCount, pairFlow2, pairCount2 };
 }
 
 // ------- A* with iterative-penalization for top-N routes -------
@@ -1618,6 +1641,19 @@ const MAXSEG_TURN_EXP = 0.5;
 const MAXSEG_ELONG_EXP = 0.5;
 const MAXSEG_HALO_CELLS = 2;   // Chebyshev radius of the self-proximity halo
 const MAXSEG_MAX_SEGMENTS = 100; // consecutive-segments cap (cost ~linear in n)
+// Geographic DIVERSITY between consecutive segments (msg.diversityM, metres;
+// 0 / absent = off — the 3C.c "spacing" knob, v89). The peeled tube only stops
+// segment k+1 from riding segment k's own lane: on a field with one hot
+// district, the top-N short segments all land there, side by side and end to
+// end. With the knob on, the field the SEARCH reads is the peeled density
+// × w(d), d = distance to the nearest already-found segment and
+//   w(d) = min(1, d / diversityM)
+// — nothing at an earlier segment, full weight from diversityM on. It is a
+// soft factor, not an exclusion: a corridor that is enough times denser still
+// wins close by (twice as dense at half the spacing ties with a far one).
+// Like every other knob it steers the SEARCH only (seeds, step scores,
+// rollouts, run selection): each reported sum stays the drawn line's own
+// integral of the peeled density, and segment 1 is unaffected.
 
 function maxDensitySegment(opts) {
   const {
@@ -1632,6 +1668,7 @@ function maxDensitySegment(opts) {
   const tExp = Number.isFinite(turnExp) ? Math.min(4, Math.max(0, turnExp)) : MAXSEG_TURN_EXP;
   const eExp = Number.isFinite(elongExp) ? Math.min(4, Math.max(0, elongExp)) : MAXSEG_ELONG_EXP;
   const lookM = (Number.isFinite(elongLookbackM) && elongLookbackM > 0) ? elongLookbackM : 0;
+  const divM = (Number.isFinite(opts.diversityM) && opts.diversityM > 0) ? opts.diversityM : 0;
 
   const drs = [-1, -1, -1, 0, 0, 1, 1, 1];
   const dcs = [-1, 0, 1, -1, 1, -1, 0, 1];
@@ -1650,6 +1687,16 @@ function maxDensitySegment(opts) {
   // no shared corridor stretches, and the tube stops segment k+1 from simply
   // riding the adjacent lane of segment k.
   const nSeg = Math.min(MAXSEG_MAX_SEGMENTS, Math.max(1, (opts.nSegments | 0) || 1));
+
+  // F = the field the SEARCH reads. Diversity off: the density array itself,
+  // so every score is the same number computed the same way as before the
+  // knob existed. On: a copy, re-weighted around each found segment (see
+  // spreadFrom) — `density` stays the peeled raw field the sums report.
+  const diversify = divM > 0 && nSeg > 1;
+  const F = diversify ? density.slice() : density;
+  // dNear[i] = chamfer distance (m) to the nearest found segment; only values
+  // below divM matter (Infinity = "at least divM away").
+  const dNear = diversify ? new Float32Array(N).fill(Infinity) : null;
 
   // ---- Seed selection: top-density pool, then spacing filter ----
   // Min-heap of the MAXSEG_TOP_POOL highest-density allowed cells (one pass),
@@ -1685,7 +1732,7 @@ function maxDensitySegment(opts) {
     heapN = 0;
     for (let i = 0; i < N; i++) {
       if (!allowed[i]) continue;
-      const v = density[i];
+      const v = F[i];
       if (heapN < MAXSEG_TOP_POOL) {
         heapIdx[heapN] = i; heapVal[heapN] = v; heapUp(heapN++);
       } else if (v > heapVal[0]) {
@@ -1815,7 +1862,7 @@ function maxDensitySegment(opts) {
         if (nr < 0 || nr >= H || nc < 0 || nc >= W) continue;
         const n = nr * W + nc;
         if (!allowed[n] || visitGen[n] === gen) continue;
-        let s = 0.5 * (density[cur] + density[n]) * lens[k] * turnF[dir * 8 + k];
+        let s = 0.5 * (F[cur] + F[n]) * lens[k] * turnF[dir * 8 + k];
         let d1 = 0, d2 = 0;
         if (eExp > 0) {
           d1 = distM(nr, nc, otherR, otherC);
@@ -1931,7 +1978,7 @@ function maxDensitySegment(opts) {
           const n = nr * W + nc;
           if (!allowed[n] || visitGen[n] === gen) continue;
           const coordN = sideSign * (legLen + lens[k]);
-          const base = 0.5 * (density[end] + density[n]) * lens[k];
+          const base = 0.5 * (F[end] + F[n]) * lens[k];
           let pen = base * turnF[endDir * 8 + k];
           if (eExp > 0) {
             pen *= elongF((distM(nr, nc, otherR, otherC) - d0) / lens[k]);
@@ -1950,6 +1997,12 @@ function maxDensitySegment(opts) {
       }
       if (bestN < 0) break; // both ends stuck (mask pocket / grid corner)
       visitGen[bestN] = gen;
+      // The reported sum is the line integral of the PEELED RAW density, never
+      // of the diversity-weighted search field (with the knob off F is that
+      // same array, and this is the step's `base` to the last bit).
+      const rawBase = diversify
+        ? 0.5 * (density[bestSide === 0 ? headEnd : tailEnd] + density[bestN]) * lens[bestK]
+        : bestBase;
       if (bestSide === 0) {
         if (!headArr.length) headDir0 = bestK;
         headArr.push(bestN); headEnd = bestN; headDir = bestK;
@@ -1962,7 +2015,7 @@ function maxDensitySegment(opts) {
       len += lens[bestK];
       stamp[bestN] = bestSide === 0 ? headLen : -tailLen; // signed along-path coord
       stampGen[bestN] = gen;
-      Rraw += bestBase;
+      Rraw += rawBase;
       Rpen += bestPen;
       lastPen = bestPen; lastLen = lens[bestK];
     }
@@ -2014,6 +2067,56 @@ function maxDensitySegment(opts) {
   };
   };
 
+  // ---- Diversity: re-weight the search field around a found segment ----
+  // Window = the path's bounding box grown by diversityM (cells further out
+  // keep weight 1, so nothing outside it changes). Inside it: the path's cells
+  // become distance 0, a two-pass 8-neighbour chamfer transform propagates
+  // metric distances (dx, dy, diagonal — within ~8% of Euclidean, plenty for
+  // a soft weight; it ignores the mask on purpose: this is distance on the
+  // map, not along a route), and F is rebuilt as peeled density × w. dNear
+  // only ever shrinks, so earlier segments' weights are kept (the distance is
+  // to the NEAREST found segment).
+  const spreadFrom = (path) => {
+    let r0 = H, r1 = -1, c0 = W, c1 = -1;
+    for (let i = 0; i < path.length; i++) {
+      const r = (path[i] / W) | 0, c = path[i] - r * W;
+      if (r < r0) r0 = r; if (r > r1) r1 = r;
+      if (c < c0) c0 = c; if (c > c1) c1 = c;
+      dNear[path[i]] = 0;
+    }
+    const padR = Math.max(MAXSEG_HALO_CELLS, Math.ceil(divM / dy) + 1);
+    const padC = Math.max(MAXSEG_HALO_CELLS, Math.ceil(divM / dx) + 1);
+    r0 = Math.max(0, r0 - padR); r1 = Math.min(H - 1, r1 + padR);
+    c0 = Math.max(0, c0 - padC); c1 = Math.min(W - 1, c1 + padC);
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const i = r * W + c;
+        let d = dNear[i];
+        if (c > c0 && dNear[i - 1] + dx < d) d = dNear[i - 1] + dx;
+        if (r > r0) {
+          if (dNear[i - W] + dy < d) d = dNear[i - W] + dy;
+          if (c > c0 && dNear[i - W - 1] + diag < d) d = dNear[i - W - 1] + diag;
+          if (c < c1 && dNear[i - W + 1] + diag < d) d = dNear[i - W + 1] + diag;
+        }
+        dNear[i] = d;
+      }
+    }
+    for (let r = r1; r >= r0; r--) {
+      for (let c = c1; c >= c0; c--) {
+        const i = r * W + c;
+        let d = dNear[i];
+        if (c < c1 && dNear[i + 1] + dx < d) d = dNear[i + 1] + dx;
+        if (r < r1) {
+          if (dNear[i + W] + dy < d) d = dNear[i + W] + dy;
+          if (c < c1 && dNear[i + W + 1] + diag < d) d = dNear[i + W + 1] + diag;
+          if (c > c0 && dNear[i + W - 1] + diag < d) d = dNear[i + W - 1] + diag;
+        }
+        dNear[i] = d;
+        F[i] = d < divM ? density[i] * (d / divM) : density[i];
+      }
+    }
+  };
+
   // ---- Segment loop: find, peel (zero the tube), repeat ----
   const segments = [];
   for (let g = 0; g < nSeg; g++) {
@@ -2036,6 +2139,7 @@ function maxDensitySegment(opts) {
           for (let cc = c0; cc <= c1; cc++)
             density[rr * W + cc] = 0;
       }
+      if (diversify) spreadFrom(res.path);
     }
   }
   if (!segments.length) return { error: "unreachable" };
@@ -2258,6 +2362,7 @@ self.onmessage = (ev) => {
     stringPull = false,                                   // post-hoc shortcutting of the displayed route(s)
     pairBudget = 0,                                       // density only: pair-flow threshold in kJ (0 = off; needs matrixCells)
     pairExclude = null,                                   // Uint8Array (refs × K) of trips NOT to count, or null
+    pairBudget2 = 0,                                      // a second, never-masked pair count in the same run (0 = off; needs pairBudget)
   } = msg;
 
   const wantPath = goalR >= 0 && goalC >= 0;
@@ -2334,6 +2439,8 @@ self.onmessage = (ev) => {
   let matrixOut = null;     // density accessibility matrix (non-partial path)
   let pairFlowOut = null;   // density pair flow (non-partial path)
   let pairCountOut = 0;
+  let pairFlow2Out = null;  // … and its optional second count (pairBudget2)
+  let pairCount2Out = 0;
   let path = null;          // single best path (top-N supersedes this with `routes`)
   let pathEnergy = null;
   let pathLengthCells = null;
@@ -2367,7 +2474,7 @@ self.onmessage = (ev) => {
       // over explored cells only (see densityField). The `density` it
       // returns already carries the first /N (matching the old per-ref
       // path); the second /N + avgE happen below.
-      const { density, energySum, energyCount, matrix, pairFlow, pairCount } = densityField({
+      const { density, energySum, energyCount, matrix, pairFlow, pairCount, pairFlow2, pairCount2 } = densityField({
         height, mask: effMask, H, W,
         refPoints, dmode,
         cost, dx, dy,
@@ -2382,7 +2489,7 @@ self.onmessage = (ev) => {
         // their optimal routes. Same gates as the matrix (never under
         // maximize; the probe never reaches this branch).
         pair: (pairBudget > 0 && !maximize && matrixCells)
-          ? { cells: matrixCells, budget: pairBudget, exclude: pairExclude || null }
+          ? { cells: matrixCells, budget: pairBudget, exclude: pairExclude || null, budget2: pairBudget2 > 0 ? pairBudget2 : 0 }
           : null,
         onProgress: (frac) => postMessage({ kind: "progress", progress: frac }),
       });
@@ -2396,6 +2503,7 @@ self.onmessage = (ev) => {
         const transfer = [density.buffer, energySum.buffer, energyCount.buffer];
         if (matrix) transfer.push(matrix.buffer);
         if (pairFlow) transfer.push(pairFlow.buffer);
+        if (pairFlow2) transfer.push(pairFlow2.buffer);
         postMessage(
           {
             kind: "done",
@@ -2404,6 +2512,8 @@ self.onmessage = (ev) => {
             matrix: matrix || null,
             pairFlow: pairFlow || null,
             pairCount,
+            pairFlow2: pairFlow2 || null,
+            pairCount2,
             elapsedMs: t1 - t0,
           },
           transfer,
@@ -2425,6 +2535,8 @@ self.onmessage = (ev) => {
       matrixOut = matrix || null;
       pairFlowOut = pairFlow || null;
       pairCountOut = pairCount;
+      pairFlow2Out = pairFlow2 || null;
+      pairCount2Out = pairCount2;
     } else if (mode === "from") {
       const r = dijkstra({
         height, mask: effMask, H, W,
@@ -2694,11 +2806,13 @@ self.onmessage = (ev) => {
     };
     if (matrixOut) out.matrix = matrixOut;
     if (pairFlowOut) { out.pairFlow = pairFlowOut; out.pairCount = pairCountOut; }
+    if (pairFlow2Out) { out.pairFlow2 = pairFlow2Out; out.pairCount2 = pairCount2Out; }
     if (stringPulled) out.stringPulled = true;
     const transfer = [energy.buffer];
     if (passes) transfer.push(passes.buffer);
     if (matrixOut) transfer.push(matrixOut.buffer);
     if (pairFlowOut) transfer.push(pairFlowOut.buffer);
+    if (pairFlow2Out) transfer.push(pairFlow2Out.buffer);
     postMessage(out, transfer);
   } catch (err) {
     postMessage({ kind: "error", message: err.message });

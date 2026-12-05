@@ -159,7 +159,7 @@ const PERSIST_IDS = [
   "passes-gamma", "passes-mean-window", "passes-blend",
   "passes-vmin-b", "passes-vmax-b", "passes-gamma-b", "passes-mean-window-b",
   "maxseg-len", "maxseg-turn", "maxseg-elong", "maxseg-lookback", "maxseg-nseg",
-  "maxseg-colormap",
+  "maxseg-spacing", "maxseg-colormap",
 ];
 // Restored controls whose change must re-fire dependent UI (sub-panel
 // show/hide, basemap swap). We dispatch a synthetic change after restoring so

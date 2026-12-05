@@ -12,6 +12,110 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v90 — 2026-12-05
+
+> **Viagens dentro do orçamento, pelo terreno livre.** Num cálculo de
+> densidade com *Fluxo par-a-par* e *Comparar com cenário sem rede*, o seletor
+> *Canal exibido* (3C) ganhou um canal: as viagens que cabem no orçamento
+> **sem a rede**, sobre suas rotas de terreno. É a mesma contagem do canal de
+> importância, feita no terreno — então a busca de segmentos (3C.c) acha os
+> corredores que o próprio relevo carregaria, para comparar com os que a rede
+> carrega. A linha de contagens mostra quantas viagens são.
+
+**O que faltava.** O cálculo com comparação já tinha dois canais de viagens:
+*viagens dentro do orçamento* (pela rede) e *demanda latente* (pelo terreno,
+só as que a rede não atende, com a folga aplicada). Não havia como ver, no
+mesmo cálculo, todas as viagens que o orçamento permite pelo terreno — a
+demanda latente tira de propósito as que a rede já atende, então seus
+segmentos mostram onde falta ligação, não por onde o relevo levaria as
+pessoas.
+
+**O canal.** *Viagens dentro do orçamento — pelo terreno livre* conta toda
+viagem entre referências cuja energia pelo terreno é ≤ o orçamento por viagem
+— o mesmo orçamento do canal de importância, sem folga e sem exclusão — e soma
+a rota de terreno de cada uma. Vale a identidade: viagens pelo terreno =
+viagens atendidas pela rede + demanda latente com folga 1 (o terreno nunca
+custa mais que a rede). O canal só aparece depois de um cálculo com
+comparação; num cálculo sem rede, *viagens dentro do orçamento* já é essa
+contagem.
+
+**Como é calculado.** O cenário de terreno já rodava uma contagem (a demanda
+latente); agora roda duas na mesma passada. Os dois motores ganharam uma
+segunda contagem opcional, sempre sem máscara: `pairBudget2` na mensagem do
+worker (`energy-worker.js` `densityField`, opção `pair.budget2`) e
+`Params.pair_budget2` no motor Rust (`Acc.pair_flow2` / `pair_count2`,
+`accumulate_pair` e `accumulate_pair_round` com um alvo a mais). Cada
+contagem zera o rascunho de passagens antes de semear, então as duas são
+independentes e a primeira sai idêntica com ou sem a segunda. No formato do
+módulo WebAssembly são mais duas saídas, sempre as últimas; `/density` do
+backend nativo continua sem saída de fluxo. Custo: uma caminhada a mais sobre
+as células exploradas por referência e 4 B/célula a mais por worker no
+cenário de terreno — `densityPoolSize`, `wasmJobBytes` e `densityEngine`
+passam a receber o **número** de contagens (0, 1 ou 2).
+
+**Na página.** `state.lastResult.pairFlow` ganhou `terrain` (fração das
+viagens por célula) e `pairsTerrain`; o seletor tem a opção nova, oferecida só
+quando o campo existe; o rótulo do segmento diz "das viagens que cabem no
+orçamento pelo terreno livre". Trocar de canal continua sendo só uma nova
+visualização dos vetores guardados.
+
+**Verificado.** `test-worker-pool.mjs` (seção 6): nos modos ida, volta e ida
+e volta, com 8 e 16 direções, a segunda contagem é idêntica à de um cálculo
+que a pede sozinha, a primeira não muda, densidade, energia e matriz ficam
+iguais bit a bit, e as fatias de um pool somam o cálculo único.
+`test-pair-flow.mjs` (g): contagem pelo terreno = entradas da matriz de
+terreno dentro do orçamento = atendidas pela rede + latentes com folga 1.
+`wasm/test-wasm.mjs`: 8 casos novos, contagens idênticas entre o módulo e o
+motor JavaScript; `engine32.wasm` e `engine64.wasm` conferidos no Chromium.
+O passo `m.net-density-pairflow` do teste de navegador roda a página nos dois
+motores e compara os três canais e seus segmentos.
+
+## v89 — 2026-12-05
+
+> **Segmentos espalhados pelo mapa.** A busca de segmentos (3C.c) ganhou
+> *espaçamento entre segmentos (km)*. Pedindo vários segmentos curtos, eles se
+> amontoavam no mesmo bairro, lado a lado e ponta com ponta. Com o
+> espaçamento ligado, depois de cada segmento encontrado a busca dá menos peso
+> à densidade perto dele, e os seguintes tendem a cair em outras partes do
+> mapa. É um peso, não uma zona proibida: um corredor bem mais denso ainda
+> entra de perto. 0 = desligado, o comportamento de antes.
+
+**O que acontecia.** Com *nº de segmentos* > 1 a busca zera a densidade num
+tubo de ±2 células ao redor de cada segmento achado e roda de novo. Isso só
+impede o segmento seguinte de repetir a mesma pista: num campo com um bairro
+quente, os N primeiros segmentos curtos saem todos dali — a rua ao lado, a
+continuação do mesmo corredor.
+
+**O peso.** Com espaçamento `R` > 0, o campo que a BUSCA lê é a densidade
+(já com os tubos zerados) × `w(d)`, onde `d` é a distância ao segmento já
+encontrado mais próximo e `w(d) = min(1, d ÷ R)`: nada em cima de um segmento
+anterior, peso cheio a partir de `R`. A distância é em linha reta no mapa
+(transformada de distância *chamfer* de 8 vizinhos, a ~8% da euclidiana), não
+ao longo de rota, e ignora máscaras de propósito. Duas vezes mais denso a
+meio espaçamento empata com um corredor distante — por isso é um peso, não
+uma exclusão.
+
+**Só na busca.** O peso entra na escolha das sementes, na pontuação dos
+passos, no *lookahead* e na escolha entre as partidas. A densidade mostrada de
+cada segmento continua sendo a integral da própria linha sobre o campo sem
+peso, e o segmento 1 é o mesmo com e sem a opção. Com 0 (ou um segmento só) a
+busca lê o mesmo vetor de antes: resultado idêntico, bit a bit. A ordem dos
+segmentos deixa de ser "do mais denso para o menos denso" — leia a densidade
+média de cada um.
+
+**Uso.** Bom ponto de partida: 2 a 5 vezes o comprimento alvo. O custo é uma
+passada sobre a janela ao redor de cada segmento achado. Vale para qualquer
+canal exibido em 3C (todos os trajetos, viagens dentro do orçamento, demanda
+latente).
+
+**Verificado.** `test-maxseg.mjs`: num campo com um bairro quente e um
+corredor distante, sem a opção os quatro segmentos saem do bairro; com ela o
+segundo vai para o corredor distante e o terceiro para a rua do bairro mais
+longe do primeiro (par mais próximo entre os três primeiros: 600 m → 1800 m);
+as somas conferem com a integral da linha sobre o campo sem peso; 0 ≡ ausente;
+um corredor bem mais denso ainda vence de perto. O passo `i.maxseg-spacing` do
+teste de navegador roda a página real.
+
 ## v88 — 2026-12-05
 
 > **O modo grafo avisa que não tem fluxo par-a-par.** Com *Usar grafo viário*

@@ -45,7 +45,9 @@
 //     exclusion mask appended as [u8 × refs·K] when Params.hasPairExclude) is
 //     served by compute_density_acc ONLY — the in-browser wasm build's pool
 //     slices. The app's HTTP path never sends it and this response carries no
-//     pair-flow field, so /density is byte-identical to before.
+//     pair-flow field, so /density is byte-identical to before. v90 adds
+//     Params.pairBudget2: a second, never-masked count in the same run
+//     (Acc.pair_flow2 / pair_count2), under the same rule.
 //   POST /single    (single-source energy field: from/to/round, energy+passes)
 //     request body:  same framing as /density, driven by Params.src +
 //                    Params.want_passes instead of ref_points
@@ -180,6 +182,14 @@ struct Params {
     /// from the JSON. Empty = no exclusion.
     #[serde(skip)]
     pair_exclude: Vec<u8>,
+    /// Pair flow: a SECOND, independent count in the same run (0 = off; needs
+    /// pair_budget) — every trip within this budget, never masked. Port of
+    /// the JS densityField's `pair.budget2` (v90): a compare run's terrain
+    /// scenario asks for "the trips the budget allows over free terrain" next
+    /// to its masked latent-demand count. Comes back in Acc.pair_flow2 /
+    /// pair_count2.
+    #[serde(default)]
+    pair_budget2: f64,
 }
 
 fn default_n_dirs() -> u32 {
@@ -924,17 +934,24 @@ struct Acc {
     // worker's Uint32Array — exact integers, so slice merges are exact.
     pair_flow: Vec<u32>,
     pair_count: u64,
+    // The optional second count (Params.pair_budget2) — same shape, EMPTY
+    // unless asked for.
+    pair_flow2: Vec<u32>,
+    pair_count2: u64,
 }
 
 impl Acc {
-    /// `pair` = also allocate the pair-flow accumulator (4 B/cell).
-    fn with_pair(n: usize, pair: bool) -> Self {
+    /// `pair` = how many pair-flow accumulators to allocate (0, 1 or 2 —
+    /// 4 B/cell each).
+    fn with_pair(n: usize, pair: usize) -> Self {
         Acc {
             density: vec![0.0; n],
             energy_sum: vec![0.0; n],
             energy_count: vec![0; n],
-            pair_flow: if pair { vec![0; n] } else { Vec::new() },
+            pair_flow: if pair >= 1 { vec![0; n] } else { Vec::new() },
             pair_count: 0,
+            pair_flow2: if pair >= 2 { vec![0; n] } else { Vec::new() },
+            pair_count2: 0,
         }
     }
     /// One "from"/"to" ref: density += passes/N, energy summed where reachable.
@@ -999,6 +1016,10 @@ impl Acc {
             self.pair_flow[i] += other.pair_flow[i];
         }
         self.pair_count += other.pair_count;
+        for i in 0..self.pair_flow2.len().min(other.pair_flow2.len()) {
+            self.pair_flow2[i] += other.pair_flow2[i];
+        }
+        self.pair_count2 += other.pair_count2;
         self
     }
     /// Pair flow, one "from"/"to" ref — port of the JS densityField's pair
@@ -1006,6 +1027,10 @@ impl Acc {
     /// scratch is free. `cells` = the sample targets (−1 = off-grid), `row` =
     /// this ref's offset into the exclusion mask. A trip counts on the SAME
     /// value the matrix row holds (the f32 energy at the target cell).
+    /// `second` = write the optional second count (pair_flow2 / pair_count2)
+    /// instead; each call zeroes the passes scratch first, so the two counts
+    /// of one ref are independent.
+    #[allow(clippy::too_many_arguments)]
     fn accumulate_pair(
         &mut self,
         s: &mut Scratch,
@@ -1015,7 +1040,13 @@ impl Acc {
         exclude: Option<&[u8]>,
         row: usize,
         sweep: &HashMap<i64, Vec<i64>>,
+        second: bool,
     ) {
+        let (flow, count) = if second {
+            (&mut self.pair_flow2, &mut self.pair_count2)
+        } else {
+            (&mut self.pair_flow, &mut self.pair_count)
+        };
         for &i in &s.order {
             s.passes[i as usize] = 0.0;
         }
@@ -1041,18 +1072,18 @@ impl Acc {
         if seeded == 0 {
             return;
         }
-        self.pair_count += seeded;
+        *count += seeded;
         pair_subtree_sum(s);
         stamp_long_passes_f32(s, sweep);
         for &i in &s.order {
-            self.pair_flow[i as usize] += s.passes[i as usize] as u32;
+            flow[i as usize] += s.passes[i as usize] as u32;
         }
     }
     /// Pair flow, one "round" ref: a trip counts on the same predicate + f32
     /// rounding as the matrix entry (both legs finite, the f64 sum within
     /// total_cap, the f32-rounded total within the budget) and rides both
     /// trees — out on the forward one, back on the reverse one. Call AFTER
-    /// accumulate_round().
+    /// accumulate_round(). `second` as in accumulate_pair.
     #[allow(clippy::too_many_arguments)]
     fn accumulate_pair_round(
         &mut self,
@@ -1065,7 +1096,13 @@ impl Acc {
         row: usize,
         total_cap: f64,
         sweep: &HashMap<i64, Vec<i64>>,
+        second: bool,
     ) {
+        let (flow, count) = if second {
+            (&mut self.pair_flow2, &mut self.pair_count2)
+        } else {
+            (&mut self.pair_flow, &mut self.pair_count)
+        };
         for &i in &fwd.order {
             fwd.passes[i as usize] = 0.0;
         }
@@ -1101,16 +1138,16 @@ impl Acc {
         if seeded == 0 {
             return;
         }
-        self.pair_count += seeded;
+        *count += seeded;
         pair_subtree_sum(fwd);
         stamp_long_passes_f32(fwd, sweep);
         pair_subtree_sum(bwd);
         stamp_long_passes_f32(bwd, sweep);
         for &i in &fwd.order {
-            self.pair_flow[i as usize] += fwd.passes[i as usize] as u32;
+            flow[i as usize] += fwd.passes[i as usize] as u32;
         }
         for &i in &bwd.order {
-            self.pair_flow[i as usize] += bwd.passes[i as usize] as u32;
+            flow[i as usize] += bwd.passes[i as usize] as u32;
         }
     }
 }
@@ -1272,6 +1309,9 @@ fn compute_density_acc(
         _ => Vec::new(),
     };
     let pair_on = p.pair_budget > 0.0 && !p.maximize && p.matrix_cells.is_some();
+    // The optional second count rides on the first (never on its own).
+    let pair2_on = pair_on && p.pair_budget2 > 0.0;
+    let n_pair = pair_on as usize + pair2_on as usize;
     let kp = pair_cells.len();
     let pair_exclude: Option<&[u8]> =
         if pair_on && p.pair_exclude.len() == n_rows * kp && !p.pair_exclude.is_empty() {
@@ -1322,8 +1362,9 @@ fn compute_density_acc(
     // RAYON_NUM_THREADS are the manual levers (see README).
     let n64 = n as u64;
     let scratch_bytes = (17 + mv.has_long as u64) * n64;
-    // + 4·n for the pair-flow accumulator when asked for.
-    let acc_bytes = (20 + 4 * pair_on as u64) * n64;
+    // + 4·n per pair-flow accumulator asked for (one, or two with the
+    // second count).
+    let acc_bytes = (20 + 4 * n_pair as u64) * n64;
     // .max(1) guards the divisor: handle_density already rejects n==0, but a
     // zero per_slice here would panic the request loop (defensive belt).
     let per_slice = (if round { 2 * scratch_bytes + acc_bytes + n64 } else { scratch_bytes + acc_bytes }).max(1);
@@ -1350,7 +1391,7 @@ fn compute_density_acc(
         .map(|sl| {
             let lo = sl * refs.len() / n_slices;
             let hi = (sl + 1) * refs.len() / n_slices;
-            let mut acc = Acc::with_pair(n, pair_on);
+            let mut acc = Acc::with_pair(n, n_pair);
             // Accessibility rows this slice produced, keyed by ORIGINAL ref
             // index (disjoint across slices — scatter order is irrelevant).
             let mut rows: Vec<(usize, Vec<f32>)> = Vec::new();
@@ -1388,7 +1429,13 @@ fn compute_density_acc(
                     if pair_on {
                         acc.accumulate_pair_round(
                             &mut s_f, &mut s_b, r * g.w + c, &pair_cells, p.pair_budget,
-                            pair_exclude, orig_k * kp, total_cap, &mv.sweep_by_delta,
+                            pair_exclude, orig_k * kp, total_cap, &mv.sweep_by_delta, false,
+                        );
+                    }
+                    if pair2_on {
+                        acc.accumulate_pair_round(
+                            &mut s_f, &mut s_b, r * g.w + c, &pair_cells, p.pair_budget2,
+                            None, orig_k * kp, total_cap, &mv.sweep_by_delta, true,
                         );
                     }
                 }
@@ -1412,7 +1459,13 @@ fn compute_density_acc(
                     if pair_on {
                         acc.accumulate_pair(
                             &mut s, r * g.w + c, &pair_cells, p.pair_budget,
-                            pair_exclude, orig_k * kp, &mv.sweep_by_delta,
+                            pair_exclude, orig_k * kp, &mv.sweep_by_delta, false,
+                        );
+                    }
+                    if pair2_on {
+                        acc.accumulate_pair(
+                            &mut s, r * g.w + c, &pair_cells, p.pair_budget2,
+                            None, orig_k * kp, &mv.sweep_by_delta, true,
                         );
                     }
                 }
@@ -1437,7 +1490,7 @@ fn compute_density_acc(
             None => a,
         });
     }
-    (acc_opt.unwrap_or_else(|| Acc::with_pair(n, pair_on)), matrix)
+    (acc_opt.unwrap_or_else(|| Acc::with_pair(n, n_pair)), matrix)
 }
 
 /// Multi-reference density: the raw accumulators (compute_density_acc) plus

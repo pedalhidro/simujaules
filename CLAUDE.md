@@ -256,7 +256,13 @@ hashes.
   the density just used (both legs in round; long moves stamped). A compare
   run adds the LATENT DEMAND: the terrain scenario counts only the trips
   that fit `budget / slack` there and that the network scenario did not
-  serve. Rules: (a) TWO ENGINES, ONE DEFINITION — `energy-worker.js`
+  serve — and, since v90, the TERRAIN'S OWN within-budget trips as a SECOND
+  COUNT of that same run (`pairBudget2`: every trip within the full budget,
+  never masked, no slack → `pairFlow2` / `pairCount2`; it only rides
+  alongside `pairBudget`, each count zeroes the passes scratch before it
+  seeds, and the first must come out identical with or without it —
+  test-asserted). Identity worth keeping: terrain trips = served by the
+  network + latent at slack 1. Rules: (a) TWO ENGINES, ONE DEFINITION — `energy-worker.js`
   `densityField`'s `pair` option and `backend/src/main.rs`
   `Acc::accumulate_pair` / `accumulate_pair_round` (+ `pair_subtree_sum`)
   are a parity surface like the matrix. The counts are exact integers, so
@@ -267,7 +273,10 @@ hashes.
   `compute_density_acc`, i.e. the wasm module: `Params.pair_budget` /
   `has_pair_exclude`, the exclusion mask as the LAST array of the framed
   body (`ref_points × matrix_cells` bytes) and two extra LAST outputs
-  (`u32 × N` counts, one f64 trip count). The HTTP `/density` handler has no
+  (`u32 × N` counts, one f64 trip count) — then two more, in the same
+  order, when `Params.pair_budget2` asked for the second count
+  (`Acc.pair_flow2` / `pair_count2`; `wasm-worker.js` reads the outputs
+  positionally, so the order is part of the format). The HTTP `/density` handler has no
   pair output, so the runner skips the native backend for BOTH scenarios of
   a pair-flow run (`runUseBackend && !pairOn`); they run in the browser
   pool, each on the engine `densityEngine` picks (mixing engines between
@@ -278,8 +287,10 @@ hashes.
   the Rust side, check engine64 in a browser. (b) `readPairFlowOpts()`
   (`app/engines.js`) is the ONE gate: the runner, `currentRunOpts` (the
   estimate) and the engine choice all read it — must not drift, like
-  `densityPoolSize`, which takes `pair` for the worker's extra 4 B/cell
-  (the same 4 B/cell is in `wasmJobBytes`, mirroring `Acc.pair_flow`).
+  `densityPoolSize`, which takes `pair` — the NUMBER of counts the slice
+  carries (0, 1, or 2 for the compare run's terrain scenario) — for the
+  worker's extra 4 B/cell each (the same is in `wasmJobBytes`, mirroring
+  `Acc.pair_flow` / `pair_flow2`).
   It is OFF in graph mode (a vector result has no raster field), and the UI
   says so (v88): `syncGraphModeUI` shows `#pair-graph-note` under the
   option, and `runMaxseg` refuses a graph-mode result on screen with
@@ -302,7 +313,8 @@ hashes.
   matrix in the ENGINE's row orientation, not from the outbound-transposed
   copy in `state.kpi`. The terrain matrix lives in `state.kpi.matAlt`, the
   fields in `state.lastResult.pairFlow`; neither is exported in a bundle.
-  (h) `#passes-source` (all routes / within-budget trips / latent demand)
+  (h) `#passes-source` (all routes / within-budget trips / the same over
+  free terrain / latent demand — the last two only after a compare run)
   and the 3B terrain lines are VIEWS over cached arrays — never a recompute
   — and the 3C.c segment search reads `displayedPassesField()`, the
   renderer's own selection, so it always answers for the channel on screen.
@@ -327,9 +339,9 @@ hashes.
   request validation), `compute_density_acc` (raw accumulators = the JS
   `densityPartial` shape, merged by the app's pool exactly like JS slices)
   and `Params.matrix_cells` (a pool slice samples ALL K ref cells), plus the
-  pair-flow fields (`Params.pair_budget`, `has_pair_exclude`, `Acc.pair_flow`
-  — see PAIR FLOW above) — keep them; the HTTP path never sends
-  `matrixCells` or `pairBudget`, so `/density` is unchanged.
+  pair-flow fields (`Params.pair_budget`, `pair_budget2`, `has_pair_exclude`,
+  `Acc.pair_flow`, `pair_flow2` — see PAIR FLOW above) — keep them; the HTTP
+  path never sends `matrixCells` or `pairBudget`, so `/density` is unchanged.
   App side: `wasmEngineFor`/`densityEngine`/`singleEngine` pick the engine in
   BOTH the runner and `currentRunOpts` (must not drift, like
   `densityPoolSize`, which now takes the `engine`); `wasmJobBytes` mirrors

@@ -14,12 +14,15 @@ import { formatEnergy, formatSci } from "./estimate.js";
 import { COLORMAPS, colormap, routeColour } from "./colormaps.js";
 
 // ---- Passes channel (v86) ---------------------------------------------------
-// A density run with the pair-flow option carries up to two more fields the
+// A density run with the pair-flow option carries up to three more fields the
 // passes layer can show instead of the usual density (#passes-source):
-//   "pairs"  — the trips between references that fit the pair budget, along
-//              their routes (share of those trips per cell): importance;
-//   "latent" — compare runs only: the trips the network does not serve and the
-//              terrain would, along their terrain routes: latent demand.
+//   "pairs"   — the trips between references that fit the pair budget, along
+//               their routes (share of those trips per cell): importance;
+//   "terrain" — compare runs only (v90): the same count over FREE TERRAIN —
+//               every trip the budget allows without the network, along its
+//               terrain route (no slack, nothing excluded);
+//   "latent"  — compare runs only: the trips the network does not serve and
+//               the terrain would, along their terrain routes: latent demand.
 // "all" (default) is the density of every route to every reachable cell.
 // The picker is a view choice over cached arrays — never a recompute.
 // Returns { kind, field } for the pair channels, or null for "all".
@@ -30,9 +33,14 @@ export function displayedPairChannel(r = state.lastResult) {
   if (!pf) return null;
   const sel = document.getElementById("passes-source")?.value || "all";
   if (sel === "pairs" && pf.importance) return { kind: "pairs", field: pf.importance };
+  if (sel === "terrain" && pf.terrain) return { kind: "terrain", field: pf.terrain };
   if (sel === "latent" && pf.latent) return { kind: "latent", field: pf.latent };
   return null;
 }
+
+// Whether a pair channel is a field over free terrain (drawn and tweaked with
+// the terrain group) rather than over the run's own grid.
+const PAIR_ON_TERRAIN = { terrain: true, latent: true };
 
 // The field the passes layer is showing right now — what the max-density
 // segment search (3C.c) runs on, so "find segment" always answers for the
@@ -49,7 +57,8 @@ export function displayedPassesField(r = state.lastResult) {
 }
 
 // Show the picker only when the cached result has pair-flow fields, offer
-// "latent" only when it exists, and write the counts line under it.
+// "terrain" and "latent" only when they exist (a compare run), and write the
+// counts line under it.
 export function syncPassesSourceUI() {
   const row = document.getElementById("passes-source-row");
   const sel = document.getElementById("passes-source");
@@ -66,9 +75,11 @@ export function syncPassesSourceUI() {
     return;
   }
   row.style.display = "";
-  const latentOpt = sel.querySelector('option[value="latent"]');
-  if (latentOpt) latentOpt.hidden = latentOpt.disabled = !pf.latent;
-  if (sel.value === "latent" && !pf.latent) sel.value = "all";
+  for (const key of ["terrain", "latent"]) {
+    const opt = sel.querySelector(`option[value="${key}"]`);
+    if (opt) opt.hidden = opt.disabled = !pf[key];
+    if (sel.value === key && !pf[key]) sel.value = "all";
+  }
   if (!metaEl) return;
   // Live references that can be a trip's origin AND destination: K·(K−1) is
   // the ceiling the counts are read against.
@@ -78,6 +89,11 @@ export function syncPassesSourceUI() {
     t(pf.onNetwork ? "pair.meta_net" : "pair.meta_terrain",
       pf.pairs.toLocaleString(), formatEnergy(pf.budget), pct(pf.pairs), pf.refs),
   ];
+  // The same budget over free terrain (compare runs): the ceiling the
+  // network's count is read against.
+  if (pf.terrain) {
+    lines.push(t("pair.meta_terrain_too", pf.pairsTerrain.toLocaleString(), pct(pf.pairsTerrain)));
+  }
   if (pf.latent) {
     lines.push(t("pair.meta_latent", pf.pairsLatent.toLocaleString(),
                  formatEnergy(pf.budget / pf.slack), formatEnergy(pf.budget), pct(pf.pairsLatent)));
@@ -122,9 +138,10 @@ export function rerenderCachedResult() {
   // is "constrained" by default even for a plain terrain compute — the old bug.)
   const networkUsed = !!r.energyAlt || networkConstraintActive();
   // The tweak controls sit under the group of what is shown: the latent
-  // demand is a terrain field, the within-budget trips ride the run's grid.
+  // demand and the terrain's own trips are terrain fields, the within-budget
+  // trips ride the run's grid.
   applyDensityChannelGroups(
-    pairCh ? (pairCh.kind === "latent" ? "unconstrained" : "constrained") : energySel,
+    pairCh ? (PAIR_ON_TERRAIN[pairCh.kind] ? "unconstrained" : "constrained") : energySel,
     networkUsed, dualPasses);
   const passes = pairCh ? pairCh.field
     : (r.passesAlt && energySel === "unconstrained" && r.passesAlt.unconstrained)
