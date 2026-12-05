@@ -722,6 +722,26 @@ for (const dmode of ["from", "to", "round"]) {
   const maxi = run(pmsgBase({ densityMode: "from", mode: "from", maximize: true, pairBudget: 1e9 }));
   assert(maxi.pairFlow == null, "no pairFlow under maximize");
 }
+{
+  console.log("pair flow: an infinite trip budget under a truncating energy budget");
+  // eMax cuts the trees short, so some refs are never reached from others.
+  // An infinite pair budget must count only the trips that WERE reached and
+  // must not seed an unreached cell: it lies outside the per-ref reset, and a
+  // stray weight there would leak into the next reference's density.
+  const full = run(pmsgBase({ densityMode: "from", mode: "from" }));
+  const eCut = medianBudget(full.matrix);
+  const plain = run(pmsgBase({ densityMode: "from", mode: "from", eMax: eCut }));
+  let reached = 0;
+  for (let i = 0; i < PK; i++) for (let j = 0; j < PK; j++) {
+    if (pCellsAll[i] !== pCellsAll[j] && Number.isFinite(plain.matrix[i * PK + j])) reached++;
+  }
+  const inf = run(pmsgBase({ densityMode: "from", mode: "from", eMax: eCut, pairBudget: Infinity }));
+  assert(reached > 0 && reached < countPairs(full.matrix, Infinity), `the energy budget leaves some trips unreached (${reached} reached)`);
+  assert(inf.pairCount === reached, `an infinite trip budget counts the reached trips only (${inf.pairCount})`);
+  let same = true;
+  for (let i = 0; i < N; i++) if (inf.passes[i] !== plain.passes[i] || !Object.is(inf.energy[i], plain.energy[i])) same = false;
+  assert(same, "density and energy stay bit-identical (no weight left on an unreached cell)");
+}
 
 console.log(failures === 0 ? "\nALL TESTS PASSED" : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

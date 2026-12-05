@@ -568,7 +568,7 @@ document.addEventListener("DOMContentLoaded", () => {
     clearStyleDirty();
   });
   // Pair-flow option: reveal its two inputs. It moves the time estimate too
-  // (a pair-flow run stays on the JS engine, in the browser).
+  // (a pair-flow run stays in the browser's pool, never the native backend).
   const pairCheck = document.getElementById("want-pairflow");
   if (pairCheck) {
     const syncPair = () => {

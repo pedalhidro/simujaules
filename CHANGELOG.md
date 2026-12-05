@@ -12,6 +12,66 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v87 — 2026-12-05
+
+> **Fluxo par-a-par no motor WebAssembly.** A opção *Fluxo par-a-par* (2B) da
+> v86 rodava só no motor JavaScript. Agora usa o motor WebAssembly quando ele
+> está ligado em 2C, como o resto da densidade: o mesmo resultado, viagem por
+> viagem, em cerca de metade do tempo com 8 direções (×1,45 com 16). Nada
+> muda na interface. O backend nativo (Localhost/Nuvem) continua sem essa
+> saída — com a opção ligada o cálculo fica nos trabalhadores do navegador.
+
+**O que mudou.** O acumulador do fluxo par-a-par foi portado para o motor
+Rust (`backend/src/main.rs`): `Acc::accumulate_pair` (ida / volta) e
+`Acc::accumulate_pair_round` (ida-e-volta) repetem o que o
+`densityField` do `energy-worker.js` faz — o teste de viagem é a própria
+amostra da matriz (f32; no ida-e-volta, o predicado de orçamento da densidade
+e o total arredondado a f32), o peso 1 no destino sobe pela(s) mesma(s)
+árvore(s), movimentos longos carimbam as células varridas, e a densidade já
+foi guardada antes (o percurso reusa o `passes` de rascunho). Como o motor
+WebAssembly é esse arquivo compilado, os dois módulos (`engine32.wasm`,
+`engine64.wasm`) foram reconstruídos.
+
+**Formato.** Só o caminho do WebAssembly (`compute_density_acc`) recebe a
+opção: `pairBudget` e `hasPairExclude` nos parâmetros, a máscara de exclusão
+como último array do corpo (`refs × células da matriz` bytes), e duas saídas
+a mais no fim — as contagens `u32 × N` e o número de viagens contadas. O
+`POST /density` do backend não muda em nada (mesmos bytes de entrada e de
+saída), e o cálculo com *Fluxo par-a-par* continua pulando o backend nativo.
+
+**No aplicativo.** `densityEngine` deixou de devolver "JavaScript" quando a
+opção está ligada; a escolha de motor, o tamanho do pool e a estimativa de
+tempo continuam lendo o mesmo `readPairFlowOpts`. `wasmJobBytes` conta os
+4 B/célula das contagens. `wasm-worker.js` monta o pedido, lê as duas saídas
+e, como sempre, devolve a fatia ao motor JS se o módulo falhar.
+
+**Correção no motor JS.** Com orçamento por viagem infinito (o aplicativo
+nunca envia; só chamadas diretas ao motor), um destino não alcançado passava
+no teste `E <= orçamento` e recebia peso fora da área que o motor limpa entre
+referências. O teste agora exige energia finita, nos dois motores.
+
+**Medido.** Chromium 158, um trabalhador, relevo sintético de 800×800 células,
+24 referências, metade das 552 viagens contadas — JS → WebAssembly: 6,1 →
+3,0 s (ida, 8 direções, ×2,0), 11,3 → 7,8 s (ida, 16 direções, ×1,45), 11,4 →
+6,0 s (ida-e-volta, ×1,9). O `engine64.wasm` dá os mesmos números do
+`engine32.wasm` (3,3 / 7,6 / 6,6 s). A opção em si custa perto de 10% do
+cálculo no WebAssembly.
+
+**Verificado.** `wasm/test-wasm.mjs` ganhou 14 casos de densidade com fluxo
+par-a-par (ida, volta, ida-e-volta, máscara de exclusão, 16 direções, portais
++ rede, orçamento total, referência fora da grade, fatias do pool, sem matriz,
+orçamento infinito) — contagens e número de viagens idênticos aos do motor JS,
+diferença zero —, um caso em modo maximize (a saída é omitida nos dois
+motores) e a conferência de que uma máscara de tamanho errado cai no motor JS
+com o erro dele. `test-worker-pool.mjs` (seção 6) cobre o orçamento infinito.
+O Node 22 do repositório não compila o `engine64.wasm`, então a suíte só roda
+o `engine32.wasm`; os dois módulos foram conferidos à parte no Chromium, em
+sete casos (ida, volta e ida-e-volta, com e sem máscara, 8 e 16 direções,
+orçamento infinito, grade 300×211): diferença zero nas contagens e na matriz.
+No teste de navegador, o passo `m.net-density-pairflow` agora roda a página
+nos dois motores e exige as mesmas imagens e as mesmas contagens.
+`backend/test-backend.mjs` segue em paridade: o `/density` não mudou.
+
 ## v86 — 2026-12-05
 
 > **Segmentos de importância e intervenções.** O cálculo de densidade ganhou a

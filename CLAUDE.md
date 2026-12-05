@@ -247,25 +247,42 @@ hashes.
   `/single`) are a separate wire format, still built in `app/run.js` and
   mirrored by hand in `backend/test-backend.mjs`.
 
-- PAIR FLOW IS A JS-ENGINE OUTPUT (v86). The density run's opt-in
+- PAIR FLOW RUNS IN THE BROWSER POOL — JS AND WASM, NEVER `/density` (v86;
+  wasm since v87). The density run's opt-in
   `#want-pairflow` answers "which stretches carry the trips people can make":
-  `densityField`'s `pair` option counts the ordered ref→ref trips whose
+  the engine counts the ordered ref→ref trips whose
   matrix value is ≤ `pairBudget` (and not flagged in `pairExclude`), seeds
   weight 1 at each destination cell and accumulates it up the SAME tree(s)
   the density just used (both legs in round; long moves stamped). A compare
   run adds the LATENT DEMAND: the terrain scenario counts only the trips
   that fit `budget / slack` there and that the network scenario did not
-  serve. Rules: (a) JS ENGINE ONLY — `backend/src/main.rs`, hence the wasm
-  modules, has no such accumulator: `densityEngine({pair})` returns null,
-  `wasm-worker.js` hands a `pairBudget > 0` slice to JS, and the runner
-  skips the native backend for BOTH scenarios of a compare (the exclusion
-  compares the two matrices entry by entry — they must come from one
-  engine). Porting it is a parity change (`main.rs` + `wasm/build.sh` +
-  `test-backend.mjs`), not a cleanup. (b) `readPairFlowOpts()`
+  serve. Rules: (a) TWO ENGINES, ONE DEFINITION — `energy-worker.js`
+  `densityField`'s `pair` option and `backend/src/main.rs`
+  `Acc::accumulate_pair` / `accumulate_pair_round` (+ `pair_subtree_sum`)
+  are a parity surface like the matrix. The counts are exact integers, so
+  `wasm/test-wasm.mjs` asserts `|Δflow| === 0` and equal `pairCount`, and
+  the e2e step `m.net-density-pairflow` runs the page on both engines and
+  asserts the same pictures. Change one side, change the other, then
+  `wasm/build.sh`. The Rust side is reached ONLY through
+  `compute_density_acc`, i.e. the wasm module: `Params.pair_budget` /
+  `has_pair_exclude`, the exclusion mask as the LAST array of the framed
+  body (`ref_points × matrix_cells` bytes) and two extra LAST outputs
+  (`u32 × N` counts, one f64 trip count). The HTTP `/density` handler has no
+  pair output, so the runner skips the native backend for BOTH scenarios of
+  a pair-flow run (`runUseBackend && !pairOn`); they run in the browser
+  pool, each on the engine `densityEngine` picks (mixing engines between
+  the two scenarios is safe — matrix and counts are bit-equal). Serving it
+  from `/density` would be a wire-format change (`main.rs` handler +
+  `app/run.js` + `test-backend.mjs`). This repo's Node (22) cannot compile
+  `engine64.wasm`, so `test-wasm.mjs` checks engine32 only — after touching
+  the Rust side, check engine64 in a browser. (b) `readPairFlowOpts()`
   (`app/engines.js`) is the ONE gate: the runner, `currentRunOpts` (the
   estimate) and the engine choice all read it — must not drift, like
-  `densityPoolSize`, which takes `pair` for the worker's extra 4 B/cell.
-  (c) The trip test is the matrix sample itself (`E[cell_j] <= budget`; in
+  `densityPoolSize`, which takes `pair` for the worker's extra 4 B/cell
+  (the same 4 B/cell is in `wasmJobBytes`, mirroring `Acc.pair_flow`).
+  (c) The trip test is the matrix sample itself (`E[cell_j] <= budget` AND
+  finite — an infinite budget must not seed an unreached cell, which lies
+  outside the per-ref reset; in
   round the density's own within-budget predicate and `Math.fround(fi +
   bi)`, the value the matrix stores), so the
   field counts exactly the trips the matrix says — never test a recomputed
@@ -273,7 +290,7 @@ hashes.
   `test-worker-pool.mjs` section 6 asserts flow ≡ brute-force route tracing.
   (d) The option must leave density / energySum / matrix BIT-IDENTICAL (the
   density is banked first; the walk then reuses the `passes` scratch) —
-  test-asserted. (e) Slices return raw `Uint32` counts (exact integers, on
+  test-asserted on both engines. (e) Slices return raw `Uint32` counts (exact integers, on
   the slot merger like every other summed output); the app turns them into
   a share of the counted trip legs (`pairFlowShare`), rendered with
   `densityNormalize: false`. (f) Never on the probe or under maximize — the
@@ -305,8 +322,10 @@ hashes.
   (c) `main.rs` pieces exist FOR the wasm build — `parse_grid_body` (shared
   request validation), `compute_density_acc` (raw accumulators = the JS
   `densityPartial` shape, merged by the app's pool exactly like JS slices)
-  and `Params.matrix_cells` (a pool slice samples ALL K ref cells) — keep
-  them; the HTTP path never sends `matrixCells`, so `/density` is unchanged.
+  and `Params.matrix_cells` (a pool slice samples ALL K ref cells), plus the
+  pair-flow fields (`Params.pair_budget`, `has_pair_exclude`, `Acc.pair_flow`
+  — see PAIR FLOW above) — keep them; the HTTP path never sends
+  `matrixCells` or `pairBudget`, so `/density` is unchanged.
   App side: `wasmEngineFor`/`densityEngine`/`singleEngine` pick the engine in
   BOTH the runner and `currentRunOpts` (must not drift, like
   `densityPoolSize`, which now takes the `engine`); `wasmJobBytes` mirrors

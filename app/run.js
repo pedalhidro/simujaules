@@ -345,8 +345,9 @@ runBtn.addEventListener("click", async () => {
   // ---- Pair flow (density only, v86) ---------------------------------------
   // The trips between references that fit a budget, summed along their
   // routes: the field behind the "importance segments" (and, in a compare
-  // run, the "latent demand" of the trips only the terrain allows). JS engine
-  // only — readPairFlowOpts is shared with the estimate and the engine choice.
+  // run, the "latent demand" of the trips only the terrain allows). Browser
+  // workers only (wasm or JS — never the native backend); readPairFlowOpts is
+  // shared with the estimate and the engine choice.
   const pairOpts = wantMatrix ? readPairFlowOpts() : { on: false, budget: 0, slack: 1 };
   const pairOn = pairOpts.on;
 
@@ -513,8 +514,9 @@ runBtn.addEventListener("click", async () => {
   // Engine per scenario (v80): the wasm engine when densityEngine picks it and
   // its module loads — otherwise the JS worker; the pool is sized for the
   // engine it actually runs (densityPoolSize, shared with the estimate).
-  // `pair` ({ budget, exclude }) asks for the pair flow on top (JS engine;
-  // exclude = K×K mask of trips not to count, or null) — it needs the matrix.
+  // `pair` ({ budget, exclude }) asks for the pair flow on top (either
+  // engine; exclude = K×K mask of trips not to count, or null) — it needs the
+  // matrix.
   const computeDensityField = async ({ useNetwork, progressBase = 0, progressScale = 1, wantMatrix: sliceMatrix = false, pair = null }) => {
     const round = densityMode === "round";
     const pairSpec = (pair && sliceMatrix && matrixCells) ? pair : null;
@@ -877,9 +879,8 @@ runBtn.addEventListener("click", async () => {
     // optimistically (version only known post-boot) and the in-try check
     // throws a reason-ful error an OLD binary — the shared catch below turns
     // it into the no-fallback abort or the browser fallback with motivo.
-    // A pair-flow run never goes to the backend (it has no such output) —
-    // BOTH scenarios of a compare stay in the browser, so their matrices come
-    // from one engine.
+    // A pair-flow run never goes to the backend (/density has no such
+    // output) — BOTH scenarios of a compare stay in the browser's pool.
     if (runUseBackend && !pairOn && (nDirs === 8 || cloudMode || backendServesNDirs())) {
       try {
         if (nDirs !== 8 && !backendServesNDirs()) {

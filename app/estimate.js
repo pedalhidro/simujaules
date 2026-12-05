@@ -343,8 +343,9 @@ export function currentRunOpts(cal, N) {
       const nd = parseInt(document.getElementById("n-dirs")?.value, 10) || 8;
       return nd === 8 || computeMode() === "cloud" || backendServesNDirs();
     })(),
-    // Pair flow (v86): a density run with it computes in the browser on the
-    // JS engine — readPairFlowOpts is the runner's own gate.
+    // Pair flow (v86): a density run with it computes in the browser (wasm
+    // or JS workers, never the native backend) — readPairFlowOpts is the
+    // runner's own gate.
     pair: readPairFlowOpts().on,
     graph,
     // Graph-mode compare also runs a full-DEM unconstrained raster scenario.

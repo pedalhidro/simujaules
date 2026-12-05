@@ -601,8 +601,9 @@ function densityField(opts) {
     // Optional move set from buildMoves() (4–128 directions). null = the
     // classic 8 (bit-parity default; the probe always runs with null).
     moves = null,
-    // Optional PAIR FLOW (JS engine only — the Rust/wasm port has no such
-    // output, so the app keeps a pair-flow run on this worker):
+    // Optional PAIR FLOW (ported to backend/src/main.rs — Acc::accumulate_pair
+    // / accumulate_pair_round, served by the wasm build's pool slices; keep
+    // the two in step, wasm/test-wasm.mjs asserts identical counts):
     //   { cells, budget, exclude }
     // `cells` = flat cells of ALL K refs (Int32Array, −1 = off-grid — the
     // matrix's refCells), `budget` = energy threshold in kJ, `exclude` =
@@ -857,8 +858,11 @@ function densityField(opts) {
           const cj = pCells[j];
           if (cj < 0 || cj === seedIdx) continue;
           // A finite E means settled (the heap is drained), so every seed is
-          // in `order` and the walk + reset below cover it.
-          if (!(E[cj] <= pBudget)) continue;
+          // in `order` and the walk + reset below cover it. (Finite is tested
+          // on its own: an unreached cell must not count under an infinite
+          // budget — it is outside `order` and would never be reset.)
+          const ej = E[cj];
+          if (!(ej < Infinity && ej <= pBudget)) continue;
           if (pExcl && pExcl[row + j]) continue;
           passes[cj] += 1; seeded++;
         }

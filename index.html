@@ -1413,8 +1413,9 @@
                summed along their routes — the field behind the "importance
                segments" (3C: canal "pares dentro do orçamento" + 3C.c) and,
                with "Comparar com cenário sem rede", the "latent demand" of
-               the trips only the terrain allows. Browser JS engine only (the
-               Rust/wasm engine has no such output), like top-N. -->
+               the trips only the terrain allows. Computed in the browser's
+               worker pool (WebAssembly or JS engine); the native backend's
+               /density has no such output, like top-N. -->
           <label style="display: flex; align-items: center; gap: 6px; margin-top: 8px;">
             <input type="checkbox" id="want-pairflow" />
             <span data-i18n="pair.want" data-i18n-title="pair.want.title">Fluxo par-a-par (segmentos de importância)</span>

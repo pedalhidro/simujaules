@@ -56,7 +56,8 @@ first load).
   most important stretch. With the network-vs-terrain compare it also maps
   the **latent demand** — trips the network does not serve and the relief
   would — and the accessibility block reports how much of the terrain's reach
-  the network delivers. Browser JS engine only.
+  the network delivers. Runs in the browser's worker pool (WebAssembly or JS
+  engine); the native backend does not serve it.
 - **Energy budgets** — prune the search at a maximum energy; in round-trip mode,
   cap each leg or the out-plus-back total.
 - **Graph mode** ("follow the vectors") — compute on an OSM-derived street graph

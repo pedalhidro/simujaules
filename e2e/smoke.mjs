@@ -174,7 +174,7 @@ function startServer(root) {
 // result-meta writes, and pins navigator.hardwareConcurrency / deviceMemory so the
 // worker-pool sizes (and so the pooled float sums) are machine-independent.
 const INIT_SCRIPT = `(() => {
-  const S = window.__smoke = { created: 0, live: 0, workerUrls: [], metaWrites: 0, maxsegWrites: 0, statusWrites: 0, estimateWrites: 0 };
+  const S = window.__smoke = { created: 0, live: 0, workerUrls: [], metaWrites: 0, maxsegWrites: 0, statusWrites: 0, estimateWrites: 0, slices: [], fallbacks: [] };
   try {
     Object.defineProperty(Navigator.prototype, "hardwareConcurrency", { configurable: true, get: () => 4 });
     Object.defineProperty(Navigator.prototype, "deviceMemory", { configurable: true, get: () => 8 });
@@ -196,6 +196,15 @@ const INIT_SCRIPT = `(() => {
         S.created++; S.live++;
         S.workerUrls.push(String(url).replace(location.origin, ""));
         this.__smokeDead = false;
+        // Which engine served each density-pool slice ("wasm32" / "wasm64",
+        // or "js" — energy-worker.js replies carry no engine tag), and any
+        // wasm → JS hand-over. Read by the steps that must know.
+        this.addEventListener("message", (ev) => {
+          const d = ev.data;
+          if (!d) return;
+          if (d.kind === "done" && d.partial) S.slices.push(d.engine || "js");
+          else if (d.kind === "engine-fallback") S.fallbacks.push(String(d.reason));
+        });
       }
       terminate() {
         if (!this.__smokeDead) { this.__smokeDead = true; S.live--; }
@@ -1206,8 +1215,19 @@ async function groupNet(browser, port, F) {
       await setChecked(page, "want-pairflow", true);
       await setValue(page, "pair-budget", PAIR_BUDGET);
       await setValue(page, "pair-slack", "1.1");
+      // The WebAssembly pool serves the pair flow (v87): every slice of both
+      // scenarios, with no hand-over to the JS engine.
+      await setChecked(page, "use-wasm", true);
+      const sliceLog = () => page.evaluate(() => ({ slices: window.__smoke.slices.length, fallbacks: window.__smoke.fallbacks.length }));
+      const servedBy = async (from) => page.evaluate((from) => ({
+        slices: window.__smoke.slices.slice(from.slices), fallbacks: window.__smoke.fallbacks.slice(from.fallbacks),
+      }), from);
+      const log0 = await sliceLog();
       const run = await runCompute(page);
-      if (/wasm/i.test(run.status)) throw new Error("a pair-flow run must stay on the JS engine: " + run.status);
+      const wasmRun = await servedBy(log0);
+      if (wasmRun.slices.length < 2 || wasmRun.slices.some((e) => e !== "wasm32") || wasmRun.fallbacks.length) {
+        throw new Error("the pair-flow run was not served by the wasm engine: " + JSON.stringify(wasmRun));
+      }
       const ui = await uiText(page, ["pairflow-meta", "kpi-terrain", "kpi-out2", "kpi-meta"]);
       const picker = await page.evaluate(() => ({
         shown: document.getElementById("passes-source-row").style.display !== "none",
@@ -1241,6 +1261,24 @@ async function groupNet(browser, port, F) {
       if (c1 !== c0) throw new Error(`channel picker spawned ${c1 - c0} worker(s)`);
       const j = (v) => JSON.stringify(views[v]);
       if (j("pairs") === j("all") || j("latent") === j("all") || j("pairs") === j("latent")) throw new Error("channels render the same overlay");
+      // The same run on the JS engine counts the same trips along the same
+      // routes: identical numbers and identical overlays for both channels.
+      await setChecked(page, "use-wasm", false);
+      const log1 = await sliceLog();
+      await runCompute(page);
+      const jsRun = await servedBy(log1);
+      if (jsRun.slices.length !== wasmRun.slices.length || jsRun.slices.some((e) => e !== "js")) {
+        throw new Error("with the wasm engine off the slices must run on JS: " + JSON.stringify(jsRun));
+      }
+      const flowJs = (await spans("pairflow-meta")).map(num);
+      if (JSON.stringify(flowJs) !== JSON.stringify(flow)) throw new Error(`wasm and JS count different trips: ${flow} vs ${flowJs}`);
+      for (const v of ["pairs", "latent"]) {
+        await setValue(page, "passes-source", v);
+        await waitIdle(page);
+        const img = JSON.stringify((await mapDigest(page, { compact: true })).images);
+        if (img !== j(v)) throw new Error(`channel "${v}" renders differently on the JS engine than on wasm`);
+      }
+      await setChecked(page, "use-wasm", true);
       // Segment search on each pair channel (it fits the map to the segment:
       // the view is put back below, the next steps click by cell).
       const view0 = await page.evaluate(() => { const m = window.__smokeMap; const c = m.getCenter(); return { lat: c.lat, lng: c.lng, zoom: m.getZoom() }; });
@@ -1271,7 +1309,7 @@ async function groupNet(browser, port, F) {
       await setChecked(page, "want-pairflow", false);
       await setChecked(page, "vec-compare", false);
       await waitIdle(page);
-      return { ...run, ui, flow, recoverable, views, segs, csvSha: sha(csv) };
+      return { ...run, ui, flow, recoverable, views, segs, csvSha: sha(csv), slices: wasmRun.slices.length, enginesAgree: true };
     });
     await step("m.net-path", async () => {
       await setChecked(page, "want-density", false);

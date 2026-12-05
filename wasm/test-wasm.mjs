@@ -129,8 +129,8 @@ function msgFor(c, wasm) {
     mode: c.mode ?? "from", densityMode: c.mode ?? "from",
     wantPasses: !!c.wantPasses, wantDensity: !!c.refs, densityPartial: c.partial ?? !!c.refs,
     refPoints: c.refs ?? null, maximize: !!c.maximize, nDirs: c.nDirs ?? 8,
-    wantMatrix: !!c.matrixCells, matrixCells: c.matrixCells ? Int32Array.from(c.matrixCells) : null,
-    pairBudget: c.pairBudget ?? 0, pairExclude: null,
+    wantMatrix: !!c.matrixCells && !c.noMatrix, matrixCells: c.matrixCells ? Int32Array.from(c.matrixCells) : null,
+    pairBudget: c.pairBudget ?? 0, pairExclude: c.pairExclude ? Uint8Array.from(c.pairExclude) : null,
     wantNetworkInterp: !!c.interp, interpMaxDistance: 50, interpSmoothing: c.interp ? 2 : 0,
     height: new Float32Array(height), mask: new Uint8Array(mask),
     networkMask: c.network ? new Uint8Array(c.network) : null,
@@ -186,6 +186,29 @@ densityCases.push({ mode: "round", eMax: 20000, slice: [2, 5], nDirs: 16, portal
 // integrate on demand (JS useTables / main.rs use_tables) — a 2-ref slice.
 densityCases.push({ mode: "from", eMax: 20000, slice: [0, 2], nDirs: 16, network: netMask });
 densityCases.push({ mode: "round", slice: [3, 5], nDirs: 32 });
+// PAIR FLOW (v87): the module must count the same trips along the same trees
+// as energy-worker.js — exact integers, so the counts are compared for
+// equality. `pair` picks the budget from the case's own matrix (the median
+// trip, so some count and some do not); `exclude` adds a patterned mask.
+for (const mode of ["from", "to", "round"]) {
+  densityCases.push({ mode, eMax: 20000, pair: true });
+  densityCases.push({ mode, eMax: 20000, pair: true, exclude: true, nDirs: 16 });
+}
+densityCases.push({ mode: "from", pair: true, portals: true, network: netMask });
+densityCases.push({ mode: "round", eMax: 20000, eMaxMode: "total", pair: true, exclude: true, portals: true });
+densityCases.push({ mode: "to", eMax: 20000, pair: true, droppedRef: true, exclude: true });
+// Pool slices: the mask carries only the slice's rows.
+densityCases.push({ mode: "from", eMax: 20000, pair: true, exclude: true, slice: [0, 2] });
+densityCases.push({ mode: "round", eMax: 20000, pair: true, exclude: true, slice: [2, 5], nDirs: 16, portals: true });
+// Pair flow without the matrix (targets given, matrix not asked for), and
+// under maximize, where both engines must omit it.
+densityCases.push({ mode: "from", eMax: 20000, pair: true, noMatrix: true });
+// An INFINITE trip budget under an energy budget that leaves refs unreached
+// (eMax = the median trip; in round it caps the TOTAL, a per-leg cap that
+// size would reach every ref): only the reached trips count, on both engines.
+densityCases.push({ mode: "from", pair: "inf" });
+densityCases.push({ mode: "round", eMaxMode: "total", pair: "inf", nDirs: 16 });
+densityCases.push({ mode: "from", maximize: true, pair: true });
 
 const singleCases = [];
 for (const portals of [false, true]) {
@@ -217,11 +240,9 @@ const routedCases = [
   { label: "single with destination → JS", mode: "from", goal: [200, 200], wantPasses: true, fallback: false },
   { label: "non-partial density → JS", mode: "from", eMax: 20000, refs, partial: false, fallback: false },
   { label: "nDirs=12 (wasm rejects) → JS", mode: "from", eMax: 20000, wantPasses: true, nDirs: 12, fallback: true },
-  // Pair flow (v86) is a JS-engine output — the module has no such
-  // accumulator. A pool slice that asks for it must be served by JS, with
-  // the flow in the reply (a wasm reply would silently drop it).
-  { label: "density slice with pair flow → JS", mode: "from", eMax: 20000, refs,
-    matrixCells: refs.map(([r, c]) => r * W + c), pairBudget: 15000, pairFlow: true, fallback: false },
+  // A pair-flow exclusion mask of the wrong size: the module rejects the
+  // body, and the JS engine then reports its own error for the same message
+  // (checked below — there is no reply to compare).
 ];
 
 const js = loadWorker(false);
@@ -237,22 +258,50 @@ for (const e of engines) {
     const caseRefs = c.slice ? refs.slice(c.slice[0], c.slice[1]) : (c.droppedRef ? [...refs, [0, 0]] : refs);
     const cells = c.slice ? allCells : caseRefs.map(cellOf);
     const tc = { ...c, refs: caseRefs, matrixCells: cells };
+    if (c.pair) {
+      // Budget = the median finite trip of this case's own matrix (JS engine).
+      const probe = (await js(msgFor({ ...tc, maximize: false, noMatrix: false }))).done.matrix;
+      const trips = [];
+      for (let i = 0; i < caseRefs.length; i++)
+        for (let j = 0; j < cells.length; j++) {
+          const v = probe[i * cells.length + j];
+          if (cells[j] !== cellOf(caseRefs[i]) && Number.isFinite(v)) trips.push(v);
+        }
+      trips.sort((x, y) => x - y);
+      tc.pairBudget = trips[trips.length >> 1];
+      if (c.pair === "inf") { tc.eMax = tc.pairBudget; tc.pairBudget = Infinity; }
+      if (c.exclude) {
+        tc.pairExclude = new Uint8Array(caseRefs.length * cells.length);
+        for (let i = 0; i < caseRefs.length; i++)
+          for (let j = 0; j < cells.length; j++) tc.pairExclude[i * cells.length + j] = (i * 7 + j * 3) % 4 === 0 ? 1 : 0;
+      }
+    }
     const a = (await js(msgFor(tc))).done;
     const { done: b, fallback } = await ww(msgFor(tc, wasm));
     const dD = diff(a.density, b.density);
     const dS = diff(a.energySum, b.energySum);
     const dC = diff(a.energyCount, b.energyCount);
     const dM = diff(a.matrix, b.matrix);
-    const matrixOk = c.maximize ? (a.matrix == null && b.matrix == null) : (dM.max === 0 && dM.bad === 0);
+    const matrixOk = (c.maximize || c.noMatrix) ? (a.matrix == null && b.matrix == null) : (dM.max === 0 && dM.bad === 0);
+    // Pair flow: same counts, same number of trips; a real split (some trips
+    // counted, not all) unless the case is the maximize one, where it is off.
+    const dF = diff(a.pairFlow, b.pairFlow);
+    const pairOn = c.pair && !c.maximize;
+    const pairOk = pairOn
+      ? a.pairFlow instanceof Uint32Array && b.pairFlow instanceof Uint32Array && dF.max === 0 &&
+        a.pairCount > 0 && a.pairCount < caseRefs.length * (cells.length - 1) && b.pairCount === a.pairCount
+      : a.pairFlow == null && b.pairFlow == null;
     const ok = !fallback && b.partial === true && b.engine === e.name &&
-      dD.max < 1e-15 && dD.bad === 0 && dS.max === 0 && dS.bad === 0 && dC.max === 0 && matrixOk;
+      dD.max < 1e-15 && dD.bad === 0 && dS.max === 0 && dS.bad === 0 && dC.max === 0 && matrixOk && pairOk;
     allOk &&= ok;
     console.log(
       `density ${c.mode}${c.eMax ? ` eMax=${c.eMax}` : ""}${c.eMaxMode === "total" ? " (total)" : ""}` +
       `${c.portals ? " +portals" : ""}${c.network ? " +net" : ""}${c.maximize ? " (maximize)" : ""}` +
       `${c.droppedRef ? " +droppedRef" : ""}${c.slice ? ` slice[${c.slice}]` : ""}${c.nDirs ? ` +ndirs=${c.nDirs}` : ""}: ` +
       `max|Δdensity|=${dD.max.toExponential(1)} |ΔenergySum|=${dS.max.toExponential(1)} |Δcount|=${dC.max} ` +
-      `matrix=${c.maximize ? "omitted" : `${dM.max.toExponential(1)}/${dM.bad}`}${fallback ? ` FELL BACK: ${fallback.reason}` : ""} ${ok ? "✓" : "✗"}`,
+      `matrix=${(c.maximize || c.noMatrix) ? "omitted" : `${dM.max.toExponential(1)}/${dM.bad}`}` +
+      `${c.pair ? ` pair${c.pair === "inf" ? "(∞, eMax=median trip)" : ""}${c.exclude ? "+exclude" : ""}=${pairOn ? `${a.pairCount}/${b.pairCount} trips |Δflow|=${dF.max}` : "omitted"}` : ""}` +
+      `${fallback ? ` FELL BACK: ${fallback.reason}` : ""} ${ok ? "✓" : "✗"}`,
     );
   }
 
@@ -283,13 +332,21 @@ for (const e of engines) {
     const dE = diff(a.energy, b.energy);
     const dP = diff(a.passes, b.passes);
     const samePath = JSON.stringify(a.path) === JSON.stringify(b.path);
-    const dF = diff(a.pairFlow, b.pairFlow);
-    const flowOk = c.pairFlow
-      ? b.pairFlow instanceof Uint32Array && b.pairCount > 0 && b.pairCount === a.pairCount && dF.max === 0
-      : b.pairFlow == null;
-    const ok = !b.engine && !!fallback === c.fallback && dE.max === 0 && dE.bad === 0 && dP.max === 0 && samePath && flowOk;
+    const ok = !b.engine && !!fallback === c.fallback && dE.max === 0 && dE.bad === 0 && dP.max === 0 && samePath;
     allOk &&= ok;
     console.log(`${c.label}: identical to JS=${dE.max === 0 && dP.max === 0 && samePath}${fallback ? ` (fallback: ${fallback.reason})` : ""} ${ok ? "✓" : "✗"}`);
+  }
+
+  // Wrong-size exclusion mask: the module refuses the body (exact-length
+  // check), the worker falls back, and the JS engine names the problem.
+  {
+    let msgText = null;
+    try {
+      await ww(msgFor({ mode: "from", eMax: 20000, refs, matrixCells: allCells, pairBudget: 5000, pairExclude: [1, 0, 1] }, wasm));
+    } catch (err) { msgText = err.message; }
+    const ok = /pair flow: exclude mask has 3 entries/.test(msgText || "");
+    allOk &&= ok;
+    console.log(`pair flow with a wrong-size exclusion mask → the JS engine's error: ${msgText} ${ok ? "✓" : "✗"}`);
   }
 }
 

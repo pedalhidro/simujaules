@@ -7,7 +7,7 @@
 // the page attached a compiled module (msg.wasm = { module, is64 }):
 //   • density POOL slices (densityPartial) → the raw accumulators the JS
 //     worker returns for the pool merge (density, energySum, energyCount,
-//     matrix rows);
+//     matrix rows, and the pair flow's counts when the slice asks for it);
 //   • plain single-source fields (from/to/round with no destination, top-N or
 //     maximize — the same gate as the native backend's /single) → energy +
 //     passes, then the JS engine's own network IDW fill when requested.
@@ -47,9 +47,6 @@ async function wasmInstance(spec) {
 function wasmJob(msg) {
   if (!msg || msg.kind !== "run" || !msg.wasm || !msg.wasm.module) return null;
   if (msg.wantDensity) {
-    // Pair flow (msg.pairBudget > 0) is a JS-engine output: the module has no
-    // such accumulator, so that slice goes to energy-worker.js whole.
-    if (msg.pairBudget > 0) return null;
     return msg.densityPartial && Array.isArray(msg.refPoints) && msg.refPoints.length > 0 ? 0 : null;
   }
   const hasGoal = msg.goalR >= 0 && msg.goalC >= 0;
@@ -105,23 +102,44 @@ function portalArrays(msg) {
 function runDensityPartial(engine, msg) {
   const { H, W, dx, dy, cost, eMax = 0, eMaxMode = "leg", refPoints, densityMode = "from",
           maximize = false, wantMatrix = false, matrixCells = null, nDirs = 8,
+          pairBudget = 0, pairExclude = null,
           height, mask, networkMask = null } = msg;
   const portals = portalArrays(msg);
-  const matrix = !!(wantMatrix && matrixCells);
+  // The JS engine's own gates (energy-worker.js run handler): never under
+  // maximize, and the pair flow needs the K sample cells.
+  const matrix = !!(wantMatrix && !maximize && matrixCells);
+  const pair = !!(pairBudget > 0 && !maximize && matrixCells);
+  const exclude = pair && pairExclude ? pairExclude : null;
   const params = {
     h: H, w: W, dx, dy, cost, eMax, eMaxMode, densityMode,
     refPoints, hasNetwork: !!networkMask, maximize,
     nPortals: portals.n, wantMatrix: matrix, nDirs,
-    // The slice's rows sample at ALL K ref cells (Params.matrix_cells).
-    ...(matrix ? { matrixCells: Array.from(matrixCells) } : {}),
+    // The slice's rows sample at ALL K ref cells (Params.matrix_cells) — the
+    // matrix columns and the pair flow's destinations.
+    ...(matrix || pair ? { matrixCells: Array.from(matrixCells) } : {}),
+    // Pair flow (Params.pair_budget): the exclusion mask, when there is one,
+    // rides at the END of the body (this slice's rows × K bytes).
+    // (JSON has no Infinity: an unbounded budget travels as the largest
+    // double — the module counts a trip only when its energy is finite.)
+    ...(pair ? { pairBudget: Number.isFinite(pairBudget) ? pairBudget : Number.MAX_VALUE, hasPairExclude: !!exclude } : {}),
   };
-  const arrays = [height, mask, ...(networkMask ? [networkMask] : []), ...portals.arrays];
-  const [d, es, ec, m] = call(engine, params, arrays, 0);
+  const arrays = [height, mask, ...(networkMask ? [networkMask] : []), ...portals.arrays,
+                  ...(exclude ? [exclude] : [])];
+  const outs = call(engine, params, arrays, 0);
+  // Fixed head, then the optional tails in the module's order: matrix, then
+  // the pair flow's two (counts u32×N, number of trips f64×1).
+  let o = 3;
+  const m = matrix ? outs[o++] : null;
+  const pf = pair ? outs[o++] : null;
+  const pc = pair ? outs[o++] : null;
+  if (outs.length !== o) throw new Error(`wasm engine returned ${outs.length} arrays, expected ${o}`);
   return {
-    density: new Float64Array(d),
-    energySum: new Float64Array(es),
-    energyCount: new Uint32Array(ec),
+    density: new Float64Array(outs[0]),
+    energySum: new Float64Array(outs[1]),
+    energyCount: new Uint32Array(outs[2]),
     matrix: m ? new Float32Array(m) : null,
+    pairFlow: pf ? new Uint32Array(pf) : null,
+    pairCount: pc ? new Float64Array(pc)[0] : 0,
   };
 }
 
@@ -161,6 +179,7 @@ self.onmessage = async (ev) => {
       out = { kind: "done", partial: true, ...r, elapsedMs: performance.now() - t0, engine: engineName };
       transfer = [r.density.buffer, r.energySum.buffer, r.energyCount.buffer];
       if (r.matrix) transfer.push(r.matrix.buffer);
+      if (r.pairFlow) transfer.push(r.pairFlow.buffer);
     } else {
       const r = runSingle(engine, msg);
       out = {
