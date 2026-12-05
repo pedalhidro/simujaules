@@ -41,6 +41,11 @@
 //                    off-mask keep their index with an all-Infinity row —
 //                    exactly like the JS densityField's refCells sampling).
 //                    "matrix":K in the meta announces its presence.]
+//     PAIR FLOW (v87): Params.pairBudget (+ matrixCells, + an optional
+//     exclusion mask appended as [u8 × refs·K] when Params.hasPairExclude) is
+//     served by compute_density_acc ONLY — the in-browser wasm build's pool
+//     slices. The app's HTTP path never sends it and this response carries no
+//     pair-flow field, so /density is byte-identical to before.
 //   POST /single    (single-source energy field: from/to/round, energy+passes)
 //     request body:  same framing as /density, driven by Params.src +
 //                    Params.want_passes instead of ref_points
@@ -156,6 +161,25 @@ struct Params {
     /// (mirroring the JS worker's nDirsEff).
     #[serde(default = "default_n_dirs")]
     n_dirs: u32,
+    /// PAIR FLOW (v87) — port of energy-worker.js densityField's `pair` option:
+    /// energy threshold in kJ (0 = off). For each ref the OTHER sample targets
+    /// (matrix_cells — required, like the JS worker's matrixCells) whose trip
+    /// is within the budget seed weight 1 at their cell, and the weights are
+    /// summed up the same shortest-path tree(s) the density passes used; the
+    /// per-cell counts and the number of trips come back in Acc. Ignored under
+    /// maximize and without matrix_cells — the JS worker's gates. Only the
+    /// wasm build sends it (a density POOL slice); /density never does.
+    #[serde(default)]
+    pair_budget: f64,
+    /// Pair flow: an exclusion mask rides at the END of the body —
+    /// [u8 × ref_points.len() · matrix_cells.len()], row-major over the
+    /// request's ORIGINAL ref order (non-zero = do not count that trip).
+    #[serde(default)]
+    has_pair_exclude: bool,
+    /// The mask itself — filled by parse_grid_body from the body tail, never
+    /// from the JSON. Empty = no exclusion.
+    #[serde(skip)]
+    pair_exclude: Vec<u8>,
 }
 
 fn default_n_dirs() -> u32 {
@@ -894,11 +918,24 @@ struct Acc {
     density: Vec<f64>,
     energy_sum: Vec<f64>,
     energy_count: Vec<u32>,
+    // Pair flow (Params.pair_budget): per-cell count of the counted trips
+    // whose optimal route crosses the cell, and the number of trips counted.
+    // EMPTY (0 bytes) unless the request asked for it. u32 like the JS
+    // worker's Uint32Array — exact integers, so slice merges are exact.
+    pair_flow: Vec<u32>,
+    pair_count: u64,
 }
 
 impl Acc {
-    fn new(n: usize) -> Self {
-        Acc { density: vec![0.0; n], energy_sum: vec![0.0; n], energy_count: vec![0; n] }
+    /// `pair` = also allocate the pair-flow accumulator (4 B/cell).
+    fn with_pair(n: usize, pair: bool) -> Self {
+        Acc {
+            density: vec![0.0; n],
+            energy_sum: vec![0.0; n],
+            energy_count: vec![0; n],
+            pair_flow: if pair { vec![0; n] } else { Vec::new() },
+            pair_count: 0,
+        }
     }
     /// One "from"/"to" ref: density += passes/N, energy summed where reachable.
     fn accumulate(&mut self, s: &Scratch) {
@@ -958,7 +995,135 @@ impl Acc {
             self.energy_sum[i] += other.energy_sum[i];
             self.energy_count[i] += other.energy_count[i];
         }
+        for i in 0..self.pair_flow.len().min(other.pair_flow.len()) {
+            self.pair_flow[i] += other.pair_flow[i];
+        }
+        self.pair_count += other.pair_count;
         self
+    }
+    /// Pair flow, one "from"/"to" ref — port of the JS densityField's pair
+    /// walk. Call AFTER accumulate(): the density is banked, so the passes
+    /// scratch is free. `cells` = the sample targets (−1 = off-grid), `row` =
+    /// this ref's offset into the exclusion mask. A trip counts on the SAME
+    /// value the matrix row holds (the f32 energy at the target cell).
+    fn accumulate_pair(
+        &mut self,
+        s: &mut Scratch,
+        seed_idx: usize,
+        cells: &[i64],
+        budget: f64,
+        exclude: Option<&[u8]>,
+        row: usize,
+        sweep: &HashMap<i64, Vec<i64>>,
+    ) {
+        for &i in &s.order {
+            s.passes[i as usize] = 0.0;
+        }
+        let mut seeded = 0u64;
+        for (j, &cj) in cells.iter().enumerate() {
+            if cj < 0 || cj as usize == seed_idx {
+                continue;
+            }
+            // Finite ⇒ settled (the heap is drained), so every seed is in
+            // `order` and the walk below covers it.
+            let e = s.e[cj as usize];
+            if !(e.is_finite() && e as f64 <= budget) {
+                continue;
+            }
+            if let Some(ex) = exclude {
+                if ex[row + j] != 0 {
+                    continue;
+                }
+            }
+            s.passes[cj as usize] += 1.0;
+            seeded += 1;
+        }
+        if seeded == 0 {
+            return;
+        }
+        self.pair_count += seeded;
+        pair_subtree_sum(s);
+        stamp_long_passes_f32(s, sweep);
+        for &i in &s.order {
+            self.pair_flow[i as usize] += s.passes[i as usize] as u32;
+        }
+    }
+    /// Pair flow, one "round" ref: a trip counts on the same predicate + f32
+    /// rounding as the matrix entry (both legs finite, the f64 sum within
+    /// total_cap, the f32-rounded total within the budget) and rides both
+    /// trees — out on the forward one, back on the reverse one. Call AFTER
+    /// accumulate_round().
+    #[allow(clippy::too_many_arguments)]
+    fn accumulate_pair_round(
+        &mut self,
+        fwd: &mut Scratch,
+        bwd: &mut Scratch,
+        seed_idx: usize,
+        cells: &[i64],
+        budget: f64,
+        exclude: Option<&[u8]>,
+        row: usize,
+        total_cap: f64,
+        sweep: &HashMap<i64, Vec<i64>>,
+    ) {
+        for &i in &fwd.order {
+            fwd.passes[i as usize] = 0.0;
+        }
+        for &i in &bwd.order {
+            bwd.passes[i as usize] = 0.0;
+        }
+        let mut seeded = 0u64;
+        for (j, &cj) in cells.iter().enumerate() {
+            if cj < 0 || cj as usize == seed_idx {
+                continue;
+            }
+            let fe = fwd.e[cj as usize];
+            let be = bwd.e[cj as usize];
+            if !(fe.is_finite() && be.is_finite()) {
+                continue;
+            }
+            let sum = fe as f64 + be as f64;
+            if total_cap > 0.0 && sum > total_cap {
+                continue;
+            }
+            if !((sum as f32) as f64 <= budget) {
+                continue;
+            }
+            if let Some(ex) = exclude {
+                if ex[row + j] != 0 {
+                    continue;
+                }
+            }
+            fwd.passes[cj as usize] += 1.0;
+            bwd.passes[cj as usize] += 1.0;
+            seeded += 1;
+        }
+        if seeded == 0 {
+            return;
+        }
+        self.pair_count += seeded;
+        pair_subtree_sum(fwd);
+        stamp_long_passes_f32(fwd, sweep);
+        pair_subtree_sum(bwd);
+        stamp_long_passes_f32(bwd, sweep);
+        for &i in &fwd.order {
+            self.pair_flow[i as usize] += fwd.passes[i as usize] as u32;
+        }
+        for &i in &bwd.order {
+            self.pair_flow[i as usize] += bwd.passes[i as usize] as u32;
+        }
+    }
+}
+
+/// Sum the seeded weights up the shortest-path tree — subtree_passes without
+/// its initialisation (the pair walk seeds only the counted destinations).
+/// Weights are small integers (≤ the number of refs), exact in f32.
+fn pair_subtree_sum(s: &mut Scratch) {
+    for &i in s.order.iter().rev() {
+        let par = s.parents[i as usize];
+        if par >= 0 {
+            s.passes[par as usize] += s.passes[i as usize];
+        }
     }
 }
 
@@ -1097,6 +1262,24 @@ fn compute_density_acc(
     };
     let kk = sample_cells.len(); // matrix columns (== n_rows without the override)
 
+    // Pair flow: the JS worker's gate (budget > 0, never under maximize, and
+    // only with explicit sample targets). Its targets are matrix_cells whether
+    // or not the matrix itself was requested.
+    let pair_cells: Vec<i64> = match &p.matrix_cells {
+        Some(mc) if p.pair_budget > 0.0 && !p.maximize => {
+            mc.iter().map(|&c| if c >= 0 && (c as usize) < n { c } else { -1 }).collect()
+        }
+        _ => Vec::new(),
+    };
+    let pair_on = p.pair_budget > 0.0 && !p.maximize && p.matrix_cells.is_some();
+    let kp = pair_cells.len();
+    let pair_exclude: Option<&[u8]> =
+        if pair_on && p.pair_exclude.len() == n_rows * kp && !p.pair_exclude.is_empty() {
+            Some(&p.pair_exclude)
+        } else {
+            None
+        };
+
     let round = p.density_mode == "round";
     let reverse = p.density_mode == "to";
     let total_cap = if round && p.e_max_mode == "total" && p.e_max > 0.0 { p.e_max } else { 0.0 };
@@ -1139,7 +1322,8 @@ fn compute_density_acc(
     // RAYON_NUM_THREADS are the manual levers (see README).
     let n64 = n as u64;
     let scratch_bytes = (17 + mv.has_long as u64) * n64;
-    let acc_bytes = 20 * n64;
+    // + 4·n for the pair-flow accumulator when asked for.
+    let acc_bytes = (20 + 4 * pair_on as u64) * n64;
     // .max(1) guards the divisor: handle_density already rejects n==0, but a
     // zero per_slice here would panic the request loop (defensive belt).
     let per_slice = (if round { 2 * scratch_bytes + acc_bytes + n64 } else { scratch_bytes + acc_bytes }).max(1);
@@ -1166,7 +1350,7 @@ fn compute_density_acc(
         .map(|sl| {
             let lo = sl * refs.len() / n_slices;
             let hi = (sl + 1) * refs.len() / n_slices;
-            let mut acc = Acc::new(n);
+            let mut acc = Acc::with_pair(n, pair_on);
             // Accessibility rows this slice produced, keyed by ORIGINAL ref
             // index (disjoint across slices — scatter order is irrelevant).
             let mut rows: Vec<(usize, Vec<f32>)> = Vec::new();
@@ -1201,6 +1385,12 @@ fn compute_density_acc(
                         rows.push((orig_k, row));
                     }
                     acc.accumulate_round(&mut s_f, &mut s_b, &mut include, total_cap, &mv.sweep_by_delta);
+                    if pair_on {
+                        acc.accumulate_pair_round(
+                            &mut s_f, &mut s_b, r * g.w + c, &pair_cells, p.pair_budget,
+                            pair_exclude, orig_k * kp, total_cap, &mv.sweep_by_delta,
+                        );
+                    }
                 }
             } else {
                 let mut s = Scratch::new(n, mv.has_long);
@@ -1219,6 +1409,12 @@ fn compute_density_acc(
                     subtree_passes(&mut s, None);
                     stamp_long_passes_f32(&mut s, &mv.sweep_by_delta);
                     acc.accumulate(&s);
+                    if pair_on {
+                        acc.accumulate_pair(
+                            &mut s, r * g.w + c, &pair_cells, p.pair_budget,
+                            pair_exclude, orig_k * kp, &mv.sweep_by_delta,
+                        );
+                    }
                 }
             }
             (acc, rows)
@@ -1241,7 +1437,7 @@ fn compute_density_acc(
             None => a,
         });
     }
-    (acc_opt.unwrap_or_else(|| Acc::new(n)), matrix)
+    (acc_opt.unwrap_or_else(|| Acc::with_pair(n, pair_on)), matrix)
 }
 
 /// Multi-reference density: the raw accumulators (compute_density_acc) plus
@@ -1510,7 +1706,17 @@ fn parse_grid_body(
     // Bridge portals append portalU (i32×P) + portalV (i32×P) + portalLenM (f64×P)
     // + portalHU (f64×P) + portalHV (f64×P) = 32 bytes/portal.
     let portal_bytes = params.n_portals * 32;
-    let expected = 4 + json_len + 4 * n + masks * n + portal_bytes;
+    // Pair-flow exclusion mask (wasm pool slices only): refs × targets bytes
+    // at the very end. It has no meaning without the targets.
+    let pair_ex_bytes = if params.has_pair_exclude {
+        match &params.matrix_cells {
+            Some(mc) => params.ref_points.len() * mc.len(),
+            None => return Err((400, r#"{"error":"hasPairExclude needs matrixCells"}"#.to_string())),
+        }
+    } else {
+        0
+    };
+    let expected = 4 + json_len + 4 * n + masks * n + portal_bytes + pair_ex_bytes;
     if body.len() != expected {
         return Err((400, format!(r#"{{"error":"body length {} != expected {}"}}"#, body.len(), expected)));
     }
@@ -1567,6 +1773,10 @@ fn parse_grid_body(
     } else {
         HashMap::new()
     };
+    if pair_ex_bytes > 0 {
+        params.pair_exclude = body[off..off + pair_ex_bytes].to_vec();
+        off += pair_ex_bytes;
+    }
     let _ = off;
     Ok((params, height, dem_mask, net_eff_mask, portals))
 }

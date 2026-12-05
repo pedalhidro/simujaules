@@ -12,6 +12,233 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v87 — 2026-12-05
+
+> **Fluxo par-a-par no motor WebAssembly.** A opção *Fluxo par-a-par* (2B) da
+> v86 rodava só no motor JavaScript. Agora usa o motor WebAssembly quando ele
+> está ligado em 2C, como o resto da densidade: o mesmo resultado, viagem por
+> viagem, em cerca de metade do tempo com 8 direções (×1,45 com 16). Nada
+> muda na interface. O backend nativo (Localhost/Nuvem) continua sem essa
+> saída — com a opção ligada o cálculo fica nos trabalhadores do navegador.
+
+**O que mudou.** O acumulador do fluxo par-a-par foi portado para o motor
+Rust (`backend/src/main.rs`): `Acc::accumulate_pair` (ida / volta) e
+`Acc::accumulate_pair_round` (ida-e-volta) repetem o que o
+`densityField` do `energy-worker.js` faz — o teste de viagem é a própria
+amostra da matriz (f32; no ida-e-volta, o predicado de orçamento da densidade
+e o total arredondado a f32), o peso 1 no destino sobe pela(s) mesma(s)
+árvore(s), movimentos longos carimbam as células varridas, e a densidade já
+foi guardada antes (o percurso reusa o `passes` de rascunho). Como o motor
+WebAssembly é esse arquivo compilado, os dois módulos (`engine32.wasm`,
+`engine64.wasm`) foram reconstruídos.
+
+**Formato.** Só o caminho do WebAssembly (`compute_density_acc`) recebe a
+opção: `pairBudget` e `hasPairExclude` nos parâmetros, a máscara de exclusão
+como último array do corpo (`refs × células da matriz` bytes), e duas saídas
+a mais no fim — as contagens `u32 × N` e o número de viagens contadas. O
+`POST /density` do backend não muda em nada (mesmos bytes de entrada e de
+saída), e o cálculo com *Fluxo par-a-par* continua pulando o backend nativo.
+
+**No aplicativo.** `densityEngine` deixou de devolver "JavaScript" quando a
+opção está ligada; a escolha de motor, o tamanho do pool e a estimativa de
+tempo continuam lendo o mesmo `readPairFlowOpts`. `wasmJobBytes` conta os
+4 B/célula das contagens. `wasm-worker.js` monta o pedido, lê as duas saídas
+e, como sempre, devolve a fatia ao motor JS se o módulo falhar.
+
+**Correção no motor JS.** Com orçamento por viagem infinito (o aplicativo
+nunca envia; só chamadas diretas ao motor), um destino não alcançado passava
+no teste `E <= orçamento` e recebia peso fora da área que o motor limpa entre
+referências. O teste agora exige energia finita, nos dois motores.
+
+**Medido.** Chromium 158, um trabalhador, relevo sintético de 800×800 células,
+24 referências, metade das 552 viagens contadas — JS → WebAssembly: 6,1 →
+3,0 s (ida, 8 direções, ×2,0), 11,3 → 7,8 s (ida, 16 direções, ×1,45), 11,4 →
+6,0 s (ida-e-volta, ×1,9). O `engine64.wasm` dá os mesmos números do
+`engine32.wasm` (3,3 / 7,6 / 6,6 s). A opção em si custa perto de 10% do
+cálculo no WebAssembly.
+
+**Verificado.** `wasm/test-wasm.mjs` ganhou 14 casos de densidade com fluxo
+par-a-par (ida, volta, ida-e-volta, máscara de exclusão, 16 direções, portais
++ rede, orçamento total, referência fora da grade, fatias do pool, sem matriz,
+orçamento infinito) — contagens e número de viagens idênticos aos do motor JS,
+diferença zero —, um caso em modo maximize (a saída é omitida nos dois
+motores) e a conferência de que uma máscara de tamanho errado cai no motor JS
+com o erro dele. `test-worker-pool.mjs` (seção 6) cobre o orçamento infinito.
+O Node 22 do repositório não compila o `engine64.wasm`, então a suíte só roda
+o `engine32.wasm`; os dois módulos foram conferidos à parte no Chromium, em
+sete casos (ida, volta e ida-e-volta, com e sem máscara, 8 e 16 direções,
+orçamento infinito, grade 300×211): diferença zero nas contagens e na matriz.
+No teste de navegador, o passo `m.net-density-pairflow` agora roda a página
+nos dois motores e exige as mesmas imagens e as mesmas contagens.
+`backend/test-backend.mjs` segue em paridade: o `/density` não mudou.
+
+## v86 — 2026-12-05
+
+> **Segmentos de importância e intervenções.** O cálculo de densidade ganhou a
+> opção *Fluxo par-a-par* (2B): conta as viagens entre pontos de referência que
+> cabem num orçamento de energia e soma a rota de cada uma. O mapa passa a
+> mostrar quais trechos carregam as viagens que as pessoas conseguem fazer, e
+> a busca de segmentos (3C.c) aponta o trecho mais importante. Com *Comparar
+> com cenário sem rede* aparece também a **demanda latente** — as viagens que
+> a rede não atende e o relevo permitiria — e o bloco de acessibilidade (3B)
+> diz quanto do alcance que o terreno permite a rede entrega. Roda no
+> navegador, com o motor JavaScript.
+
+**A pergunta.** A densidade comum soma as rotas de cada referência até *todas
+as células* alcançáveis: pesa área, não gente, e não tem orçamento de viagem.
+Para "quais trechos importam" a métrica útil é quanta gente alcança quanta
+gente com um orçamento fixo de energia. Com a amostragem do censo cada
+referência representa a mesma população, então contar pares de referências é
+contar pares de pessoas a menos de uma constante.
+
+**O que é contado.** Uma *viagem* é um par ordenado origem → destino de
+referências em células diferentes. Ela conta quando a sua energia — o valor da
+matriz de acessibilidade no modo do cálculo; no modo ida-e-volta, o total do
+circuito — é ≤ o orçamento por viagem. Cada viagem contada deposita peso 1 na
+célula de destino, e o peso sobe pela mesma árvore de caminhos mínimos que a
+densidade usa (as duas árvores, no ida-e-volta; movimentos longos carimbam as
+células que varrem, como nos passes). O campo final é o número de viagens
+contadas que cruzam cada célula, exibido como fração das viagens contadas.
+
+**Demanda latente** (cálculo com comparação). O cenário de terreno livre agora
+também devolve a matriz, e conta só as viagens que cabem em *orçamento ÷
+folga* pelo terreno **e** passam do orçamento pela rede — as que a rede já
+atende entram numa máscara de exclusão. A folga (padrão 1,2) existe porque a
+rota pelo terreno é um ideal físico: uma ligação real custa mais. Folga 1 é o
+teto físico.
+
+**Na interface.**
+
+- **2B** — *Fluxo par-a-par*, com *orçamento por viagem (kJ)* e *folga do
+  terreno ×*.
+- **3C** — seletor *Canal exibido*: todos os trajetos (a densidade de sempre),
+  viagens dentro do orçamento (importância), demanda latente. Trocar de canal
+  só redesenha o que está em cache; nunca recalcula. A linha abaixo dá as
+  contagens e avisa quando o orçamento por viagem passa do orçamento do
+  cálculo (as árvores são cortadas antes: a contagem vira piso).
+- **3C.c** — a busca de segmentos roda sobre o canal exibido, e o resultado
+  lê-se direto: "em média x% das viagens dentro do orçamento passam por cada
+  trecho".
+- **3B** (cálculo com comparação) — os mesmos KPIs no terreno livre, o alcance
+  médio na rede e no terreno com a fração que a rede entrega, e quantas
+  viagens só o terreno permite: o teto do que qualquer ligação nova pode
+  acrescentar. O CSV por referência ganha `terrain_count_E1`,
+  `terrain_acc_pop_E1` e `terrain_count_E2` — referência com contagem baixa
+  na rede e alta no terreno é limitada pela rede; com as duas baixas, pelo
+  relevo.
+
+**Onde roda.** No motor JavaScript, no navegador, qualquer que seja a fonte de
+computação escolhida: o backend nativo e o motor WebAssembly (que é o mesmo
+código) não têm essa saída. `readPairFlowOpts` é lido pelo cálculo, pela
+estimativa de tempo e pela escolha de motor, para os três concordarem. As
+fatias do pool devolvem contagens `Uint32` — inteiros exatos, somados no
+mesmo `createSlotMerger` dos outros acumuladores — e cada trabalhador reserva
+4 B/célula a mais (`densityPoolSize`). A mensagem do motor ganhou
+`pairBudget` e `pairExclude`, pelo construtor único (`lib/run-message.js`).
+Com a opção ligada, densidade, energia e matriz saem bit a bit iguais às de
+um cálculo sem ela.
+
+**O que não faz.**
+
+- O canal de importância mede *uso*, não *perda*: um trecho muito usado com
+  uma alternativa barata ao lado importa menos do que parece. O uso é o
+  limite superior; para confirmar, desenhe uma barreira sobre o trecho (1C),
+  recalcule e compare os KPIs. A confirmação automática fica para depois.
+- Todas as referências pesam o mesmo. Isso só é "pessoas" com a amostragem do
+  censo; com pontos postos à mão é contagem de pares de pontos.
+- A demanda latente diz por onde as viagens recuperáveis passariam no terreno
+  livre, não quanto custa construir ali. Para testar uma ligação, desenhe-a
+  (portal ou rede) e recalcule.
+- Não entra no pacote exportado, não roda em modo grafo e não existe no
+  backend nativo.
+
+**Medido.** No motor JS, 600×600 células e 32 referências com todas as 992
+viagens contadas, a opção custa +2% (ida, 8 direções), +7% (ida, 16 direções)
+e +5% (ida-e-volta) no tempo do cálculo; o custo maior é ficar fora do motor
+WebAssembly. `test-worker-pool.mjs` (seção 6) compara o campo com o traçado
+de rota viagem a viagem nos três modos, com máscara de exclusão, em fatias e
+com 16 direções; `test-pair-flow.mjs` refaz o cálculo com comparação no motor
+e confere que os campos e as matrizes contam as mesmas viagens; o passo
+`m.net-density-pairflow` do teste de navegador roda a página real (na grade
+de ruas de teste, com folga 1,1: 5 das 30 viagens cabem em 40 kJ pela rede,
+4 são demanda latente). Com o roteiro anterior do teste de navegador rodado nas duas
+árvores, todas as imagens, camadas vetoriais e GeoTIFFs dos 71 passos saem
+iguais; mudam só os textos do painel e da ajuda e a lista de parâmetros
+gravada nos pacotes (quatro controles novos).
+
+## v85 — 2026-11-21
+
+> **O mar do FGB não depende mais do Overpass.** Na v84 o botão *Puxar água do
+> FGB* buscava o litoral no Overpass para barrar o mar, e essa consulta falhava
+> com frequência — a máscara entrava sem o mar, só com o aviso em laranja.
+> Agora o mar vem de um terceiro arquivo do projeto (os oceanos do mundo
+> inteiro como polígonos, derivados do litoral do OSM), lido como os outros
+> dois: só os bytes da janela, sem Overpass. O botão *Puxar água do OSM* não
+> muda.
+
+**De onde vem.** `world-sea.fgb` é o produto "water polygons" do
+osmdata.openstreetmap.de (FOSSGIS): o `osmcoastline` fecha o
+`natural=coastline` do OSM em polígonos de oceano, resolve a orientação e
+recorta em ladrilhos que se sobrepõem 0,001°. São 53.330 polígonos, 1,28 GB em
+FlatGeobuf com índice espacial. O `build-viario.py --sea` do amora baixa o zip
+(909 MB) e converte com um `ogr2ogr` (86 s); o job semanal de lá publica no
+bucket e espelha no R2, como os outros FGBs. É mundial porque o produto já é:
+recortar a América do Sul só economizaria armazenamento — o navegador lê
+apenas os bytes da janela.
+
+**No app.** `loadFgbWater` abre um terceiro stream (`WATER_SEA_FGB_URL`) em
+paralelo com áreas e rios, e cada polígono de mar entra como mais um corpo
+d'água, preenchido pelo mesmo par-ímpar de um lago. Sai a consulta de litoral
+ao Overpass (`fetchOsmCoastlines`) e, com ela, a varredura no caminho do FGB —
+a varredura continua sendo o que o pull do OSM usa.
+
+- **Cada feição é um corpo próprio.** Os ladrilhos se sobrepõem de propósito;
+  um par-ímpar único sobre dois polígonos sobrepostos cancelaria a faixa de
+  sobreposição de volta para terra.
+- **Só quando pode haver mar** (regra da v84, mantida): DEM sem célula válida
+  a 100 m ou menos não consulta a camada de mar.
+- **Falha não derruba o pull** (idem): se a camada de mar não puder ser lida,
+  a máscara entra sem o mar e avisa na linha de status e na linha de resumo
+  ("sem o mar: o mar (se houver) NÃO está barrado"). Um stream que morre no
+  meio não deixa meio oceano: só entra o que veio de um stream completo.
+
+**Diferença para o pull do OSM.** Fora das células da própria linha de costa
+as duas máscaras são iguais. Nelas diferem por construção: a varredura do OSM
+barra toda célula que a costa toca; o polígono barra a célula cujo CENTRO está
+no mar (a regra de qualquer lago). Na janela larga de Fortaleza são 1.384
+células, todas sobre a linha.
+
+**Medido** com o arquivo convertido aqui, lido por faixa de bytes (HTTP Range)
+como o navegador faz:
+
+- Fortaleza, contra o gabarito da v84 (polígono de terra do litoral do OSM):
+  janela larga e 300 janelas aleatórias, todas idênticas célula a célula fora
+  da linha de costa — 0 células de mar abertas, 0 de terra barradas.
+- Emendas entre ladrilhos: 336 janelas de 300 × 300 células (a 1″ e a 1/9″)
+  centradas em cantos de ladrilho em mar aberto, nenhuma célula sem marcar.
+- Custo por janela: Fortaleza inteira (0,35° × 0,30°) é 1 feição, 4
+  requisições, 40 kB; Rio 485 kB, Salvador 926 kB (58 mil vértices).
+- Mar + áreas d'água do FGB, contra o nível do mar do FABDEM (h = 0):
+  Fortaleza 99,6%, Belém 99,3% (lá é tudo área d'água: a baía fica rio acima
+  do litoral do OSM), Rio 98,7%, Santos 90,6% (o resto é mangue, que o FABDEM
+  achata a 0 e o OSM mapeia como terra — igual ao pull do OSM).
+
+- Página real, biblioteca flatgeobuf real, áreas e rios do R2 de verdade e o
+  `world-sea.fgb` servido na URL que o app pede, num DEM FABDEM de Fortaleza
+  (1260 × 1080): 641.682 células barradas, nenhuma de mar aberta, 4
+  requisições (40 kB) à camada de mar, nenhuma ao Overpass, 3,4 s.
+
+Harness de navegador, grupo **t** refeito (5 passos, 71 no total): o pull do
+FGB barra o mar inteiro a partir de dois polígonos SOBREPOSTOS, sem nenhuma
+consulta ao Overpass; bate com o pull do OSM fora da linha de costa; sobrevive
+à camada de mar ilegível avisando (e descarta o polígono que chegou antes da
+falha); e nem pede a camada de mar num DEM de planalto.
+
+**Ordem de publicação.** O arquivo precisa estar no ar antes desta versão:
+sem ele, quem está no litoral recebe a máscara sem o mar e o aviso. Quando
+isto foi escrito ele ainda não estava publicado — tudo acima usou uma cópia
+local servida por HTTP Range, não o arquivo hospedado.
+
 ## v84 — 2026-11-19
 
 > **O mar entra na máscara de água.** Em DEM de litoral — o caso que acusou

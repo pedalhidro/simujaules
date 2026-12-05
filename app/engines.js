@@ -4,6 +4,7 @@ import "./refgeom.js"; // evaluation order — see ../app.js
 import { WASM_ENGINE_URLS } from "./boot.js";
 import { state } from "./state.js";
 import { computeMode, effectiveBackendUrl } from "./compute-source.js";
+import { graphModeActive } from "./graph-mode.js";
 import { setCloudHint } from "./cloud.js";
 import { estimateRunTime } from "./estimate.js";
 
@@ -27,7 +28,9 @@ export function memBudgetBytes() {
 // (which deviceMemory can't see) force more, still clamped by K.
 // `engine` ("wasm32"/"wasm64", default null = the JS worker) switches the
 // per-worker footprint to wasmJobBytes — the wasm engine holds more per worker.
-export function densityPoolSize({ N, K, round, nDirs = 8, hasNet = false, engine = null }) {
+// `pair` (pair flow) adds the worker's Uint32 flow accumulator (4 B/cell on
+// either engine — the walk itself reuses the passes scratch).
+export function densityPoolSize({ N, K, round, nDirs = 8, hasNet = false, engine = null, pair = false }) {
   if (!K) return 1;
   const cores = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
   // nDirs > 8: densityField precomputes f64 long-edge cost tables per worker
@@ -37,8 +40,8 @@ export function densityPoolSize({ N, K, round, nDirs = 8, hasNet = false, engine
   const nLong = { 16: 8, 32: 24, 64: 56, 128: 120 }[nDirs] || 0;
   const tableBytes = 8 * nLong * (round ? 2 : 1);
   const bytesPerWorker = engine
-    ? wasmJobBytes({ N, density: true, round, nDirs, hasNet }).total
-    : ((round ? 55 : 38) + tableBytes) * N;
+    ? wasmJobBytes({ N, density: true, round, nDirs, hasNet, pair }).total
+    : ((round ? 55 : 38) + tableBytes + (pair ? 4 : 0)) * N;
   const memCap = Math.max(1, Math.floor(memBudgetBytes() / bytesPerWorker));
   const overrideN = maxWorkersOverride();
   return overrideN
@@ -76,20 +79,22 @@ export function wasmSpeedup(density, nDirs = 8) {
 //   density slice: Scratch 17 (+1 parent_long with long moves) + Acc 20
 //     (density f64 + energy_sum f64 + energy_count u32); round keeps a second
 //     Scratch + the include mask; long-edge tables 8 B per long move per
-//     travel direction. Outputs copied out: 20.
+//     travel direction. Outputs copied out: 20. Pair flow (`pair`): Acc
+//     grows by pair_flow u32 (+4), copied out too (+4).
 //   single: Scratch 17(+1) + passes f64 8 + energy copy 4; round: two Scratch
 //     + energy 4 + include 1 + three f64 passes arrays 24 (no tables — long
 //     moves integrate on demand). Outputs copied out: 12.
 // The linear-memory high-water mark never shrinks, and a pool worker is
 // terminated after its slice, so these are per-worker peaks.
-function wasmJobBytes({ N, density, round, nDirs = 8, hasNet = false }) {
+function wasmJobBytes({ N, density, round, nDirs = 8, hasNet = false, pair = false }) {
   const nLong = { 16: 8, 32: 24, 64: 56, 128: 120 }[nDirs] || 0;
   const scratch = 17 + (nLong ? 1 : 0);
   const inputs = 5 + (hasNet ? 1 : 0);
   let work, copies;
   if (density) {
-    work = (round ? 2 * scratch + 1 : scratch) + 20 + 8 * nLong * (round ? 2 : 1);
-    copies = 20;
+    const flow = pair ? 4 : 0;
+    work = (round ? 2 * scratch + 1 : scratch) + 20 + flow + 8 * nLong * (round ? 2 : 1);
+    copies = 20 + flow;
   } else {
     work = round ? 2 * scratch + 4 + 1 + 24 : scratch + 8 + 4;
     copies = 12;
@@ -134,12 +139,38 @@ function wasmEngineFor(job) {
 // Density pools: a wasm worker is ~1.5–2× faster but holds more memory, so on
 // a big DEM the budget can fit fewer wasm workers than JS ones. Use wasm only
 // when its pool's throughput (workers × speedup) matches or beats the JS pool.
-export function densityEngine({ N, K, round, nDirs = 8, hasNet = false }) {
-  const engine = wasmEngineFor({ N, density: true, round, nDirs, hasNet });
+// `pair` (pair flow, v87: served by the wasm module too) only moves the
+// memory side of the comparison — both engines hold 4 B/cell more.
+export function densityEngine({ N, K, round, nDirs = 8, hasNet = false, pair = false }) {
+  const engine = wasmEngineFor({ N, density: true, round, nDirs, hasNet, pair });
   if (!engine) return null;
-  const pJs = densityPoolSize({ N, K, round, nDirs, hasNet });
-  const pWasm = densityPoolSize({ N, K, round, nDirs, hasNet, engine });
+  const pJs = densityPoolSize({ N, K, round, nDirs, hasNet, pair });
+  const pWasm = densityPoolSize({ N, K, round, nDirs, hasNet, engine, pair });
   return pWasm * wasmSpeedup(true, nDirs) >= pJs ? engine : null;
+}
+
+// ---- Pair flow (v86) --------------------------------------------------------
+// The "importance segments" option of a density run: the trips between
+// references that fit `budget`, summed along their routes (energy-worker.js
+// densityField `pair`; backend/src/main.rs Acc::accumulate_pair in the wasm
+// module). Read HERE because three things must agree on it — the runner
+// (app/run.js), the time estimate (currentRunOpts) and the engine choice
+// above: a pair-flow run computes in the BROWSER, whatever the compute source
+// says (like top-N: the native backend's /density has no such output), on
+// the WebAssembly engine when densityEngine picks it, else the JS one.
+// `slack` (≥ 1) only matters to a compare run: the terrain scenario
+// counts a trip when it fits budget / slack, i.e. when it would still fit on
+// a real alignment `slack` times costlier than the terrain optimum.
+// Needs the pairwise matrix, so never in graph mode.
+export function readPairFlowOpts() {
+  const off = { on: false, budget: 0, slack: 1 };
+  if (!document.getElementById("want-density")?.checked) return off;
+  if (!document.getElementById("want-pairflow")?.checked) return off;
+  if (graphModeActive()) return off;
+  const b = parseFloat(document.getElementById("pair-budget")?.value);
+  if (!(Number.isFinite(b) && b > 0)) return off;
+  const s = parseFloat(document.getElementById("pair-slack")?.value);
+  return { on: true, budget: b, slack: Number.isFinite(s) ? Math.min(5, Math.max(1, s)) : 1.2 };
 }
 
 // Single-source runs take the wasm engine only for the plain energy field —

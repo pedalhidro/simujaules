@@ -555,6 +555,31 @@ document.addEventListener("DOMContentLoaded", () => {
     rerenderCachedResult();
     clearStyleDirty();
   });
+  // Passes channel (v86): density of all routes / trips within the budget /
+  // latent demand — cached arrays again, never a recompute. The channels live
+  // on different scales (density units vs shares of trips), so a hand-set
+  // range would paint the new channel all-black or all-white: back to auto.
+  document.getElementById("passes-source")?.addEventListener("change", () => {
+    for (const id of ["passes-vmin", "passes-vmax"]) {
+      const el = document.getElementById(id);
+      if (el) el.value = "";
+    }
+    rerenderCachedResult();
+    clearStyleDirty();
+  });
+  // Pair-flow option: reveal its two inputs. It moves the time estimate too
+  // (a pair-flow run stays in the browser's pool, never the native backend).
+  const pairCheck = document.getElementById("want-pairflow");
+  if (pairCheck) {
+    const syncPair = () => {
+      const extra = document.getElementById("pairflow-extra");
+      if (extra) extra.style.display = pairCheck.checked ? "" : "none";
+      estimateRunTime();
+    };
+    pairCheck.addEventListener("change", syncPair);
+    syncPair();
+  }
+  document.getElementById("pair-budget")?.addEventListener("change", estimateRunTime);
 
   // Bundle download / reload
   const dlBtn = document.getElementById("download-bundle");

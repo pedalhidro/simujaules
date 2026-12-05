@@ -39,9 +39,9 @@ hashes.
   `installNetworkFromLines` tail, flatgeobuf 3.36.0 already shipped for the
   census sampler). v66 extended the FGB family to 1C and 1D: `loadFgbWater`
   (water areas + rivers FGBs → the same `osmWaterGeom` cache and
-  `rebuildOsmWaterMask` tail; the FGBs have NO coastline layer, so since v84
-  the sea comes from a coastline-only Overpass query — see THE SEA below —
-  and there is no tunnel filter on rivers) and `loadFgbBridges` (deck ways from the
+  `rebuildOsmWaterMask` tail; since v85 the sea is a THIRD FlatGeobuf, ocean
+  polygons for the whole world — see THE SEA below — and there is no tunnel
+  filter on rivers) and `loadFgbBridges` (deck ways from the
   viário FGB → `installBridgesFromWays`; `eleA/eleB` null → DEM fallback,
   highway-only so railway decks are absent). All three share `fgbStream`.
 - `energy-worker.js` — the compute engine (Web Worker): Dijkstra with
@@ -89,7 +89,9 @@ hashes.
   `dem-smoothing.js` (`smoothHeightsInPlace`), `water-raster.js` (the OSM
   water-mask rasterisers), `census-sampler.js` (Sobol/Halton + polygon
   helpers), `maxseg-coarsen.js`, `pool-merge.js` (the density pool's
-  slot-order merge), `run-message.js` (the engine's run
+  slot-order merge), `pair-flow.js` (the pair-flow analysis: exclusion mask,
+  shares, reach counts, network-vs-terrain gap — see PAIR FLOW below),
+  `run-message.js` (the engine's run
   message — one builder for the app, MCP and census), `changelog.js` (the
   `CHANGELOG.md` parser behind the help modal). RULE: a pure helper that a test or headless tool
   needs goes HERE and is imported — never copy a function out of `app/` or
@@ -102,7 +104,8 @@ hashes.
   tooling with its own `package.json`, never deployed). It serves a tree,
   drives the REAL page in headless Chromium through ~70 steps (fields,
   routes, top-N, density pools on both engines, GeoPackage network + graph
-  mode, Geoman drawing, config / dataset / bundle round trips, GPX overlay,
+  mode, the pair-flow compare run with its channel picker and segment
+  search, Geoman drawing, config / dataset / bundle round trips, GPX overlay,
   a canned Overpass pull, the OSM and FGB water pulls on a coastal DEM) and
   writes a report of deterministic digests —
   every overlay image, vector layer and exported bundle file hashed. Two
@@ -244,6 +247,64 @@ hashes.
   `/single`) are a separate wire format, still built in `app/run.js` and
   mirrored by hand in `backend/test-backend.mjs`.
 
+- PAIR FLOW RUNS IN THE BROWSER POOL — JS AND WASM, NEVER `/density` (v86;
+  wasm since v87). The density run's opt-in
+  `#want-pairflow` answers "which stretches carry the trips people can make":
+  the engine counts the ordered ref→ref trips whose
+  matrix value is ≤ `pairBudget` (and not flagged in `pairExclude`), seeds
+  weight 1 at each destination cell and accumulates it up the SAME tree(s)
+  the density just used (both legs in round; long moves stamped). A compare
+  run adds the LATENT DEMAND: the terrain scenario counts only the trips
+  that fit `budget / slack` there and that the network scenario did not
+  serve. Rules: (a) TWO ENGINES, ONE DEFINITION — `energy-worker.js`
+  `densityField`'s `pair` option and `backend/src/main.rs`
+  `Acc::accumulate_pair` / `accumulate_pair_round` (+ `pair_subtree_sum`)
+  are a parity surface like the matrix. The counts are exact integers, so
+  `wasm/test-wasm.mjs` asserts `|Δflow| === 0` and equal `pairCount`, and
+  the e2e step `m.net-density-pairflow` runs the page on both engines and
+  asserts the same pictures. Change one side, change the other, then
+  `wasm/build.sh`. The Rust side is reached ONLY through
+  `compute_density_acc`, i.e. the wasm module: `Params.pair_budget` /
+  `has_pair_exclude`, the exclusion mask as the LAST array of the framed
+  body (`ref_points × matrix_cells` bytes) and two extra LAST outputs
+  (`u32 × N` counts, one f64 trip count). The HTTP `/density` handler has no
+  pair output, so the runner skips the native backend for BOTH scenarios of
+  a pair-flow run (`runUseBackend && !pairOn`); they run in the browser
+  pool, each on the engine `densityEngine` picks (mixing engines between
+  the two scenarios is safe — matrix and counts are bit-equal). Serving it
+  from `/density` would be a wire-format change (`main.rs` handler +
+  `app/run.js` + `test-backend.mjs`). This repo's Node (22) cannot compile
+  `engine64.wasm`, so `test-wasm.mjs` checks engine32 only — after touching
+  the Rust side, check engine64 in a browser. (b) `readPairFlowOpts()`
+  (`app/engines.js`) is the ONE gate: the runner, `currentRunOpts` (the
+  estimate) and the engine choice all read it — must not drift, like
+  `densityPoolSize`, which takes `pair` for the worker's extra 4 B/cell
+  (the same 4 B/cell is in `wasmJobBytes`, mirroring `Acc.pair_flow`).
+  (c) The trip test is the matrix sample itself (`E[cell_j] <= budget` AND
+  finite — an infinite budget must not seed an unreached cell, which lies
+  outside the per-ref reset; in
+  round the density's own within-budget predicate and `Math.fround(fi +
+  bi)`, the value the matrix stores), so the
+  field counts exactly the trips the matrix says — never test a recomputed
+  f64 energy instead; `test-pair-flow.mjs` asserts fields ≡ matrices and
+  `test-worker-pool.mjs` section 6 asserts flow ≡ brute-force route tracing.
+  (d) The option must leave density / energySum / matrix BIT-IDENTICAL (the
+  density is banked first; the walk then reuses the `passes` scratch) —
+  test-asserted on both engines. (e) Slices return raw `Uint32` counts (exact integers, on
+  the slot merger like every other summed output); the app turns them into
+  a share of the counted trip legs (`pairFlowShare`), rendered with
+  `densityNormalize: false`. (f) Never on the probe or under maximize — the
+  matrix's own rule. (g) The exclusion mask is built from scenario A's
+  matrix in the ENGINE's row orientation, not from the outbound-transposed
+  copy in `state.kpi`. The terrain matrix lives in `state.kpi.matAlt`, the
+  fields in `state.lastResult.pairFlow`; neither is exported in a bundle.
+  (h) `#passes-source` (all routes / within-budget trips / latent demand)
+  and the 3B terrain lines are VIEWS over cached arrays — never a recompute
+  — and the 3C.c segment search reads `displayedPassesField()`, the
+  renderer's own selection, so it always answers for the channel on screen.
+  What it is NOT: a removal test. Use is an upper bound on importance; the
+  confirmation (barrier over the stretch, re-run, compare KPIs) is manual.
+
 - THE WASM ENGINE IS THE BACKEND ENGINE (v80). `wasm/src/lib.rs`
   `include!`s `backend/src/main.rs` verbatim, so there is no third engine to
   keep in parity (the pre-v11 Wasm engine was a separate reimplementation —
@@ -261,8 +322,10 @@ hashes.
   (c) `main.rs` pieces exist FOR the wasm build — `parse_grid_body` (shared
   request validation), `compute_density_acc` (raw accumulators = the JS
   `densityPartial` shape, merged by the app's pool exactly like JS slices)
-  and `Params.matrix_cells` (a pool slice samples ALL K ref cells) — keep
-  them; the HTTP path never sends `matrixCells`, so `/density` is unchanged.
+  and `Params.matrix_cells` (a pool slice samples ALL K ref cells), plus the
+  pair-flow fields (`Params.pair_budget`, `has_pair_exclude`, `Acc.pair_flow`
+  — see PAIR FLOW above) — keep them; the HTTP path never sends
+  `matrixCells` or `pairBudget`, so `/density` is unchanged.
   App side: `wasmEngineFor`/`densityEngine`/`singleEngine` pick the engine in
   BOTH the runner and `currentRunOpts` (must not drift, like
   `densityPoolSize`, which now takes the `engine`); `wasmJobBytes` mirrors
@@ -431,15 +494,25 @@ hashes.
   nearest crossed lines around it, per cell, by majority, a tie going to sea.
   It is ONE generator: `fillSeaFromCoastlines` drains it synchronously, the
   app (`fillSeaFromCoastlinesChunked`) in time slices — never copy the sweep
-  back into `app/water.js`. Both pulls must yield the SAME mask from the same
-  features (e2e group t asserts byte equality): the OSM pull has the
-  coastline in its own query; the FGB pull (`loadFgbWater`) fetches it with
-  `fetchOsmCoastlines`, in parallel with the FGB streams, under two rules that
-  keep it independent of Overpass — the GATE (`demMayHoldSea`: no valid cell
-  ≤ 100 m → no shore → no query; São Paulo never asks) and the SOFT FAIL (a
-  failed or timed-out query installs the mask WITHOUT the sea and says so in
-  the status line and, persistently, in the mask's meta line via
-  `impassableMeta.noCoast`). Never let a missing coastline pass silently.
+  back into `app/water.js`. The sweep serves the OSM pull only. The FGB pull
+  (`loadFgbWater`, v85) does not sweep and does not use Overpass: its sea is a
+  third FlatGeobuf, `WATER_SEA_FGB_URL` (`world-sea.fgb` — the worldwide
+  "water polygons" of osmdata.openstreetmap.de, converted by amora's
+  `build-viario.py --sea` and published by its weekly job), whose polygons
+  are filled like any lake. Rules for it: (d) EACH FEATURE IS ITS OWN BODY —
+  the source cuts the ocean into tiles that overlap by 0.001°, and one
+  even-odd fill over two overlapping polygons cancels the overlap back to
+  land; (e) the GATE (`demMayHoldSea`: no valid cell ≤ 100 m → no shore → the
+  sea layer is not asked; São Paulo never pays for it); (f) the SOFT FAIL — a
+  sea layer that cannot be read installs the mask WITHOUT the sea and says so
+  in the status line and, persistently, in the mask's meta line via
+  `impassableMeta.noSea`, and a stream that died mid-way contributes nothing
+  (no half ocean). Never let a missing sea pass silently. The two pulls agree
+  OFF the coastline's own cells and differ ON them by construction (the sweep
+  stamps every cell the coastline touches; the polygon fill goes by cell
+  centre) — e2e group t asserts exactly that. v84 had the FGB pull fetch
+  `natural=coastline` from Overpass; it failed too often in the field — do
+  not bring Overpass back into an FGB pull.
 - `sw.js`: bump `VERSION` (with a `CHANGELOG.md` entry) on every deploy that
   changes app behaviour; keep `PRECACHE_URLS` in sync with what
   `index.html`/`deploy.sh` actually reference — `cache.addAll` is atomic,
@@ -551,6 +624,7 @@ node test-app-shell.mjs                    # imports ≡ sw.js precache ≡ depl
 node test-changelog.mjs                    # CHANGELOG.md parser + newest entry ≡ sw.js VERSION
 node test-run-message.mjs                  # run-message builder ≡ keys the worker reads; every sender uses it
 node test-pool-merge.mjs                   # density-pool merge: every arrival order gives the same bits
+node test-pair-flow.mjs                    # pair flow: lib/pair-flow.js + fields ≡ matrices on a compare run
 node census/test-census-sampler.mjs        # in-browser census sampler helpers (lib/census-sampler.js)
 node census/test-census-density.mjs        # census density harness end-to-end (needs npm install in census/)
 node mcp/test-mcp.mjs                      # MCP server over real stdio vs direct engine runs (needs npm install in census/ AND mcp/)

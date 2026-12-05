@@ -9,7 +9,8 @@ import { backendSpecForEstimate, computeMode } from "./compute-source.js";
 import { networkConstraintActive } from "./network-view.js";
 import { graphModeActive } from "./graph-mode.js";
 import {
-  backendServesNDirs, densityEngine, densityPoolSize, interpPoolSize, singleEngine, wasmSpeedup,
+  backendServesNDirs, densityEngine, densityPoolSize, interpPoolSize, readPairFlowOpts, singleEngine,
+  wasmSpeedup,
 } from "./engines.js";
 import { buildComputeGrid, buildPortals } from "./grid.js";
 
@@ -281,7 +282,7 @@ export function predictComputeMs(cal, opts, applyCorr) {
       // opts.wasm (v80): the pool runs the wasm engine — its own pool size
       // (more memory per worker), per-ref speedup and learned correction.
       const nd = opts.nDirs || 8;
-      const poolN = densityPoolSize({ N, K: refs, round: mode === "round", nDirs: nd, hasNet: !!opts.hasNet, engine: opts.wasm || null });
+      const poolN = densityPoolSize({ N, K: refs, round: mode === "round", nDirs: nd, hasNet: !!opts.hasNet, engine: opts.wasm || null, pair: !!opts.pair });
       const speedup = opts.wasm ? wasmSpeedup(true, nd) : 1;
       ms = cal.allocMsN + (refs / poolN) * (perRef / speedup) * dijk;
       corr = opts.wasm ? (cal.corrWasm || 1) : (cal.corrBrowser || 1);
@@ -342,6 +343,10 @@ export function currentRunOpts(cal, N) {
       const nd = parseInt(document.getElementById("n-dirs")?.value, 10) || 8;
       return nd === 8 || computeMode() === "cloud" || backendServesNDirs();
     })(),
+    // Pair flow (v86): a density run with it computes in the browser (wasm
+    // or JS workers, never the native backend) — readPairFlowOpts is the
+    // runner's own gate.
+    pair: readPairFlowOpts().on,
     graph,
     // Graph-mode compare also runs a full-DEM unconstrained raster scenario.
     graphCompare: graph && !!document.getElementById("vec-compare")?.checked,
@@ -354,10 +359,11 @@ export function currentRunOpts(cal, N) {
   // call (densityEngine / singleEngine) at dispatch, then re-tags lastRun.wasm
   // with what actually ran (noteRunEngine). Backend and graph runs: no wasm.
   opts.hasNet = networkConstraintActive();
+  if (opts.pair) opts.backend = false;
   const compare = opts.hasNet && !!document.getElementById("vec-compare")?.checked;
   opts.wasm = (opts.backend || graph) ? null
     : opts.wantDensity
-      ? densityEngine({ N, K: opts.refs, round: mode === "round", nDirs: opts.nDirs, hasNet: opts.hasNet })
+      ? densityEngine({ N, K: opts.refs, round: mode === "round", nDirs: opts.nDirs, hasNet: opts.hasNet, pair: opts.pair })
       : singleEngine({ N, mode, nDirs: opts.nDirs, hasNet: opts.hasNet, wantTopN: opts.wantTopN,
                        wantPath: opts.wantPath, graph, compare });
   return opts;

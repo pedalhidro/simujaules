@@ -80,6 +80,11 @@ jobs:
       # whatever order the workers finish in (real JS + wasm32 slices).
       - name: Pool merge is arrival-order independent
         run: node test-pool-merge.mjs
+      # Pair flow (importance / latent demand): lib/pair-flow.js, and the
+      # compare run replayed on the engine — the two fields must count exactly
+      # the trips the two matrices say.
+      - name: Pair flow (fields ≡ matrices)
+        run: node test-pair-flow.mjs
       # The engine's run message: one builder, three senders; its keys must be
       # exactly the keys energy-worker.js reads.
       - name: Run message (builder ≡ worker, every sender uses it)

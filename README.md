@@ -48,6 +48,16 @@ first load).
   the heap, not a physical preference. Runs on a multi-core **worker pool**
   (sized by cores + memory); an optional native Rust backend accelerates
   large runs.
+- **Pair flow — importance segments and interventions** (an option of the
+  density run). Counts the trips between reference points that fit an energy
+  budget and sums their optimal routes per cell: which stretches carry the
+  trips people can actually make (with census sampling every reference stands
+  for the same population). The max-density segment search then names the
+  most important stretch. With the network-vs-terrain compare it also maps
+  the **latent demand** — trips the network does not serve and the relief
+  would — and the accessibility block reports how much of the terrain's reach
+  the network delivers. Runs in the browser's worker pool (WebAssembly or JS
+  engine); the native backend does not serve it.
 - **Energy budgets** — prune the search at a maximum energy; in round-trip mode,
   cap each leg or the out-plus-back total.
 - **Graph mode** ("follow the vectors") — compute on an OSM-derived street graph
@@ -165,6 +175,7 @@ CI (`.github/workflows/deploy.yml`) runs these on PRs and on pushes to `deploy`;
     node test-changelog.mjs                   # CHANGELOG.md parser, newest entry ≡ sw.js VERSION
     node test-run-message.mjs                 # the engine's run message: one builder, keys ≡ what the worker reads
     node test-pool-merge.mjs                  # density-pool merge is arrival-order independent
+    node test-pair-flow.mjs                   # pair flow: helpers + fields ≡ matrices on a compare run
     node test-graph-engine.mjs                # graph-mode engine
     node test-dem-smoothing.mjs               # DEM pre-smoothing transform (lib/dem-smoothing.js)
     node census/test-census-density.mjs       # headless density harness (npm install in census/)

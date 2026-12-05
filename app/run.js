@@ -18,10 +18,10 @@ import {
 } from "./graph-mode.js";
 import { scheduleStatusClear, updateRunButtonState } from "./points.js";
 import { installKpiResult } from "./kpi.js";
-import { rerenderCachedResult } from "./render.js";
+import { rerenderCachedResult, syncPassesSourceUI } from "./render.js";
 import {
   backendServesNDirs, densityEngine, densityPoolSize, interpPoolSize, loadWasmEngine,
-  memBudgetBytes, singleEngine,
+  memBudgetBytes, readPairFlowOpts, singleEngine,
 } from "./engines.js";
 import {
   ensureCloudVm, setCloudHint, startCloudKeepalive, stopCloudKeepalive, stopCloudVm,
@@ -32,6 +32,7 @@ import {
 } from "./estimate.js";
 import { buildComputeGrid, buildPortals, stampBridgeDeckPasses } from "./grid.js";
 import { addDensityPartial, createSlotMerger } from "../lib/pool-merge.js";
+import { maskRows, pairExcludeMask, pairFlowShare } from "../lib/pair-flow.js";
 
 // ------- Run -------
 runBtn.addEventListener("click", async () => {
@@ -341,6 +342,15 @@ runBtn.addEventListener("click", async () => {
     eMax, eMaxMode, mode: densityMode,
   } : null;
 
+  // ---- Pair flow (density only, v86) ---------------------------------------
+  // The trips between references that fit a budget, summed along their
+  // routes: the field behind the "importance segments" (and, in a compare
+  // run, the "latent demand" of the trips only the terrain allows). Browser
+  // workers only (wasm or JS — never the native backend); readPairFlowOpts is
+  // shared with the estimate and the engine choice.
+  const pairOpts = wantMatrix ? readPairFlowOpts() : { on: false, budget: 0, slack: 1 };
+  const pairOn = pairOpts.on;
+
   const portals = buildPortals();
   // The engine's run message is built by lib/run-message.js — the same builder
   // the MCP server and the census harness call, so a new field cannot reach
@@ -468,7 +478,10 @@ runBtn.addEventListener("click", async () => {
       // Accessibility matrix + the refs/population snapshot it was run with.
       matrix: src?.matrix || null,
       matrixOutdated: !!src?.matrixOutdated,
+      // Compare runs: the terrain scenario's matrix (what the relief allows).
+      matrixAlt: alt?.matrixAlt || null,
       kpi: kpiSnapshot,
+      pairFlow: alt?.pairFlow || src?.pairFlowResult || null,
     });
     if (wantNetworkInterp && constrainNet) {
       const t = performance.now();
@@ -501,14 +514,18 @@ runBtn.addEventListener("click", async () => {
   // Engine per scenario (v80): the wasm engine when densityEngine picks it and
   // its module loads — otherwise the JS worker; the pool is sized for the
   // engine it actually runs (densityPoolSize, shared with the estimate).
-  const computeDensityField = async ({ useNetwork, progressBase = 0, progressScale = 1, wantMatrix: sliceMatrix = false }) => {
+  // `pair` ({ budget, exclude }) asks for the pair flow on top (either
+  // engine; exclude = K×K mask of trips not to count, or null) — it needs the
+  // matrix.
+  const computeDensityField = async ({ useNetwork, progressBase = 0, progressScale = 1, wantMatrix: sliceMatrix = false, pair = null }) => {
     const round = densityMode === "round";
-    let engine = densityEngine({ N, K, round, nDirs, hasNet: useNetwork });
+    const pairSpec = (pair && sliceMatrix && matrixCells) ? pair : null;
+    let engine = densityEngine({ N, K, round, nDirs, hasNet: useNetwork, pair: !!pairSpec });
     const wasmSpec = engine ? await loadWasmEngine(engine) : null;
     if (gen !== state.computeGen) return new Promise(() => {});
     if (!wasmSpec) engine = null;
     noteRunEngine(engine);
-    const poolN = densityPoolSize({ N, K, round, nDirs, hasNet: useNetwork, engine });
+    const poolN = densityPoolSize({ N, K, round, nDirs, hasNet: useNetwork, engine, pair: !!pairSpec });
     return new Promise((resolve) => {
       const density = new Float64Array(N);
       const energySum = new Float64Array(N);
@@ -517,6 +534,11 @@ runBtn.addEventListener("click", async () => {
       // its ref offset (rows are disjoint — merge order is irrelevant,
       // unlike the f64 accumulators above).
       const matrix = (sliceMatrix && matrixCells) ? new Float32Array(K * K).fill(Infinity) : null;
+      // Pair flow: exact integer counts, so their sum is order-independent —
+      // they still ride the slot merger below, which is what holds an early
+      // slice's buffers until its turn.
+      const pairFlow = pairSpec ? new Uint32Array(N) : null;
+      let pairCount = 0;
       const workerFrac = new Float64Array(poolN);
       const sliceLen = new Float64Array(poolN);
       let remaining = poolN;
@@ -527,7 +549,16 @@ runBtn.addEventListener("click", async () => {
       // energyCount only — its worker is still terminated at once) and merged
       // when its turn comes; each held buffer is released as it is merged.
       const sums = { density, energySum, energyCount };
-      const merger = createSlotMerger({ slots: poolN, onMerge: (_s, part) => addDensityPartial(sums, part) });
+      const merger = createSlotMerger({
+        slots: poolN,
+        onMerge: (_s, part) => {
+          addDensityPartial(sums, part);
+          if (pairFlow && part.pairFlow) {
+            const pf = part.pairFlow;
+            for (let i = 0; i < N; i++) pairFlow[i] += pf[i];
+          }
+        },
+      });
 
       const poolProgress = () => {
         let acc = 0;
@@ -552,8 +583,9 @@ runBtn.addEventListener("click", async () => {
             workerFrac[slot] = m.progress;
             poolProgress();
           } else if (m.kind === "done") {
-            merger.add(slot, { density: m.density, energySum: m.energySum, energyCount: m.energyCount });
+            merger.add(slot, { density: m.density, energySum: m.energySum, energyCount: m.energyCount, pairFlow: m.pairFlow || null });
             if (matrix && m.matrix) matrix.set(m.matrix, lo * K);
+            if (pairFlow) pairCount += m.pairCount || 0;
             workerFrac[slot] = 1;
             poolProgress();
             // This slice's worker is done — terminate it now rather than
@@ -573,7 +605,7 @@ runBtn.addEventListener("click", async () => {
               for (let i = 0; i < N; i++) {
                 energy[i] = energyCount[i] > 0 ? energySum[i] / energyCount[i] : Infinity;
               }
-              resolve({ energy, passes: density, matrix });
+              resolve({ energy, passes: density, matrix, pairFlow, pairCount });
             }
           } else if (m.kind === "engine-fallback") {
             stopTicker();
@@ -587,6 +619,9 @@ runBtn.addEventListener("click", async () => {
         const { height, mask, transfer } = buildComputeGrid();
         const networkMask = useNetwork ? new Uint8Array(state.networkMask) : null;
         if (networkMask) transfer.push(networkMask.buffer);
+        // This slice's rows of the exclude mask, copied and transferred.
+        const pairExclude = (pairSpec && pairSpec.exclude) ? maskRows(pairSpec.exclude, K, lo, hi) : null;
+        if (pairExclude) transfer.push(pairExclude.buffer);
         w.postMessage(
           {
             // This slice's refs, raw accumulators back (densityPartial), and
@@ -597,6 +632,8 @@ runBtn.addEventListener("click", async () => {
               // ALL K ref cells (matrixCells is structured-cloned, shared
               // read-only across the pool — like the portal arrays).
               matrixCells: matrix ? matrixCells : null,
+              pairBudget: pairSpec ? pairSpec.budget : 0,
+              pairExclude,
             }),
             height, mask, networkMask,
             // The compiled engine (structured clone shares the code).
@@ -842,7 +879,9 @@ runBtn.addEventListener("click", async () => {
     // optimistically (version only known post-boot) and the in-try check
     // throws a reason-ful error an OLD binary — the shared catch below turns
     // it into the no-fallback abort or the browser fallback with motivo.
-    if (runUseBackend && (nDirs === 8 || cloudMode || backendServesNDirs())) {
+    // A pair-flow run never goes to the backend (/density has no such
+    // output) — BOTH scenarios of a compare stay in the browser's pool.
+    if (runUseBackend && !pairOn && (nDirs === 8 || cloudMode || backendServesNDirs())) {
       try {
         if (nDirs !== 8 && !backendServesNDirs()) {
           throw new Error(t("cloud.backend_old_ndirs",
@@ -1014,23 +1053,57 @@ runBtn.addEventListener("click", async () => {
   const nDirsOk = nDirs === 8 ||
     (cloudMode ? true : backendServesNDirs());
   const willUseBackend = backendOn && !graphModeActive() && nDirsOk &&
-    (wantDensity || (!compareOn && !wantTopN && !state.dst));
+    (wantDensity ? !pairOn : (!compareOn && !wantTopN && !state.dst));
   // Run-scoped engine override. Normally tracks backendOn, but a failed cloud
   // boot flips it to false so the density path (which reads it inside
   // densityField) finishes in-browser like the single path. Assigned in
   // dispatchCompute(useBackend) before any compute starts.
   let runUseBackend = backendOn;
 
+  // The pair-flow part of a density result: raw Uint32 trip counts → shares
+  // of the counted trip legs (lib/pair-flow.js), plus what the meta line and
+  // the display picker need. `A` is the run's own scenario; `B` (compare
+  // only) is the terrain scenario with the network's trips excluded.
+  const pairFlowResult = (A, B = null) => {
+    if (!pairOn || !A || !A.pairFlow) return null;
+    const round = densityMode === "round";
+    return {
+      budget: pairOpts.budget, slack: pairOpts.slack, mode: densityMode,
+      refs: K, popM: kpiSnapshot ? kpiSnapshot.popM : null,
+      // On the network when one constrains the run, else on free terrain.
+      onNetwork: constrainNet,
+      importance: pairFlowShare(A.pairFlow, A.pairCount, round),
+      pairs: A.pairCount,
+      latent: (B && B.pairFlow) ? pairFlowShare(B.pairFlow, B.pairCount, round) : null,
+      pairsLatent: (B && B.pairFlow) ? B.pairCount : 0,
+      // Beyond the run's own budget the trees are truncated: a lower bound.
+      truncated: eMax > 0 && pairOpts.budget > eMax,
+      eMax,
+    };
+  };
+
   // Density + compare: the two scenarios run sequentially (each already
   // saturates the cores), splitting the progress bar. Diffs come from the
   // RAW constrained field (pre-interp); the energy difference is therefore
   // naturally confined to network cells.
   const startDensityCompare = async () => {
-    // The accessibility matrix rides on scenario A (the constrained one —
-    // the realistic access); B is the counterfactual and skips it.
-    const A = await densityField({ useNetwork: true, progressBase: 0, progressScale: 0.5, wantMatrix });
+    // Both scenarios carry the accessibility matrix: A (the constrained one)
+    // is the realistic access the KPIs report; B (free terrain) is what the
+    // relief allows — the ceiling no network can beat (v86).
+    // Pair flow: A counts the trips within the budget (importance of what
+    // exists); B counts only the trips the network does NOT serve and the
+    // terrain would, with the slack applied (latent demand).
+    const A = await densityField({
+      useNetwork: true, progressBase: 0, progressScale: 0.5, wantMatrix,
+      pair: pairOn ? { budget: pairOpts.budget, exclude: null } : null,
+    });
     if (gen !== state.computeGen) return;
-    const B = await densityField({ useNetwork: false, progressBase: 0.5, progressScale: 0.5 });
+    const B = await densityField({
+      useNetwork: false, progressBase: 0.5, progressScale: 0.5, wantMatrix,
+      pair: (pairOn && A.matrix)
+        ? { budget: pairOpts.budget / pairOpts.slack, exclude: pairExcludeMask(A.matrix, pairOpts.budget) }
+        : null,
+    });
     if (gen !== state.computeGen) return;
     let diffE = new Float32Array(N);
     for (let i = 0; i < N; i++) {
@@ -1047,6 +1120,8 @@ runBtn.addEventListener("click", async () => {
     finishDensityOutputs(A.energy, A.passes, {
       energyAlt: { unconstrained: B.energy, difference: diffE },
       passesAlt: { unconstrained: B.passes },
+      matrixAlt: B.matrix || null,
+      pairFlow: pairFlowResult(A, B),
     }, A);
   };
 
@@ -1151,6 +1226,7 @@ runBtn.addEventListener("click", async () => {
       setGroupOpen("result-group", true); // graph compute done → reveal results (3)
       state.lastGraphResult = { graph, result, energyAlt, passesAlt, pathAlt: terrainPath, pathAltEnergy: terrainPathEnergy, pathAltLengthM: terrainPathLengthM };
       state.graphEnergyRaster = null;
+      syncPassesSourceUI();   // a graph result has no pair-flow channels
       renderGraphOverlay();   // passes corridors show immediately
       // Learn the graph engine's real per-edge cost (corrGraph). The graph's
       // actual node/edge counts also sharpen the next estimate. Skip the
@@ -1258,8 +1334,12 @@ runBtn.addEventListener("click", async () => {
       startDensityCompare();
     } else if (wantDensity) {
       (async () => {
-        const r = await densityField({ useNetwork: constrainNet, wantMatrix });
+        const r = await densityField({
+          useNetwork: constrainNet, wantMatrix,
+          pair: pairOn ? { budget: pairOpts.budget, exclude: null } : null,
+        });
         if (gen !== state.computeGen) return;
+        r.pairFlowResult = pairFlowResult(r);
         finishDensityOutputs(r.energy, r.passes, null, r);
       })();
     } else if (compareOn) {
@@ -1377,7 +1457,7 @@ runBtn.addEventListener("click", async () => {
 });
 
 // ------- Render -------
-export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, routes, elapsedMs, energyAlt, passesAlt, pathAlt, pathAltEnergy, pathAltLengthM, runMode, matrix, matrixOutdated, kpi, stringPulled }) {
+export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, routes, elapsedMs, energyAlt, passesAlt, pathAlt, pathAltEnergy, pathAltLengthM, runMode, matrix, matrixOutdated, matrixAlt, kpi, pairFlow, stringPulled }) {
   // A grid result supersedes any graph-mode overlay.
   removeGraphLayers();
   state.lastGraphResult = null;
@@ -1392,7 +1472,12 @@ export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, ro
     pathAlt: pathAlt || null,
     pathAltEnergy: pathAltEnergy ?? null,
     pathAltLengthM: pathAltLengthM ?? null,
+    // Pair flow (v86): the within-budget trips along their routes, and (after
+    // a compare) the trips only the terrain allows. Analysis layers of THIS
+    // run — never exported in a bundle, gone with the result.
+    pairFlow: pairFlow || null,
   };
+  syncPassesSourceUI();
 
   // The displayed-scenario selector only makes sense after a compare run.
   const srcRow = document.getElementById("energy-source-row");
@@ -1466,5 +1551,5 @@ export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, ro
 
   // Accessibility KPIs: install (or clear) the pairwise-matrix cache OUTSIDE
   // state.lastResult — style re-renders must never touch it.
-  installKpiResult(matrix || null, kpi || null, !!matrixOutdated);
+  installKpiResult(matrix || null, kpi || null, !!matrixOutdated, matrixAlt || null);
 }

@@ -10,7 +10,8 @@ the Localhost/Cloud engine running inside the page's Web Workers:
 | `engine64.wasm` | `wasm64-unknown-unknown` (Memory64) | nightly + `build-std` | Chrome ≥ 133, Firefox ≥ 143 | ≤ 16 GiB |
 
 `wasm-worker.js` (repo root) loads `energy-worker.js` and serves two jobs on
-the module — density-pool slices and plain single-source fields — speaking the
+the module — density-pool slices (with the accessibility matrix rows and,
+since v87, the pair-flow counts) and plain single-source fields — speaking the
 JS worker's message protocol; everything else, and any wasm failure, runs on
 the JS engine. The app (`app/engines.js`) decides the engine per job (`wasmEngineFor`,
 `densityEngine`, `singleEngine`) and compiles each module once.
@@ -48,6 +49,11 @@ Best-vs-best wall time, both engines in dedicated Web Workers, SP DTMs
 The wasm engine runs 12–24 % behind native Rust on one thread; Memory64 costs a
 further 1–12 %. Outputs are byte-identical between the two modules and the
 native binary.
+
+Pair flow (v87; Chromium 158 headless on a 4-core cloud VM, one worker,
+synthetic 800×800 relief, 24 refs, half of the 552 trips counted): 6.1 → 3.0 s
+from / 8 directions (×2.0), 11.3 → 7.8 s at 16 directions (×1.45), 11.4 →
+6.0 s round (×1.9). Counts identical to the JS engine on both modules.
 
 Through the real app (v80, Chrome 151, Sampa Centro 8.5 M cells, 6 refs on a
 3-worker pool, one background core busy): density 61 → 39 s at 16 directions

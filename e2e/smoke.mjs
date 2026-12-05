@@ -174,7 +174,7 @@ function startServer(root) {
 // result-meta writes, and pins navigator.hardwareConcurrency / deviceMemory so the
 // worker-pool sizes (and so the pooled float sums) are machine-independent.
 const INIT_SCRIPT = `(() => {
-  const S = window.__smoke = { created: 0, live: 0, workerUrls: [], metaWrites: 0, maxsegWrites: 0, statusWrites: 0, estimateWrites: 0 };
+  const S = window.__smoke = { created: 0, live: 0, workerUrls: [], metaWrites: 0, maxsegWrites: 0, statusWrites: 0, estimateWrites: 0, slices: [], fallbacks: [] };
   try {
     Object.defineProperty(Navigator.prototype, "hardwareConcurrency", { configurable: true, get: () => 4 });
     Object.defineProperty(Navigator.prototype, "deviceMemory", { configurable: true, get: () => 8 });
@@ -196,6 +196,15 @@ const INIT_SCRIPT = `(() => {
         S.created++; S.live++;
         S.workerUrls.push(String(url).replace(location.origin, ""));
         this.__smokeDead = false;
+        // Which engine served each density-pool slice ("wasm32" / "wasm64",
+        // or "js" — energy-worker.js replies carry no engine tag), and any
+        // wasm → JS hand-over. Read by the steps that must know.
+        this.addEventListener("message", (ev) => {
+          const d = ev.data;
+          if (!d) return;
+          if (d.kind === "done" && d.partial) S.slices.push(d.engine || "js");
+          else if (d.kind === "engine-fallback") S.fallbacks.push(String(d.reason));
+        });
       }
       terminate() {
         if (!this.__smokeDead) { this.__smokeDead = true; S.live--; }
@@ -1127,6 +1136,10 @@ const drop = (o, ...keys) => { const r = { ...o }; for (const k of keys) delete 
 const NET_SRC = [60, 50];          // snaps onto the network
 const NET_DST = [130, 190];
 const NET_REFS = [[40, 45], [50, 195], [90, 95], [160, 50], [165, 195], [130, 140]];
+// Trip budget (kJ) for m.net-density-pairflow: splits the 30 trips between
+// these references into some that fit on the network, some that fit only
+// over the terrain, and some that fit neither way.
+const PAIR_BUDGET = "40";
 
 // (Re)place source + destination. Toggling density mode drops src/dst, so the
 // first click after it sets the SOURCE; verify both displays.
@@ -1190,6 +1203,113 @@ async function groupNet(browser, port, F) {
       const run = await runCompute(page);
       const kpi = await uiText(page, ["kpi-out1", "kpi-out2", "kpi-meta", "kpi-warn"]);
       return { refs, ...run, kpi, ...drop(await singleDigest(page, "m-density"), "_buf") };
+    });
+    // Pair flow (v86) on a density COMPARE run: the trips between references
+    // that fit a budget, summed along their routes (importance), and the
+    // trips only the terrain allows (latent demand). Both scenarios then
+    // carry the accessibility matrix, so 3B also reads the terrain. The
+    // channel picker is a view over cached arrays; the segment search runs on
+    // the channel shown. Restores the plain density state afterwards.
+    await step("m.net-density-pairflow", async () => {
+      await setChecked(page, "vec-compare", true);
+      await setChecked(page, "want-pairflow", true);
+      await setValue(page, "pair-budget", PAIR_BUDGET);
+      await setValue(page, "pair-slack", "1.1");
+      // The WebAssembly pool serves the pair flow (v87): every slice of both
+      // scenarios, with no hand-over to the JS engine.
+      await setChecked(page, "use-wasm", true);
+      const sliceLog = () => page.evaluate(() => ({ slices: window.__smoke.slices.length, fallbacks: window.__smoke.fallbacks.length }));
+      const servedBy = async (from) => page.evaluate((from) => ({
+        slices: window.__smoke.slices.slice(from.slices), fallbacks: window.__smoke.fallbacks.slice(from.fallbacks),
+      }), from);
+      const log0 = await sliceLog();
+      const run = await runCompute(page);
+      const wasmRun = await servedBy(log0);
+      if (wasmRun.slices.length < 2 || wasmRun.slices.some((e) => e !== "wasm32") || wasmRun.fallbacks.length) {
+        throw new Error("the pair-flow run was not served by the wasm engine: " + JSON.stringify(wasmRun));
+      }
+      const ui = await uiText(page, ["pairflow-meta", "kpi-terrain", "kpi-out2", "kpi-meta"]);
+      const picker = await page.evaluate(() => ({
+        shown: document.getElementById("passes-source-row").style.display !== "none",
+        latent: !document.querySelector('#passes-source option[value="latent"]').disabled,
+        terrainShown: document.getElementById("kpi-terrain").style.display !== "none",
+      }));
+      if (!picker.shown || !picker.latent || !picker.terrainShown) throw new Error("pair-flow UI not shown: " + JSON.stringify(picker));
+      // The highlighted numbers, whatever the language: trips within the
+      // budget on the network, then the latent ones; in 3B the last two are
+      // the network's share of the terrain's reach and the recoverable trips.
+      const spans = (id) => page.evaluate((id) => [...document.querySelectorAll(`#${id} span.v`)].map((e) => e.textContent), id);
+      const num = (x) => parseFloat(String(x).replace(/[^\d.]/g, ""));
+      const flow = (await spans("pairflow-meta")).map(num);
+      const pairs = NET_REFS.length * (NET_REFS.length - 1);
+      if (!(flow[0] > 0 && flow[0] < pairs)) throw new Error(`the budget should split the ${pairs} trips: ` + ui["pairflow-meta"]);
+      if (!(flow[1] > 0 && flow[0] + flow[1] <= pairs)) throw new Error("no latent demand on this fixture: " + ui["pairflow-meta"]);
+      // The network can only cost reach: it delivers ≤ 100 % of the terrain's,
+      // and with slack > 1 the latent trips are among the recoverable ones.
+      const terr = (await spans("kpi-terrain")).map(num);
+      const eff = terr[terr.length - 2], recoverable = terr[terr.length - 1];
+      if (!(eff > 0 && eff <= 100)) throw new Error("network efficiency out of range: " + ui["kpi-terrain"]);
+      // Channel picker: three different overlays, no worker.
+      const views = {};
+      const c0 = await page.evaluate(() => window.__smoke.created);
+      for (const v of ["pairs", "latent", "all"]) {
+        await setValue(page, "passes-source", v);
+        await waitIdle(page);
+        views[v] = (await mapDigest(page, { compact: true })).images;
+      }
+      const c1 = await page.evaluate(() => window.__smoke.created);
+      if (c1 !== c0) throw new Error(`channel picker spawned ${c1 - c0} worker(s)`);
+      const j = (v) => JSON.stringify(views[v]);
+      if (j("pairs") === j("all") || j("latent") === j("all") || j("pairs") === j("latent")) throw new Error("channels render the same overlay");
+      // The same run on the JS engine counts the same trips along the same
+      // routes: identical numbers and identical overlays for both channels.
+      await setChecked(page, "use-wasm", false);
+      const log1 = await sliceLog();
+      await runCompute(page);
+      const jsRun = await servedBy(log1);
+      if (jsRun.slices.length !== wasmRun.slices.length || jsRun.slices.some((e) => e !== "js")) {
+        throw new Error("with the wasm engine off the slices must run on JS: " + JSON.stringify(jsRun));
+      }
+      const flowJs = (await spans("pairflow-meta")).map(num);
+      if (JSON.stringify(flowJs) !== JSON.stringify(flow)) throw new Error(`wasm and JS count different trips: ${flow} vs ${flowJs}`);
+      for (const v of ["pairs", "latent"]) {
+        await setValue(page, "passes-source", v);
+        await waitIdle(page);
+        const img = JSON.stringify((await mapDigest(page, { compact: true })).images);
+        if (img !== j(v)) throw new Error(`channel "${v}" renders differently on the JS engine than on wasm`);
+      }
+      await setChecked(page, "use-wasm", true);
+      // Segment search on each pair channel (it fits the map to the segment:
+      // the view is put back below, the next steps click by cell).
+      const view0 = await page.evaluate(() => { const m = window.__smokeMap; const c = m.getCenter(); return { lat: c.lat, lng: c.lng, zoom: m.getZoom() }; });
+      const segs = {};
+      for (const v of ["pairs", "latent"]) {
+        await setValue(page, "passes-source", v);
+        await waitIdle(page);
+        const w0 = await page.evaluate(() => window.__smoke.maxsegWrites);
+        await setValue(page, "maxseg-len", "2");
+        await setValue(page, "maxseg-nseg", "1");
+        await clickId(page, "maxseg-run");
+        await page.waitForFunction((w0) => {
+          const el = document.getElementById("maxseg-meta");
+          return window.__smoke.maxsegWrites > w0 && window.__smoke.live === 0 && /L = /.test(el.textContent);
+        }, w0, { timeout: STEP_TIMEOUT, polling: 50 });
+        await waitIdle(page);
+        segs[v] = { ...(await uiText(page, ["maxseg-meta"])), map: (await mapDigest(page, { compact: true })).vectors };
+        // The pair-flow label reads as a share of trips ("… 12.3% …").
+        if (!/\d%/.test(segs[v]["maxseg-meta"])) throw new Error("segment label is not the pair-flow one: " + segs[v]["maxseg-meta"]);
+      }
+      // The per-reference CSV gains the terrain columns.
+      const csv = (await downloadFrom(page, "kpi-export-csv")).buf.toString("utf8");
+      if (!/terrain_count_E1/.test(csv)) throw new Error("per-reference CSV lacks the terrain columns");
+      // Back to the plain density state the next steps start from.
+      await clickId(page, "maxseg-clear");
+      await page.evaluate((v) => window.__smokeMap.setView([v.lat, v.lng], v.zoom, { animate: false }), view0);
+      await setValue(page, "passes-source", "all");
+      await setChecked(page, "want-pairflow", false);
+      await setChecked(page, "vec-compare", false);
+      await waitIdle(page);
+      return { ...run, ui, flow, recoverable, views, segs, csvSha: sha(csv), slices: wasmRun.slices.length, enginesAgree: true };
     });
     await step("m.net-path", async () => {
       await setChecked(page, "want-density", false);
@@ -1610,10 +1730,13 @@ async function groupOsm(browser, port, F) {
 // ---------------------------------------------------------------- t. water pulls on a coastal DEM (canned)
 // The coastal scene of fixtures.mjs (sea = valid 0 m terrain north and east of
 // a cape). Both pulls must block the whole sea — including the north-east
-// corner no scan line of the coastline sweep can see — and build the SAME mask
-// from the same features; the FGB pull must survive a failed coastline query
-// and say so, and must not touch Overpass at all on a DEM that holds no shore.
-const NO_COAST_RE = /litoral|coastline/i; // the app's note/warning, PT or EN
+// corner no scan line of the OSM pull's coastline sweep can see. The OSM pull
+// gets the coastline from Overpass; the FGB pull gets the sea as POLYGONS from
+// a third FlatGeobuf and must not touch Overpass at all. Off the coastline's
+// own cells the two masks must be identical. The FGB pull must survive a sea
+// layer that cannot be read, and say so, and must not even ask for it on a DEM
+// that holds no shore.
+const NO_SEA_RE = /sem o mar|no sea layer|Mar não carregado|Sea not loaded/i; // the app's note/warning, PT or EN
 async function waitWaterMask(page, re, what) {
   await page.waitForFunction(([src]) => {
     if (document.getElementById("status").querySelector('span[style*="ff6b6b"]')) return true;
@@ -1631,14 +1754,28 @@ async function exportedMask(page) {
   const dl = await downloadFrom(page, "export-mask");
   return Buffer.from(await readTif(dl.buf));
 }
+// The FlatGeobuf host is aborted by this harness: hand the FGB pull its
+// features through the library's own entry point instead. `seaFails` makes the
+// sea layer's stream throw after its first feature (a file that is missing or
+// cut off mid-read). Returns nothing; window.__fgbUrls records what was asked.
+async function stubFgb(page, feats, { seaFails = false } = {}) {
+  await page.evaluate(([feats, seaFails]) => {
+    window.__fgbUrls = [];
+    window.flatgeobuf.deserialize = async function* (url) {
+      const name = String(url).split("/").pop();
+      window.__fgbUrls.push(name);
+      if (/sea/.test(name)) {
+        if (seaFails) { yield feats.sea[0]; throw new Error("HTTP 404 (simulated)"); }
+        yield* feats.sea;
+      } else if (/water-areas/.test(name)) yield* feats.areas;
+      else if (/water-rivers/.test(name)) yield* feats.rivers;
+    };
+  }, [feats, seaFails]);
+}
+const fgbAsked = (page) => page.evaluate(() => window.__fgbUrls.slice().sort());
 async function groupWater(browser, port, F) {
   const queries = [];
-  let coastAvailable = true;
-  const overpass = (q) => {
-    queries.push(q);
-    if (q.includes('"natural"="water"')) return fx.overpassWaterResponse();
-    return coastAvailable ? fx.overpassCoastResponse() : fx.overpassTimeoutResponse();
-  };
+  const overpass = (q) => { queries.push(q); return fx.overpassWaterResponse(); };
   const { ctx, page } = await openGroup(browser, port, F, "t.water", { overpass, dem: F.coastDem });
   let osmMask = null;
   const checked = (mask, sea) => {
@@ -1654,51 +1791,46 @@ async function groupWater(browser, port, F) {
       return { ...ui, ...checked(osmMask, true), maskSha256: sha(osmMask), overpassQueries: queries.length };
     });
     await step("t.fgb-water-sea", async () => {
-      // The FlatGeobuf host is aborted by this harness: hand the pull its
-      // features through the library's own entry point instead.
-      await page.evaluate((feats) => {
-        window.__fgbUrls = [];
-        window.flatgeobuf.deserialize = async function* (url) {
-          window.__fgbUrls.push(String(url).split("/").pop());
-          yield* (/water-areas/.test(url) ? feats.areas : /water-rivers/.test(url) ? feats.rivers : []);
-        };
-      }, fx.fgbWaterFeatures());
+      await stubFgb(page, fx.fgbWaterFeatures());
       const q0 = queries.length;
       await clickId(page, "impassable-fgb");
       const ui = await waitWaterMask(page, /FGB água/, "FGB water");
       const mask = await exportedMask(page);
       const counts = checked(mask, true);
-      const asked = queries.slice(q0);
-      if (asked.length !== 1 || !/"natural"="coastline"/.test(asked[0]) || /"natural"="water"|waterway/.test(asked[0])) {
-        throw new Error(`FGB pull: expected ONE coastline-only Overpass query, got ${JSON.stringify(asked)}`);
-      }
-      if (NO_COAST_RE.test(ui["imp-meta"] + ui.status)) throw new Error("FGB pull with a coastline shows the no-coastline note: " + JSON.stringify(ui));
-      const same = osmMask ? Buffer.compare(mask, osmMask) === 0 : null;
-      if (same === false) throw new Error("FGB pull and OSM pull built different masks from the same features");
-      return { ...ui, ...counts, maskSha256: sha(mask), sameAsOsmPull: same,
-        fgbFiles: (await page.evaluate(() => window.__fgbUrls)).sort() };
+      if (queries.length !== q0) throw new Error(`the FGB pull asked Overpass ${queries.length - q0} time(s): ${JSON.stringify(queries.slice(q0))}`);
+      const asked = await fgbAsked(page);
+      if (asked.length !== 3 || !asked.some((n) => /sea/.test(n))) throw new Error("FGB pull: expected the areas, rivers and sea layers, asked " + JSON.stringify(asked));
+      if (NO_SEA_RE.test(ui["imp-meta"] + ui.status)) throw new Error("FGB pull with its sea layer shows the no-sea note: " + JSON.stringify(ui));
+      // Same sea as the OSM pull, except on the coastline's own cells (the
+      // sweep stamps them; the polygon fill goes by cell centre).
+      const diff = osmMask ? fx.coastMaskDiffOffShore(mask, osmMask) : null;
+      if (diff && diff.offShore) throw new Error(`FGB pull and OSM pull differ on ${diff.offShore} cell(s) away from the coastline`);
+      return { ...ui, ...counts, maskSha256: sha(mask), vsOsmPull: diff, fgbFiles: asked };
     });
-    await step("t.fgb-water-coast-unavailable", async () => {
-      coastAvailable = false;
+    await step("t.fgb-water-sea-unavailable", async () => {
+      await stubFgb(page, fx.fgbWaterFeatures(), { seaFails: true });
       await clickId(page, "impassable-fgb");
-      const ui = await waitWaterMask(page, /sem litoral|no coastline/, "FGB water (no coastline)");
-      if (!/Litoral não consultado|Coastline not fetched/.test(ui.status)) throw new Error("no warning in the status line: " + ui.status);
+      const ui = await waitWaterMask(page, /sem o mar|no sea layer/, "FGB water (no sea layer)");
+      if (!/Mar não carregado|Sea not loaded/.test(ui.status)) throw new Error("no warning in the status line: " + ui.status);
       const mask = await exportedMask(page);
+      // sea:false also proves the one polygon delivered before the failure was dropped
       return { ...ui, ...checked(mask, false), maskSha256: sha(mask) };
     });
-    await step("t.fgb-water-inland-no-overpass", async () => {
-      coastAvailable = true;
+    await step("t.fgb-water-inland-skips-sea", async () => {
       await loadDem(page, F.dem); // the ~760 m plateau: no cell near sea level
       const before = (await uiText(page, ["imp-meta"]))["imp-meta"];
       if (/FGB/.test(before)) throw new Error("the DEM swap kept the old mask: " + before);
+      await stubFgb(page, fx.fgbWaterFeatures());
       const q0 = queries.length;
       await clickId(page, "impassable-fgb");
       const ui = await waitWaterMask(page, /FGB água/, "FGB water (inland)");
+      const asked = await fgbAsked(page);
+      if (asked.some((n) => /sea/.test(n))) throw new Error("inland DEM: the FGB pull asked for the sea layer: " + JSON.stringify(asked));
       if (queries.length !== q0) throw new Error(`inland DEM: the FGB pull asked Overpass ${queries.length - q0} time(s)`);
-      if (NO_COAST_RE.test(ui["imp-meta"] + ui.status)) throw new Error("inland DEM shows a coastline note: " + JSON.stringify(ui));
+      if (NO_SEA_RE.test(ui["imp-meta"] + ui.status)) throw new Error("inland DEM shows a sea note: " + JSON.stringify(ui));
       const mask = await exportedMask(page);
       let n = 0; for (const v of mask) n += v ? 1 : 0;
-      return { ...ui, impassable: n, maskSha256: sha(mask), overpassQueries: queries.length - q0 };
+      return { ...ui, impassable: n, maskSha256: sha(mask), fgbFiles: asked };
     });
   } finally {
     await ctx.close();

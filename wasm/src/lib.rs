@@ -23,7 +23,10 @@
 //                            the result arrays, as byte ranges in linear memory:
 //                              kind 0 → density f64×N (Σ passes/N), energy_sum
 //                                       f64×N, energy_count u32×N[, matrix f32 ×
-//                                       refs·cols when requested]
+//                                       refs·cols when requested][, pair_flow
+//                                       u32×N + pair_count f64×1 when
+//                                       Params.pairBudget asked for the pair
+//                                       flow — always the LAST two]
 //                              kind 1 → energy f32×N[, passes f64×N when
 //                                       want_passes]
 //   release()                drop the results (the page copies them out first)
@@ -139,6 +142,11 @@ pub unsafe extern "C" fn run(ptr: *mut u8, len: usize, kind: u32) -> u32 {
             let mut b = vec![Buf::F64(acc.density), Buf::F64(acc.energy_sum), Buf::U32(acc.energy_count)];
             if let Some(m) = matrix {
                 b.push(Buf::F32(m));
+            }
+            // Pair flow (allocated only when the request asked for it).
+            if !acc.pair_flow.is_empty() {
+                b.push(Buf::U32(acc.pair_flow));
+                b.push(Buf::F64(vec![acc.pair_count as f64]));
             }
             b
         }
