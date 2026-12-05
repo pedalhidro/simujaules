@@ -1421,6 +1421,9 @@
             <span data-i18n="pair.want" data-i18n-title="pair.want.title">Fluxo par-a-par (segmentos de importância)</span>
           </label>
           <div id="pairflow-extra" style="display: none;">
+            <!-- Shown by syncGraphModeUI while "use road graph" (1B) is on: a
+                 graph-mode run has no pair flow, and says so here. -->
+            <div class="meta" id="pair-graph-note" data-i18n="pair.graph_off" style="color: #ffb86b; display: none; margin-top: 3px;">—</div>
             <div class="row">
               <div>
                 <label for="pair-budget" data-i18n="pair.budget" data-i18n-title="pair.budget.title">orçamento por viagem (kJ)</label>

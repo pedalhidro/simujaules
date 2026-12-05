@@ -280,6 +280,10 @@ hashes.
   estimate) and the engine choice all read it — must not drift, like
   `densityPoolSize`, which takes `pair` for the worker's extra 4 B/cell
   (the same 4 B/cell is in `wasmJobBytes`, mirroring `Acc.pair_flow`).
+  It is OFF in graph mode (a vector result has no raster field), and the UI
+  says so (v88): `syncGraphModeUI` shows `#pair-graph-note` under the
+  option, and `runMaxseg` refuses a graph-mode result on screen with
+  `maxseg.need_raster` — never let either fail silently again.
   (c) The trip test is the matrix sample itself (`E[cell_j] <= budget` AND
   finite — an infinite budget must not seed an unreached cell, which lies
   outside the per-ref reset; in

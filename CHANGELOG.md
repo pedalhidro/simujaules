@@ -12,6 +12,38 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v88 — 2026-12-05
+
+> **O modo grafo avisa que não tem fluxo par-a-par.** Com *Usar grafo viário*
+> (1B) ligado, o cálculo ignorava a opção *Fluxo par-a-par* (2B) sem dizer
+> nada, e a busca de segmentos (3C.c) respondia "calcule um campo de
+> densidade/passagens primeiro" logo depois de um cálculo. Agora há um aviso
+> embaixo da opção, e a busca de segmentos diz que o resultado na tela é do
+> modo grafo. Para usar as duas, desligue o modo grafo e calcule de novo.
+
+**O que acontecia.** O fluxo par-a-par e a busca de segmentos trabalham sobre
+o campo em grade. No modo grafo o cálculo roda no grafo viário e o resultado é
+vetorial: `readPairFlowOpts` devolve "desligado", o seletor *Canal exibido*
+não aparece e não há campo de passagens em grade para a busca. Nada disso era
+dito: a caixa continuava marcada, e a mensagem da busca dava a entender que
+nenhum cálculo tinha sido feito.
+
+**O que mudou.**
+
+- **2B** — com a caixa do modo grafo marcada, um aviso aparece embaixo de
+  *Fluxo par-a-par* (`#pair-graph-note`, ligado e desligado por
+  `syncGraphModeUI`). A caixa mantém o estado: volta a valer quando o modo
+  grafo é desligado.
+- **3C.c** — com um resultado do modo grafo na tela, a busca responde com a
+  causa (`maxseg.need_raster`) em vez da mensagem genérica. A condição é a
+  mesma do seletor de canal (`state.lastGraphResult && graphModeActive()`).
+  Antes, se um resultado em grade mais antigo ainda estivesse em cache, a
+  busca rodava sobre ele — um campo que o mapa não estava mostrando. Agora
+  recusa.
+
+Nenhum cálculo muda. O passo `n.graph-pairflow-says-so` do teste de navegador
+confere o aviso, a mensagem e que a busca não inicia nenhum trabalhador.
+
 ## v87 — 2026-12-05
 
 > **Fluxo par-a-par no motor WebAssembly.** A opção *Fluxo par-a-par* (2B) da

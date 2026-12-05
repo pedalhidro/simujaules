@@ -5,7 +5,7 @@ import { t } from "./i18n.js";
 import { WORKER_URL } from "./boot.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
-import { cellFracToLatLng } from "./graph-mode.js";
+import { cellFracToLatLng, graphModeActive } from "./graph-mode.js";
 import { COLORMAPS } from "./colormaps.js";
 import { buildComputeGrid } from "./grid.js";
 import { displayedPassesField } from "./render.js";
@@ -58,6 +58,11 @@ function runMaxseg() {
   const r = state.lastResult;
   const metaEl = document.getElementById("maxseg-meta");
   const say = (txt) => { if (metaEl) metaEl.textContent = txt; };
+  // A graph-mode result on screen has no raster passes field to search — and
+  // a raster result it replaced may still be cached: searching that would
+  // answer for something the map is not showing. Name the cause (v88; the
+  // generic "compute a density field first" read as if no run had happened).
+  if (state.lastGraphResult && graphModeActive()) { say(t("maxseg.need_raster")); return; }
   if (!state.dem || !r || !r.passes) { say(t("maxseg.need_passes")); return; }
   // Route/segment polylines are lat/lng-only in this app — every route draw is
   // gated on isGeographic (a projected DEM's raw origin+dx math would land the
