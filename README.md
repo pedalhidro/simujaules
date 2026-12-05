@@ -54,9 +54,10 @@ first load).
   trips people can actually make (with census sampling every reference stands
   for the same population). The max-density segment search then names the
   most important stretch. With the network-vs-terrain compare it also maps
-  the **latent demand** — trips the network does not serve and the relief
-  would — and the accessibility block reports how much of the terrain's reach
-  the network delivers. Runs in the browser's worker pool (WebAssembly or JS
+  the same trips **over free terrain** (the corridors the relief itself would
+  load) and the **latent demand** — trips the network does not serve and the
+  relief would — and the accessibility block reports how much of the
+  terrain's reach the network delivers. Runs in the browser's worker pool (WebAssembly or JS
   engine); the native backend does not serve it.
 - **Energy budgets** — prune the search at a maximum energy; in round-trip mode,
   cap each leg or the out-plus-back total.

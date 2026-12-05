@@ -74,8 +74,10 @@ function runMaxseg() {
 
   // Same channel the passes layer is showing: a compare run can display the
   // unconstrained scenario, and a pair-flow run the within-budget trips
-  // ("pairs" → the most important existing corridor) or the latent demand
-  // ("latent" → where a new link would serve the most trips). One selection
+  // ("pairs" → the most important existing corridor), the same trips over
+  // free terrain ("terrain" → the corridors the relief itself would load) or
+  // the latent demand ("latent" → where a new link would serve the most
+  // trips). One selection
   // rule, shared with rerenderCachedResult (render.js displayedPassesField).
   const shown = displayedPassesField(r);
   const field = shown.field;
@@ -211,8 +213,9 @@ function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel }) {
     // Pair-flow channels: the field is a SHARE of the counted trips, so the
     // mean along the segment reads directly as "x % of those trips ride each
     // metre of it" — said in the label instead of a bare density number.
-    const label = (segs.length > 1 ? `S${si + 1}: ` : "") + (channel === "pairs" || channel === "latent"
-      ? t(channel === "pairs" ? "maxseg.result_pairs" : "maxseg.result_latent",
+    const pairLabel = { pairs: "maxseg.result_pairs", terrain: "maxseg.result_terrain", latent: "maxseg.result_latent" }[channel];
+    const label = (segs.length > 1 ? `S${si + 1}: ` : "") + (pairLabel
+      ? t(pairLabel,
           (seg.lengthM / 1000).toFixed(2),
           (100 * meanD).toFixed(2),
           ratio.toFixed(1),

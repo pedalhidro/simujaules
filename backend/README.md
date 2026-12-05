@@ -77,7 +77,8 @@ Little-endian binary framing, see `src/main.rs` header comment:
   ref↔ref accessibility energies, row-major over the ORIGINAL ref order —
   skipped refs keep an all-Infinity row; `"matrix":K` in the meta announces
   it, so an app talking to an older binary degrades to "KPI unavailable").
-  The pair-flow counts (`pairBudget`) are NOT served here: the engine code is
+  The pair-flow counts (`pairBudget`, and the optional second count
+  `pairBudget2`) are NOT served here: the engine code is
   in this file (`Acc::accumulate_pair`), but only the wasm build's
   `compute_density_acc` reaches it — a pair-flow run stays in the browser.
 - `POST /single` — same request framing (driven by `src` + `want_passes`

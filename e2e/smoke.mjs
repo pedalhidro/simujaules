@@ -1231,8 +1231,9 @@ async function groupNet(browser, port, F) {
       return { refs, ...run, kpi, ...drop(await singleDigest(page, "m-density"), "_buf") };
     });
     // Pair flow (v86) on a density COMPARE run: the trips between references
-    // that fit a budget, summed along their routes (importance), and the
-    // trips only the terrain allows (latent demand). Both scenarios then
+    // that fit a budget, summed along their routes (importance), the same
+    // count over free terrain (v90), and the trips only the terrain allows
+    // (latent demand). Both scenarios then
     // carry the accessibility matrix, so 3B also reads the terrain. The
     // channel picker is a view over cached arrays; the segment search runs on
     // the channel shown. Restores the plain density state afterwards.
@@ -1258,27 +1259,35 @@ async function groupNet(browser, port, F) {
       const picker = await page.evaluate(() => ({
         shown: document.getElementById("passes-source-row").style.display !== "none",
         latent: !document.querySelector('#passes-source option[value="latent"]').disabled,
+        terrain: !document.querySelector('#passes-source option[value="terrain"]').disabled,
         terrainShown: document.getElementById("kpi-terrain").style.display !== "none",
       }));
-      if (!picker.shown || !picker.latent || !picker.terrainShown) throw new Error("pair-flow UI not shown: " + JSON.stringify(picker));
+      if (!picker.shown || !picker.latent || !picker.terrain || !picker.terrainShown) throw new Error("pair-flow UI not shown: " + JSON.stringify(picker));
       // The highlighted numbers, whatever the language: trips within the
-      // budget on the network, then the latent ones; in 3B the last two are
-      // the network's share of the terrain's reach and the recoverable trips.
+      // budget on the network, the same over free terrain, then the latent
+      // ones; in 3B the last two are the network's share of the terrain's
+      // reach and the recoverable trips.
       const spans = (id) => page.evaluate((id) => [...document.querySelectorAll(`#${id} span.v`)].map((e) => e.textContent), id);
       const num = (x) => parseFloat(String(x).replace(/[^\d.]/g, ""));
       const flow = (await spans("pairflow-meta")).map(num);
       const pairs = NET_REFS.length * (NET_REFS.length - 1);
-      if (!(flow[0] > 0 && flow[0] < pairs)) throw new Error(`the budget should split the ${pairs} trips: ` + ui["pairflow-meta"]);
-      if (!(flow[1] > 0 && flow[0] + flow[1] <= pairs)) throw new Error("no latent demand on this fixture: " + ui["pairflow-meta"]);
+      if (flow.length !== 3) throw new Error("expected three counts (network, terrain, latent): " + ui["pairflow-meta"]);
+      const [onNet, onTerrain, latent] = flow;
+      if (!(onNet > 0 && onNet < pairs)) throw new Error(`the budget should split the ${pairs} trips: ` + ui["pairflow-meta"]);
+      // The terrain serves every trip the network serves, plus the latent
+      // ones (which, with slack > 1, are only some of the rest).
+      if (!(latent > 0 && onNet + latent <= onTerrain && onTerrain <= pairs)) {
+        throw new Error("network / terrain / latent counts do not nest: " + ui["pairflow-meta"]);
+      }
       // The network can only cost reach: it delivers ≤ 100 % of the terrain's,
       // and with slack > 1 the latent trips are among the recoverable ones.
       const terr = (await spans("kpi-terrain")).map(num);
       const eff = terr[terr.length - 2], recoverable = terr[terr.length - 1];
       if (!(eff > 0 && eff <= 100)) throw new Error("network efficiency out of range: " + ui["kpi-terrain"]);
-      // Channel picker: three different overlays, no worker.
+      // Channel picker: four different overlays, no worker.
       const views = {};
       const c0 = await page.evaluate(() => window.__smoke.created);
-      for (const v of ["pairs", "latent", "all"]) {
+      for (const v of ["pairs", "terrain", "latent", "all"]) {
         await setValue(page, "passes-source", v);
         await waitIdle(page);
         views[v] = (await mapDigest(page, { compact: true })).images;
@@ -1286,9 +1295,9 @@ async function groupNet(browser, port, F) {
       const c1 = await page.evaluate(() => window.__smoke.created);
       if (c1 !== c0) throw new Error(`channel picker spawned ${c1 - c0} worker(s)`);
       const j = (v) => JSON.stringify(views[v]);
-      if (j("pairs") === j("all") || j("latent") === j("all") || j("pairs") === j("latent")) throw new Error("channels render the same overlay");
+      if (new Set(["pairs", "terrain", "latent", "all"].map(j)).size !== 4) throw new Error("channels render the same overlay");
       // The same run on the JS engine counts the same trips along the same
-      // routes: identical numbers and identical overlays for both channels.
+      // routes: identical numbers and identical overlays for every channel.
       await setChecked(page, "use-wasm", false);
       const log1 = await sliceLog();
       await runCompute(page);
@@ -1298,7 +1307,7 @@ async function groupNet(browser, port, F) {
       }
       const flowJs = (await spans("pairflow-meta")).map(num);
       if (JSON.stringify(flowJs) !== JSON.stringify(flow)) throw new Error(`wasm and JS count different trips: ${flow} vs ${flowJs}`);
-      for (const v of ["pairs", "latent"]) {
+      for (const v of ["pairs", "terrain", "latent"]) {
         await setValue(page, "passes-source", v);
         await waitIdle(page);
         const img = JSON.stringify((await mapDigest(page, { compact: true })).images);
@@ -1309,7 +1318,7 @@ async function groupNet(browser, port, F) {
       // the view is put back below, the next steps click by cell).
       const view0 = await page.evaluate(() => { const m = window.__smokeMap; const c = m.getCenter(); return { lat: c.lat, lng: c.lng, zoom: m.getZoom() }; });
       const segs = {};
-      for (const v of ["pairs", "latent"]) {
+      for (const v of ["pairs", "terrain", "latent"]) {
         await setValue(page, "passes-source", v);
         await waitIdle(page);
         const w0 = await page.evaluate(() => window.__smoke.maxsegWrites);

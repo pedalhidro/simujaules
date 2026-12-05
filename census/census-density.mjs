@@ -180,7 +180,7 @@ export async function runDensity(dem, refs, params, runFn = loadWorker()) {
   });
   const msg = {
     // raw accumulators (first /N only); no matrix, no pair flow
-    ...densitySliceMessage(base, { refPoints: refs, matrixCells: null, pairBudget: 0, pairExclude: null }),
+    ...densitySliceMessage(base, { refPoints: refs, matrixCells: null, pairBudget: 0, pairExclude: null, pairBudget2: 0 }),
     height: new Float32Array(dem.height),
     mask: new Uint8Array(dem.mask),
     networkMask: null,

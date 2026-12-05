@@ -131,6 +131,7 @@ function msgFor(c, wasm) {
     refPoints: c.refs ?? null, maximize: !!c.maximize, nDirs: c.nDirs ?? 8,
     wantMatrix: !!c.matrixCells && !c.noMatrix, matrixCells: c.matrixCells ? Int32Array.from(c.matrixCells) : null,
     pairBudget: c.pairBudget ?? 0, pairExclude: c.pairExclude ? Uint8Array.from(c.pairExclude) : null,
+    pairBudget2: c.pairBudget2 ?? 0,
     wantNetworkInterp: !!c.interp, interpMaxDistance: 50, interpSmoothing: c.interp ? 2 : 0,
     height: new Float32Array(height), mask: new Uint8Array(mask),
     networkMask: c.network ? new Uint8Array(c.network) : null,
@@ -209,6 +210,18 @@ densityCases.push({ mode: "from", eMax: 20000, pair: true, noMatrix: true });
 densityCases.push({ mode: "from", pair: "inf" });
 densityCases.push({ mode: "round", eMaxMode: "total", pair: "inf", nDirs: 16 });
 densityCases.push({ mode: "from", maximize: true, pair: true });
+// The SECOND count (v90, Params.pairBudget2): a never-masked count at a
+// higher budget (the upper-quartile trip) next to the first — the shape a
+// compare run's terrain scenario sends. Both counts must match the JS engine.
+for (const mode of ["from", "to", "round"]) {
+  densityCases.push({ mode, eMax: 20000, pair: true, exclude: true, pair2: true });
+}
+densityCases.push({ mode: "from", eMax: 20000, pair: true, exclude: true, pair2: true, nDirs: 16, portals: true, network: netMask });
+densityCases.push({ mode: "round", eMax: 20000, eMaxMode: "total", pair: true, exclude: true, pair2: true, slice: [2, 5], nDirs: 16 });
+densityCases.push({ mode: "to", eMax: 20000, pair: true, pair2: "inf", droppedRef: true });
+// … never on its own, and never under maximize.
+densityCases.push({ mode: "from", eMax: 20000, pair2: "alone" });
+densityCases.push({ mode: "from", maximize: true, pair: true, pair2: true });
 
 const singleCases = [];
 for (const portals of [false, true]) {
@@ -258,6 +271,7 @@ for (const e of engines) {
     const caseRefs = c.slice ? refs.slice(c.slice[0], c.slice[1]) : (c.droppedRef ? [...refs, [0, 0]] : refs);
     const cells = c.slice ? allCells : caseRefs.map(cellOf);
     const tc = { ...c, refs: caseRefs, matrixCells: cells };
+    if (c.pair2 === "alone") tc.pairBudget2 = 1e9;
     if (c.pair) {
       // Budget = the median finite trip of this case's own matrix (JS engine).
       const probe = (await js(msgFor({ ...tc, maximize: false, noMatrix: false }))).done.matrix;
@@ -270,6 +284,7 @@ for (const e of engines) {
       trips.sort((x, y) => x - y);
       tc.pairBudget = trips[trips.length >> 1];
       if (c.pair === "inf") { tc.eMax = tc.pairBudget; tc.pairBudget = Infinity; }
+      if (c.pair2) tc.pairBudget2 = c.pair2 === "inf" ? Infinity : trips[(trips.length * 3) >> 2];
       if (c.exclude) {
         tc.pairExclude = new Uint8Array(caseRefs.length * cells.length);
         for (let i = 0; i < caseRefs.length; i++)
@@ -291,8 +306,17 @@ for (const e of engines) {
       ? a.pairFlow instanceof Uint32Array && b.pairFlow instanceof Uint32Array && dF.max === 0 &&
         a.pairCount > 0 && a.pairCount < caseRefs.length * (cells.length - 1) && b.pairCount === a.pairCount
       : a.pairFlow == null && b.pairFlow == null;
+    // The second count: present exactly when asked for alongside the first,
+    // the same on both engines, and larger than the first (a higher budget,
+    // no mask).
+    const dF2 = diff(a.pairFlow2, b.pairFlow2);
+    const pair2On = pairOn && !!c.pair2;
+    const pair2Ok = pair2On
+      ? a.pairFlow2 instanceof Uint32Array && b.pairFlow2 instanceof Uint32Array && dF2.max === 0 &&
+        a.pairCount2 > a.pairCount && b.pairCount2 === a.pairCount2
+      : a.pairFlow2 == null && b.pairFlow2 == null;
     const ok = !fallback && b.partial === true && b.engine === e.name &&
-      dD.max < 1e-15 && dD.bad === 0 && dS.max === 0 && dS.bad === 0 && dC.max === 0 && matrixOk && pairOk;
+      dD.max < 1e-15 && dD.bad === 0 && dS.max === 0 && dS.bad === 0 && dC.max === 0 && matrixOk && pairOk && pair2Ok;
     allOk &&= ok;
     console.log(
       `density ${c.mode}${c.eMax ? ` eMax=${c.eMax}` : ""}${c.eMaxMode === "total" ? " (total)" : ""}` +
@@ -301,6 +325,7 @@ for (const e of engines) {
       `max|Δdensity|=${dD.max.toExponential(1)} |ΔenergySum|=${dS.max.toExponential(1)} |Δcount|=${dC.max} ` +
       `matrix=${(c.maximize || c.noMatrix) ? "omitted" : `${dM.max.toExponential(1)}/${dM.bad}`}` +
       `${c.pair ? ` pair${c.pair === "inf" ? "(∞, eMax=median trip)" : ""}${c.exclude ? "+exclude" : ""}=${pairOn ? `${a.pairCount}/${b.pairCount} trips |Δflow|=${dF.max}` : "omitted"}` : ""}` +
+      `${c.pair2 ? ` pair2${c.pair2 === "inf" ? "(∞)" : c.pair2 === "alone" ? "(alone)" : ""}=${pair2On ? `${a.pairCount2}/${b.pairCount2} trips |Δflow|=${dF2.max}` : "omitted"}` : ""}` +
       `${fallback ? ` FELL BACK: ${fallback.reason}` : ""} ${ok ? "✓" : "✗"}`,
     );
   }

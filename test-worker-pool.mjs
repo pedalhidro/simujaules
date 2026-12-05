@@ -742,6 +742,55 @@ for (const dmode of ["from", "to", "round"]) {
   for (let i = 0; i < N; i++) if (inf.passes[i] !== plain.passes[i] || !Object.is(inf.energy[i], plain.energy[i])) same = false;
   assert(same, "density and energy stay bit-identical (no weight left on an unreached cell)");
 }
+for (const [dmode, nDirs] of [["from", 8], ["to", 8], ["round", 8], ["from", 16], ["round", 16]]) {
+  console.log(`pair flow: second count (pairBudget2) mode=${dmode}, ${nDirs} directions`);
+  // The shape a compare run's terrain scenario sends: a MASKED count at a
+  // lower budget (the latent demand) plus a plain count at the full budget,
+  // in one run. Each must equal what a run asking for it alone returns.
+  const o = { densityMode: dmode, mode: dmode, nDirs };
+  const plain = run(pmsgBase(o));
+  const vals = [];
+  for (let i = 0; i < PK; i++) for (let j = 0; j < PK; j++) {
+    if (pCellsAll[i] !== pCellsAll[j] && Number.isFinite(plain.matrix[i * PK + j])) vals.push(plain.matrix[i * PK + j]);
+  }
+  vals.sort((a, b) => a - b);
+  const B2 = vals[(vals.length * 3) >> 2], B1 = vals[vals.length >> 1], B0 = vals[vals.length >> 2];
+  const exclude = new Uint8Array(PK * PK);
+  for (let i = 0; i < PK * PK; i++) exclude[i] = plain.matrix[i] <= B0 ? 1 : 0;
+  const first = run(pmsgBase({ ...o, pairBudget: B1, pairExclude: new Uint8Array(exclude) }));
+  const second = run(pmsgBase({ ...o, pairBudget: B2 }));
+  const both = run(pmsgBase({ ...o, pairBudget: B1, pairExclude: new Uint8Array(exclude), pairBudget2: B2 }));
+  assert(first.pairFlow2 == null && second.pairFlow2 == null, "no second count unless asked");
+  assert(both.pairFlow2 instanceof Uint32Array && both.pairFlow2.length === N, "pairFlow2 is a Uint32Array over the grid");
+  assert(both.pairCount === first.pairCount && sameU32(both.pairFlow, first.pairFlow),
+    `the first count is untouched by the second (${both.pairCount} trips)`);
+  assert(both.pairCount2 === second.pairCount && both.pairCount2 === countPairs(plain.matrix, B2) && sameU32(both.pairFlow2, second.pairFlow),
+    `the second count = a run asking for it alone, never masked (${both.pairCount2} trips)`);
+  assert(both.pairCount2 > both.pairCount && both.pairCount > 0, "the two counts really differ");
+  let same = true;
+  for (let i = 0; i < N; i++) if (both.passes[i] !== plain.passes[i] || !Object.is(both.energy[i], plain.energy[i])) same = false;
+  for (let i = 0; i < PK * PK; i++) if (both.matrix[i] !== plain.matrix[i]) same = false;
+  assert(same, "density, energy and matrix are bit-identical with both counts on");
+  const m1 = new Uint32Array(N), m2 = new Uint32Array(N);
+  let c1 = 0, c2 = 0;
+  for (const [lo, hi] of [[0, 2], [2, 4], [4, PK]]) {
+    const part = run(pmsgBase({
+      ...o, refPoints: prefs.slice(lo, hi), densityPartial: true,
+      pairBudget: B1, pairExclude: exclude.slice(lo * PK, hi * PK), pairBudget2: B2,
+    }));
+    for (let i = 0; i < N; i++) { m1[i] += part.pairFlow[i]; m2[i] += part.pairFlow2[i]; }
+    c1 += part.pairCount; c2 += part.pairCount2;
+  }
+  assert(c1 === both.pairCount && c2 === both.pairCount2 && sameU32(m1, both.pairFlow) && sameU32(m2, both.pairFlow2),
+    "pooled slices sum to the single run, both counts");
+}
+{
+  console.log("pair flow: the second count never runs on its own");
+  const alone = run(pmsgBase({ densityMode: "from", mode: "from", pairBudget2: 1e9 }));
+  assert(alone.pairFlow == null && alone.pairFlow2 == null, "pairBudget2 without pairBudget → no pair flow at all");
+  const maxi = run(pmsgBase({ densityMode: "from", mode: "from", maximize: true, pairBudget: 1e9, pairBudget2: 1e9 }));
+  assert(maxi.pairFlow == null && maxi.pairFlow2 == null, "no second count under maximize");
+}
 
 console.log(failures === 0 ? "\nALL TESTS PASSED" : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

@@ -28,9 +28,10 @@ export function memBudgetBytes() {
 // (which deviceMemory can't see) force more, still clamped by K.
 // `engine` ("wasm32"/"wasm64", default null = the JS worker) switches the
 // per-worker footprint to wasmJobBytes — the wasm engine holds more per worker.
-// `pair` (pair flow) adds the worker's Uint32 flow accumulator (4 B/cell on
-// either engine — the walk itself reuses the passes scratch).
-export function densityPoolSize({ N, K, round, nDirs = 8, hasNet = false, engine = null, pair = false }) {
+// `pair` (pair flow) adds the worker's Uint32 flow accumulators — their
+// NUMBER (0, 1, or 2 when the slice also carries the second count; true = 1),
+// 4 B/cell each on either engine — the walk itself reuses the passes scratch.
+export function densityPoolSize({ N, K, round, nDirs = 8, hasNet = false, engine = null, pair = 0 }) {
   if (!K) return 1;
   const cores = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
   // nDirs > 8: densityField precomputes f64 long-edge cost tables per worker
@@ -41,7 +42,7 @@ export function densityPoolSize({ N, K, round, nDirs = 8, hasNet = false, engine
   const tableBytes = 8 * nLong * (round ? 2 : 1);
   const bytesPerWorker = engine
     ? wasmJobBytes({ N, density: true, round, nDirs, hasNet, pair }).total
-    : ((round ? 55 : 38) + tableBytes + (pair ? 4 : 0)) * N;
+    : ((round ? 55 : 38) + tableBytes + 4 * Number(pair)) * N;
   const memCap = Math.max(1, Math.floor(memBudgetBytes() / bytesPerWorker));
   const overrideN = maxWorkersOverride();
   return overrideN
@@ -79,20 +80,21 @@ export function wasmSpeedup(density, nDirs = 8) {
 //   density slice: Scratch 17 (+1 parent_long with long moves) + Acc 20
 //     (density f64 + energy_sum f64 + energy_count u32); round keeps a second
 //     Scratch + the include mask; long-edge tables 8 B per long move per
-//     travel direction. Outputs copied out: 20. Pair flow (`pair`): Acc
-//     grows by pair_flow u32 (+4), copied out too (+4).
+//     travel direction. Outputs copied out: 20. Pair flow (`pair` = the
+//     number of counts, 0–2): Acc grows by a u32 per count (pair_flow,
+//     pair_flow2: +4 each), copied out too (+4 each).
 //   single: Scratch 17(+1) + passes f64 8 + energy copy 4; round: two Scratch
 //     + energy 4 + include 1 + three f64 passes arrays 24 (no tables — long
 //     moves integrate on demand). Outputs copied out: 12.
 // The linear-memory high-water mark never shrinks, and a pool worker is
 // terminated after its slice, so these are per-worker peaks.
-function wasmJobBytes({ N, density, round, nDirs = 8, hasNet = false, pair = false }) {
+function wasmJobBytes({ N, density, round, nDirs = 8, hasNet = false, pair = 0 }) {
   const nLong = { 16: 8, 32: 24, 64: 56, 128: 120 }[nDirs] || 0;
   const scratch = 17 + (nLong ? 1 : 0);
   const inputs = 5 + (hasNet ? 1 : 0);
   let work, copies;
   if (density) {
-    const flow = pair ? 4 : 0;
+    const flow = 4 * Number(pair);
     work = (round ? 2 * scratch + 1 : scratch) + 20 + flow + 8 * nLong * (round ? 2 : 1);
     copies = 20 + flow;
   } else {
@@ -139,9 +141,10 @@ function wasmEngineFor(job) {
 // Density pools: a wasm worker is ~1.5–2× faster but holds more memory, so on
 // a big DEM the budget can fit fewer wasm workers than JS ones. Use wasm only
 // when its pool's throughput (workers × speedup) matches or beats the JS pool.
-// `pair` (pair flow, v87: served by the wasm module too) only moves the
-// memory side of the comparison — both engines hold 4 B/cell more.
-export function densityEngine({ N, K, round, nDirs = 8, hasNet = false, pair = false }) {
+// `pair` (pair flow, v87: served by the wasm module too; the number of
+// counts, as in densityPoolSize) only moves the memory side of the
+// comparison — both engines hold 4 B/cell more per count.
+export function densityEngine({ N, K, round, nDirs = 8, hasNet = false, pair = 0 }) {
   const engine = wasmEngineFor({ N, density: true, round, nDirs, hasNet, pair });
   if (!engine) return null;
   const pJs = densityPoolSize({ N, K, round, nDirs, hasNet, pair });
