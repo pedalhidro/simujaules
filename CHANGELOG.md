@@ -12,6 +12,52 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v89 — 2026-12-05
+
+> **Segmentos espalhados pelo mapa.** A busca de segmentos (3C.c) ganhou
+> *espaçamento entre segmentos (km)*. Pedindo vários segmentos curtos, eles se
+> amontoavam no mesmo bairro, lado a lado e ponta com ponta. Com o
+> espaçamento ligado, depois de cada segmento encontrado a busca dá menos peso
+> à densidade perto dele, e os seguintes tendem a cair em outras partes do
+> mapa. É um peso, não uma zona proibida: um corredor bem mais denso ainda
+> entra de perto. 0 = desligado, o comportamento de antes.
+
+**O que acontecia.** Com *nº de segmentos* > 1 a busca zera a densidade num
+tubo de ±2 células ao redor de cada segmento achado e roda de novo. Isso só
+impede o segmento seguinte de repetir a mesma pista: num campo com um bairro
+quente, os N primeiros segmentos curtos saem todos dali — a rua ao lado, a
+continuação do mesmo corredor.
+
+**O peso.** Com espaçamento `R` > 0, o campo que a BUSCA lê é a densidade
+(já com os tubos zerados) × `w(d)`, onde `d` é a distância ao segmento já
+encontrado mais próximo e `w(d) = min(1, d ÷ R)`: nada em cima de um segmento
+anterior, peso cheio a partir de `R`. A distância é em linha reta no mapa
+(transformada de distância *chamfer* de 8 vizinhos, a ~8% da euclidiana), não
+ao longo de rota, e ignora máscaras de propósito. Duas vezes mais denso a
+meio espaçamento empata com um corredor distante — por isso é um peso, não
+uma exclusão.
+
+**Só na busca.** O peso entra na escolha das sementes, na pontuação dos
+passos, no *lookahead* e na escolha entre as partidas. A densidade mostrada de
+cada segmento continua sendo a integral da própria linha sobre o campo sem
+peso, e o segmento 1 é o mesmo com e sem a opção. Com 0 (ou um segmento só) a
+busca lê o mesmo vetor de antes: resultado idêntico, bit a bit. A ordem dos
+segmentos deixa de ser "do mais denso para o menos denso" — leia a densidade
+média de cada um.
+
+**Uso.** Bom ponto de partida: 2 a 5 vezes o comprimento alvo. O custo é uma
+passada sobre a janela ao redor de cada segmento achado. Vale para qualquer
+canal exibido em 3C (todos os trajetos, viagens dentro do orçamento, demanda
+latente).
+
+**Verificado.** `test-maxseg.mjs`: num campo com um bairro quente e um
+corredor distante, sem a opção os quatro segmentos saem do bairro; com ela o
+segundo vai para o corredor distante e o terceiro para a rua do bairro mais
+longe do primeiro (par mais próximo entre os três primeiros: 600 m → 1800 m);
+as somas conferem com a integral da linha sobre o campo sem peso; 0 ≡ ausente;
+um corredor bem mais denso ainda vence de perto. O passo `i.maxseg-spacing` do
+teste de navegador roda a página real.
+
 ## v88 — 2026-12-05
 
 > **O modo grafo avisa que não tem fluxo par-a-par.** Com *Usar grafo viário*

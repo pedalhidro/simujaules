@@ -464,6 +464,115 @@ for (const { name, dx, dy } of [
   }
 }
 
+// ---- 5e. geographic diversity between segments (diversityM) ----
+// A hot DISTRICT (four parallel corridors, densities 10 … 8.5) and one lone
+// corridor far away (7.5). Plain peeling ranks every short segment inside the
+// district; with the diversity weight the second one must go to the far
+// corridor. The knob steers the SEARCH only: segment 1 is the same, and every
+// reported sum is the drawn line's integral of the peeled RAW density.
+{
+  console.log("geographic diversity (diversityM)");
+  const H = 80, W = 120, N = H * W, dx = 100, dy = 100;
+  const field = () => {
+    const rnd = prng(77);
+    const d = new Float32Array(N);
+    for (let i = 0; i < N; i++) d[i] = 0.01 * rnd();
+    [[10, 10], [16, 9.5], [22, 9], [28, 8.5]].forEach(([row, v]) => {
+      for (let c = 5; c <= 30; c++) d[row * W + c] = v + 0.01 * rnd();
+    });
+    for (let c = 80; c <= 110; c++) d[65 * W + c] = 7.5 + 0.01 * rnd();
+    return d;
+  };
+  const allowed = new Uint8Array(N).fill(1);
+  const go = (extra) => run({
+    kind: "maxseg", turnExp: 0.5, elongExp: 0, nSegments: 4,
+    density: field(), allowed, H, W, dx, dy, targetLenM: 1500, ...extra,
+  }).done;
+  const centroidRow = (p) => { let r = 0; for (const i of p) r += (i / W) | 0; return r / p.length; };
+  const gap = (a, b) => { // closest approach of two paths, metres
+    let best = Infinity;
+    for (const i of a) for (const j of b) {
+      const d = Math.hypot((((i / W) | 0) - ((j / W) | 0)) * dy, ((i % W) - (j % W)) * dx);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+  const same = (a, b) => a.length === b.length && a.every((s, k) =>
+    s.sum === b[k].sum && s.path.length === b[k].path.length && s.path.every((v, i) => v === b[k].path[i]));
+
+  const off = go({});
+  const zero = go({ diversityM: 0 });
+  const on = go({ diversityM: 6000 });
+  assert(off && zero && on && off.segments.length === 4 && on.segments.length === 4, "four segments with and without the knob");
+  if (off && zero && on) {
+    assert(same(off.segments, zero.segments), "diversityM 0 ≡ absent (same paths, same sums)");
+    assert(off.segments.every((sg) => centroidRow(sg.path) < 40),
+      "without it every segment sits in the hot district");
+    assert(same([off.segments[0]], [on.segments[0]]), "segment 1 is unaffected by the knob");
+    assert(Math.round(centroidRow(on.segments[1].path)) === 65,
+      `with it segment 2 goes to the far corridor (row ${centroidRow(on.segments[1].path).toFixed(1)})`);
+    // Back in the district, segment 3 takes the corridor FARTHEST from
+    // segment 1 (row 28), where plain peeling's next pick is the adjacent one
+    // (row 16). (With two places and four segments the fourth has to land
+    // next to something — the knob changes the ORDER, so the top of the
+    // ranking is spread out.)
+    assert(Math.round(centroidRow(off.segments[1].path)) === 16 && Math.round(centroidRow(on.segments[2].path)) === 28,
+      `segment 3 takes the district corridor farthest from segment 1 (row ${centroidRow(on.segments[2].path).toFixed(1)})`);
+    const minGap = (segs) => {
+      let m = Infinity;
+      for (let a = 0; a < segs.length; a++) for (let b = a + 1; b < segs.length; b++) m = Math.min(m, gap(segs[a].path, segs[b].path));
+      return m;
+    };
+    const top3off = minGap(off.segments.slice(0, 3)), top3on = minGap(on.segments.slice(0, 3));
+    assert(top3off === 600 && top3on >= 1800,
+      `closest pair among the top 3: ${top3off.toFixed(0)} m without, ${top3on.toFixed(0)} m with`);
+    // Reported sums = line integrals of the peeled raw density, in order.
+    const peeled = field();
+    let sumsOk = true, simple = true;
+    for (const sg of on.segments) {
+      const a = auditPath(sg, peeled, allowed, H, W, dx, dy);
+      if (!a.ok) simple = false;
+      if (!(Math.abs(a.sum - sg.sum) <= 1e-9 * a.sum)) sumsOk = false;
+      for (const idx of sg.path) {
+        const r = (idx / W) | 0, c = idx % W;
+        for (let rr = Math.max(0, r - 2); rr <= Math.min(H - 1, r + 2); rr++)
+          for (let cc = Math.max(0, c - 2); cc <= Math.min(W - 1, c + 2); cc++) peeled[rr * W + cc] = 0;
+      }
+    }
+    assert(simple, "every segment is a valid simple path");
+    assert(sumsOk, "each reported sum is the line integral of the peeled RAW density (not the weighted one)");
+    assert(same(run({
+      kind: "maxseg", turnExp: 0.5, elongExp: 0, nSegments: 1,
+      density: field(), allowed, H, W, dx, dy, targetLenM: 1500, diversityM: 6000,
+    }).done.segments, [off.segments[0]]), "a single-segment search ignores the knob");
+  }
+}
+
+// A soft weight, not an exclusion zone: a corridor 1 km from segment 1 (half
+// the spacing → weight 0.5) still wins when it is more than twice as dense as
+// the far alternative, and loses when it is not.
+{
+  console.log("geographic diversity is soft");
+  const H = 90, W = 60, N = H * W, dx = 100, dy = 100;
+  const allowed = new Uint8Array(N).fill(1);
+  const s2row = (farDensity) => {
+    const rnd = prng(9);
+    const d = new Float32Array(N);
+    for (let i = 0; i < N; i++) d[i] = 0.001 * rnd();
+    for (let c = 10; c <= 40; c++) d[15 * W + c] = 10 + 0.01 * rnd();          // segment 1
+    for (let c = 10; c <= 40; c++) d[25 * W + c] = 9 + 0.01 * rnd();           // 1 km away
+    for (let c = 10; c <= 40; c++) d[75 * W + c] = farDensity + 0.01 * rnd();  // 6 km away
+    const { done } = run({
+      kind: "maxseg", turnExp: 0.5, elongExp: 0, nSegments: 2, diversityM: 2000,
+      density: d, allowed, H, W, dx, dy, targetLenM: 3000,
+    });
+    let r = 0; for (const i of done.segments[1].path) r += (i / W) | 0;
+    return Math.round(r / done.segments[1].path.length);
+  };
+  assert(s2row(1) === 25, `a much denser corridor nearby still wins (segment 2 on row ${s2row(1)})`);
+  assert(s2row(6) === 75, `a comparable one far away wins instead (segment 2 on row ${s2row(6)})`);
+}
+
 // ---- 6. app-side coarsening (lib/maxseg-coarsen.js coarsenFieldForMaxseg) ----
 {
   console.log("block-mean coarsening (lib/maxseg-coarsen.js)");

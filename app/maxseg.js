@@ -105,6 +105,10 @@ function runMaxseg() {
   // still at 10 while the worker + input said 100 — the knob silently capped).
   const nsegRaw = parseInt(document.getElementById("maxseg-nseg")?.value, 10);
   const nSegments = Number.isFinite(nsegRaw) ? Math.min(100, Math.max(1, nsegRaw)) : 1;
+  // Geographic diversity (v89): spacing in km → metres; blank / 0 = off. Only
+  // the search of segments 2+ reads it (see MAXSEG diversity in the worker).
+  const spacingKm = parseFloat(document.getElementById("maxseg-spacing")?.value);
+  const diversityM = Number.isFinite(spacingKm) && spacingKm > 0 ? spacingKm * 1000 : 0;
 
   const minCellM = Math.min(dxM, dyM);
   const pick = maxsegPickFactor(H, W, minCellM, targetLenM);
@@ -148,7 +152,7 @@ function runMaxseg() {
     say(t("maxseg.failed", err?.message || "worker error"));
   };
   w.postMessage(
-    { kind: "maxseg", density, allowed, H: Hc, W: Wc, dx: dxM * f, dy: dyM * f, targetLenM, turnExp, elongExp, elongLookbackM, nSegments },
+    { kind: "maxseg", density, allowed, H: Hc, W: Wc, dx: dxM * f, dy: dyM * f, targetLenM, turnExp, elongExp, elongLookbackM, nSegments, diversityM },
     [density.buffer, allowed.buffer],
   );
   say(t("maxseg.progress", 0));

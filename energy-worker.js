@@ -1618,6 +1618,19 @@ const MAXSEG_TURN_EXP = 0.5;
 const MAXSEG_ELONG_EXP = 0.5;
 const MAXSEG_HALO_CELLS = 2;   // Chebyshev radius of the self-proximity halo
 const MAXSEG_MAX_SEGMENTS = 100; // consecutive-segments cap (cost ~linear in n)
+// Geographic DIVERSITY between consecutive segments (msg.diversityM, metres;
+// 0 / absent = off — the 3C.c "spacing" knob, v89). The peeled tube only stops
+// segment k+1 from riding segment k's own lane: on a field with one hot
+// district, the top-N short segments all land there, side by side and end to
+// end. With the knob on, the field the SEARCH reads is the peeled density
+// × w(d), d = distance to the nearest already-found segment and
+//   w(d) = min(1, d / diversityM)
+// — nothing at an earlier segment, full weight from diversityM on. It is a
+// soft factor, not an exclusion: a corridor that is enough times denser still
+// wins close by (twice as dense at half the spacing ties with a far one).
+// Like every other knob it steers the SEARCH only (seeds, step scores,
+// rollouts, run selection): each reported sum stays the drawn line's own
+// integral of the peeled density, and segment 1 is unaffected.
 
 function maxDensitySegment(opts) {
   const {
@@ -1632,6 +1645,7 @@ function maxDensitySegment(opts) {
   const tExp = Number.isFinite(turnExp) ? Math.min(4, Math.max(0, turnExp)) : MAXSEG_TURN_EXP;
   const eExp = Number.isFinite(elongExp) ? Math.min(4, Math.max(0, elongExp)) : MAXSEG_ELONG_EXP;
   const lookM = (Number.isFinite(elongLookbackM) && elongLookbackM > 0) ? elongLookbackM : 0;
+  const divM = (Number.isFinite(opts.diversityM) && opts.diversityM > 0) ? opts.diversityM : 0;
 
   const drs = [-1, -1, -1, 0, 0, 1, 1, 1];
   const dcs = [-1, 0, 1, -1, 1, -1, 0, 1];
@@ -1650,6 +1664,16 @@ function maxDensitySegment(opts) {
   // no shared corridor stretches, and the tube stops segment k+1 from simply
   // riding the adjacent lane of segment k.
   const nSeg = Math.min(MAXSEG_MAX_SEGMENTS, Math.max(1, (opts.nSegments | 0) || 1));
+
+  // F = the field the SEARCH reads. Diversity off: the density array itself,
+  // so every score is the same number computed the same way as before the
+  // knob existed. On: a copy, re-weighted around each found segment (see
+  // spreadFrom) — `density` stays the peeled raw field the sums report.
+  const diversify = divM > 0 && nSeg > 1;
+  const F = diversify ? density.slice() : density;
+  // dNear[i] = chamfer distance (m) to the nearest found segment; only values
+  // below divM matter (Infinity = "at least divM away").
+  const dNear = diversify ? new Float32Array(N).fill(Infinity) : null;
 
   // ---- Seed selection: top-density pool, then spacing filter ----
   // Min-heap of the MAXSEG_TOP_POOL highest-density allowed cells (one pass),
@@ -1685,7 +1709,7 @@ function maxDensitySegment(opts) {
     heapN = 0;
     for (let i = 0; i < N; i++) {
       if (!allowed[i]) continue;
-      const v = density[i];
+      const v = F[i];
       if (heapN < MAXSEG_TOP_POOL) {
         heapIdx[heapN] = i; heapVal[heapN] = v; heapUp(heapN++);
       } else if (v > heapVal[0]) {
@@ -1815,7 +1839,7 @@ function maxDensitySegment(opts) {
         if (nr < 0 || nr >= H || nc < 0 || nc >= W) continue;
         const n = nr * W + nc;
         if (!allowed[n] || visitGen[n] === gen) continue;
-        let s = 0.5 * (density[cur] + density[n]) * lens[k] * turnF[dir * 8 + k];
+        let s = 0.5 * (F[cur] + F[n]) * lens[k] * turnF[dir * 8 + k];
         let d1 = 0, d2 = 0;
         if (eExp > 0) {
           d1 = distM(nr, nc, otherR, otherC);
@@ -1931,7 +1955,7 @@ function maxDensitySegment(opts) {
           const n = nr * W + nc;
           if (!allowed[n] || visitGen[n] === gen) continue;
           const coordN = sideSign * (legLen + lens[k]);
-          const base = 0.5 * (density[end] + density[n]) * lens[k];
+          const base = 0.5 * (F[end] + F[n]) * lens[k];
           let pen = base * turnF[endDir * 8 + k];
           if (eExp > 0) {
             pen *= elongF((distM(nr, nc, otherR, otherC) - d0) / lens[k]);
@@ -1950,6 +1974,12 @@ function maxDensitySegment(opts) {
       }
       if (bestN < 0) break; // both ends stuck (mask pocket / grid corner)
       visitGen[bestN] = gen;
+      // The reported sum is the line integral of the PEELED RAW density, never
+      // of the diversity-weighted search field (with the knob off F is that
+      // same array, and this is the step's `base` to the last bit).
+      const rawBase = diversify
+        ? 0.5 * (density[bestSide === 0 ? headEnd : tailEnd] + density[bestN]) * lens[bestK]
+        : bestBase;
       if (bestSide === 0) {
         if (!headArr.length) headDir0 = bestK;
         headArr.push(bestN); headEnd = bestN; headDir = bestK;
@@ -1962,7 +1992,7 @@ function maxDensitySegment(opts) {
       len += lens[bestK];
       stamp[bestN] = bestSide === 0 ? headLen : -tailLen; // signed along-path coord
       stampGen[bestN] = gen;
-      Rraw += bestBase;
+      Rraw += rawBase;
       Rpen += bestPen;
       lastPen = bestPen; lastLen = lens[bestK];
     }
@@ -2014,6 +2044,56 @@ function maxDensitySegment(opts) {
   };
   };
 
+  // ---- Diversity: re-weight the search field around a found segment ----
+  // Window = the path's bounding box grown by diversityM (cells further out
+  // keep weight 1, so nothing outside it changes). Inside it: the path's cells
+  // become distance 0, a two-pass 8-neighbour chamfer transform propagates
+  // metric distances (dx, dy, diagonal — within ~8% of Euclidean, plenty for
+  // a soft weight; it ignores the mask on purpose: this is distance on the
+  // map, not along a route), and F is rebuilt as peeled density × w. dNear
+  // only ever shrinks, so earlier segments' weights are kept (the distance is
+  // to the NEAREST found segment).
+  const spreadFrom = (path) => {
+    let r0 = H, r1 = -1, c0 = W, c1 = -1;
+    for (let i = 0; i < path.length; i++) {
+      const r = (path[i] / W) | 0, c = path[i] - r * W;
+      if (r < r0) r0 = r; if (r > r1) r1 = r;
+      if (c < c0) c0 = c; if (c > c1) c1 = c;
+      dNear[path[i]] = 0;
+    }
+    const padR = Math.max(MAXSEG_HALO_CELLS, Math.ceil(divM / dy) + 1);
+    const padC = Math.max(MAXSEG_HALO_CELLS, Math.ceil(divM / dx) + 1);
+    r0 = Math.max(0, r0 - padR); r1 = Math.min(H - 1, r1 + padR);
+    c0 = Math.max(0, c0 - padC); c1 = Math.min(W - 1, c1 + padC);
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const i = r * W + c;
+        let d = dNear[i];
+        if (c > c0 && dNear[i - 1] + dx < d) d = dNear[i - 1] + dx;
+        if (r > r0) {
+          if (dNear[i - W] + dy < d) d = dNear[i - W] + dy;
+          if (c > c0 && dNear[i - W - 1] + diag < d) d = dNear[i - W - 1] + diag;
+          if (c < c1 && dNear[i - W + 1] + diag < d) d = dNear[i - W + 1] + diag;
+        }
+        dNear[i] = d;
+      }
+    }
+    for (let r = r1; r >= r0; r--) {
+      for (let c = c1; c >= c0; c--) {
+        const i = r * W + c;
+        let d = dNear[i];
+        if (c < c1 && dNear[i + 1] + dx < d) d = dNear[i + 1] + dx;
+        if (r < r1) {
+          if (dNear[i + W] + dy < d) d = dNear[i + W] + dy;
+          if (c < c1 && dNear[i + W + 1] + diag < d) d = dNear[i + W + 1] + diag;
+          if (c > c0 && dNear[i + W - 1] + diag < d) d = dNear[i + W - 1] + diag;
+        }
+        dNear[i] = d;
+        F[i] = d < divM ? density[i] * (d / divM) : density[i];
+      }
+    }
+  };
+
   // ---- Segment loop: find, peel (zero the tube), repeat ----
   const segments = [];
   for (let g = 0; g < nSeg; g++) {
@@ -2036,6 +2116,7 @@ function maxDensitySegment(opts) {
           for (let cc = c0; cc <= c1; cc++)
             density[rr * W + cc] = 0;
       }
+      if (diversify) spreadFrom(res.path);
     }
   }
   if (!segments.length) return { error: "unreachable" };

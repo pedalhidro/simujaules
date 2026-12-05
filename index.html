@@ -2329,6 +2329,13 @@
               <label for="maxseg-lookback" data-i18n="maxseg.lookback" data-i18n-title="maxseg.lookback.title">janela anti-ida-e-volta local (km)</label>
               <input type="number" id="maxseg-lookback" placeholder="auto" min="0" step="any" data-i18n-title="maxseg.lookback.title" />
             </div>
+            <!-- Geographic diversity between consecutive segments (v89): the
+                 SEARCH weighs the density by distance to the nearest segment
+                 already found ÷ this spacing (capped at 1). 0 = off. -->
+            <div>
+              <label for="maxseg-spacing" data-i18n="maxseg.spacing" data-i18n-title="maxseg.spacing.title">espaçamento entre segmentos (km)</label>
+              <input type="number" id="maxseg-spacing" value="0" min="0" step="any" data-i18n-title="maxseg.spacing.title" />
+            </div>
           </div>
           <!-- Shape knobs: multiplicative penalties in the SEARCH scoring only —
                the displayed sum is always the drawn line's own raw integral. -->

@@ -856,6 +856,32 @@ async function groupCore(browser, port, F) {
         await waitIdle(page);
         return { ...(await uiText(page, ["maxseg-meta"])), map: await mapDigest(page) };
       });
+      // Geographic diversity (v89): with a spacing, segment 1 is the same and
+      // a later one moves. Ends on the i.maxseg search again, so the lines
+      // and the view the next steps see are unchanged.
+      await step("i.maxseg-spacing", async () => {
+        const search = async (len, nseg, spacing) => {
+          const w0 = await page.evaluate(() => window.__smoke.maxsegWrites);
+          await setValue(page, "maxseg-len", len);
+          await setValue(page, "maxseg-nseg", nseg);
+          await setValue(page, "maxseg-spacing", spacing);
+          await clickId(page, "maxseg-run");
+          await page.waitForFunction((w0) => {
+            const el = document.getElementById("maxseg-meta");
+            return window.__smoke.maxsegWrites > w0 && window.__smoke.live === 0 && /L = /.test(el.textContent);
+          }, w0, { timeout: STEP_TIMEOUT, polling: 50 });
+          await waitIdle(page);
+          const lines = await page.evaluate(() => document.getElementById("maxseg-meta").innerHTML.split(/<br\s*\/?>/));
+          return { lines, vectors: JSON.stringify((await mapDigest(page, { compact: true })).vectors) };
+        };
+        const plain = await search("1", "4", "0");
+        const spread = await search("1", "4", "4");
+        if (plain.lines.length !== 4 || spread.lines.length !== 4) throw new Error(`expected 4 segments: ${plain.lines.length} / ${spread.lines.length}`);
+        if (spread.lines[0] !== plain.lines[0]) throw new Error("the spacing changed segment 1: " + spread.lines[0] + " vs " + plain.lines[0]);
+        if (spread.vectors === plain.vectors) throw new Error("the spacing moved no segment on this fixture");
+        await search("3", "2", "0");
+        return { plain: plain.lines, spread: spread.lines, vectorsSha: sha(spread.vectors) };
+      });
     }
 
     // k. help modal + changelog
