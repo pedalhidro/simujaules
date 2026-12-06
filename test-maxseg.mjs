@@ -20,12 +20,24 @@
 //   6. the app-side block-mean coarsening (coarsenFieldForMaxseg, imported
 //      from lib/maxseg-coarsen.js — the module app.js uses) handles
 //      masked/NaN cells and partial edge blocks;
-//   7. the too_short guard errors instead of returning garbage.
+//   7. the too_short guard errors instead of returning garbage;
+//   8. the CERTIFIED CEILING (`bound`, v91): never below the exact raw
+//      optimum (enumeration), equal to an independent sort-based
+//      recomputation on the field each segment's search read — through the
+//      peel and the diversity re-weighting, i.e. the per-tile cache is never
+//      stale — and `floor` = the line's integral ÷ bound;
+//   9. SEARCH EFFORT (v91): absent / 1 / garbage are the same run to the
+//      bit, more effort is never worse in the search's own order (reached
+//      the target, then score), and on a decoy field — more isolated hot
+//      spots than base seeds, plus a long corridor — it strictly wins and
+//      the floor says so;
+//  10. the factor picker (lib/maxseg-coarsen.js pickMaxsegFactor): automatic
+//      vs. requested search cell.
 // Run: node test-maxseg.mjs
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import { coarsenFieldForMaxseg } from "./lib/maxseg-coarsen.js";
+import { coarsenFieldForMaxseg, pickMaxsegFactor, MAXSEG_CELL_BUDGET } from "./lib/maxseg-coarsen.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -99,9 +111,12 @@ function prng(seed) {
 // under-length dead ends, and return the max TURN-PENALIZED score (the
 // search's own objective; turn factors are direction-symmetric, so directed
 // enumeration covers every traversal). Exponential; small grids only.
-function exactBest(density, allowed, H, W, dx, dy, targetLenM) {
+function exactBest(density, allowed, H, W, dx, dy, targetLenM, raw = false) {
   const lens = moveLens(dx, dy);
-  const tf = turnTable(dx, dy);
+  // raw: no turn penalty → the max plain line integral (densities are ≥ 0, so
+  // the maximum over ALL simple paths up to the stopping band is reached by
+  // one that stops in the band or at a dead end — what is enumerated here).
+  const tf = raw ? Array.from({ length: 8 }, () => new Array(8).fill(1)) : turnTable(dx, dy);
   const maxEdge = Math.max(...lens);
   let best = -Infinity;
   const visited = new Uint8Array(H * W);
@@ -595,6 +610,270 @@ for (const { name, dx, dy } of [
   for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) m2[r * W + c] = 0;
   const r2 = coarsenFieldForMaxseg(field, m2, H, W, f);
   assert(r2.allowed[0] === 0 && r2.density[0] === 0, "fully-masked block is disallowed");
+}
+
+// ---- 8. certified ceiling (bound / floor) ----
+// INDEPENDENT reference for the worker's tile knapsack, written from the
+// definition with a full sort per tile (the worker keeps a bounded heap and
+// caches tiles): a run is at most Lcap = target + diag long, so it spans at
+// most ⌊Lcap/dy⌋+1 rows and ⌊Lcap/dx⌋+1 columns and fits one tile of twice
+// that size at that stride; inside a tile no line beats weight `diag` on the
+// hottest cells until Lcap is used up.
+function refBound(F, allowed, H, W, dx, dy, targetLenM) {
+  const diag = Math.hypot(dx, dy);
+  const Lcap = targetLenM + diag;
+  const M = Math.floor(Lcap / diag), rem = Lcap - M * diag;
+  const tR = Math.floor(Lcap / dy) + 1, tC = Math.floor(Lcap / dx) + 1;
+  let best = 0;
+  for (let r0 = 0; r0 < H; r0 += tR)
+    for (let c0 = 0; c0 < W; c0 += tC) {
+      const vals = [];
+      for (let r = r0; r < Math.min(H, r0 + 2 * tR); r++)
+        for (let c = c0; c < Math.min(W, c0 + 2 * tC); c++) {
+          const i = r * W + c;
+          if (allowed[i] && F[i] > 0) vals.push(F[i]);
+        }
+      vals.sort((a, b) => b - a);
+      let ub = 0;
+      for (let k = 0; k < Math.min(M, vals.length); k++) ub += diag * vals[k];
+      if (vals.length > M) ub += rem * vals[M];
+      if (ub > best) best = ub;
+    }
+  return best;
+}
+// The worker's peel, replayed: density zeroed in the ±2-cell tube of a path.
+function peelTube(density, path, H, W) {
+  for (const cell of path) {
+    const r = (cell / W) | 0, c = cell - r * W;
+    for (let rr = Math.max(0, r - 2); rr <= Math.min(H - 1, r + 2); rr++)
+      for (let cc = Math.max(0, c - 2); cc <= Math.min(W - 1, c + 2); cc++)
+        density[rr * W + cc] = 0;
+  }
+}
+// The diversity weight, from its definition: octile distance (the 8-move
+// metric's closed form) to the nearest cell of any segment found so far.
+function diversityField(density, found, H, W, dx, dy, divM) {
+  const diag = Math.hypot(dx, dy);
+  const F = new Float32Array(density);
+  if (!found.length) return F;
+  for (let r = 0; r < H; r++)
+    for (let c = 0; c < W; c++) {
+      let d = Infinity;
+      for (const path of found)
+        for (const cell of path) {
+          const ar = Math.abs(((cell / W) | 0) - r), ac = Math.abs((cell % W) - c);
+          const m = Math.min(ar, ac);
+          const o = m * diag + (ar - m) * dy + (ac - m) * dx;
+          if (o < d) d = o;
+        }
+      if (d < divM) F[r * W + c] = density[r * W + c] * (d / divM);
+    }
+  return F;
+}
+{
+  console.log("certified ceiling vs exact enumeration");
+  for (const { name, dx, dy } of [
+    { name: "square cells", dx: 100, dy: 100 },
+    { name: "anisotropic cells", dx: 60, dy: 100 },
+  ]) {
+    const H = 6, W = 6, N = H * W, targetLenM = 500;
+    const rnd = prng(1234);
+    const density = new Float32Array(N);
+    for (let i = 0; i < N; i++) density[i] = rnd() * 10;
+    const allowed = new Uint8Array(N).fill(1);
+    allowed[8] = 0; allowed[27] = 0;
+    const exactRaw = exactBest(density, allowed, H, W, dx, dy, targetLenM, true);
+    const want = refBound(density, allowed, H, W, dx, dy, targetLenM);
+    // Shape knobs OFF: the search then maximises the raw integral itself.
+    const { done } = run({
+      kind: "maxseg", turnExp: 0, elongExp: 0,
+      density: new Float32Array(density), allowed: new Uint8Array(allowed),
+      H, W, dx, dy, targetLenM,
+    });
+    const seg = done.segments[0];
+    assert(Math.abs(seg.bound - want) <= 1e-9 * want, `${name}: bound == the independent recomputation`);
+    assert(seg.bound >= exactRaw, `${name}: bound ≥ the exact raw optimum (${seg.bound.toFixed(0)} ≥ ${exactRaw.toFixed(0)}; ceiling is ${(100 * exactRaw / seg.bound).toFixed(0)}% tight)`);
+    assert(seg.sum <= exactRaw * (1 + 1e-12), `${name}: found sum ≤ the exact optimum`);
+    assert(Math.abs(seg.floor - seg.sum / seg.bound) <= 1e-12 && seg.floor <= 1,
+      `${name}: floor = sum ÷ bound (${(100 * seg.floor).toFixed(1)}%), ≤ the true ratio ${(100 * seg.sum / exactRaw).toFixed(1)}%`);
+  }
+  // A uniform straight corridor: the ceiling is tight (floor = L/(L+diag)·…).
+  {
+    const H = 30, W = 80, N = H * W, dx = 100, dy = 100, targetLenM = 4000;
+    const density = new Float32Array(N);
+    for (let c = 0; c < W; c++) density[15 * W + c] = 5;
+    const { done } = run({
+      kind: "maxseg", turnExp: 0, elongExp: 0,
+      density, allowed: new Uint8Array(N).fill(1), H, W, dx, dy, targetLenM,
+    });
+    const seg = done.segments[0];
+    assert(seg.floor > 0.95 && seg.floor <= 1, `uniform corridor: the floor is tight (${(100 * seg.floor).toFixed(1)}%)`);
+  }
+}
+{
+  console.log("certified ceiling through the peel and the diversity weight (tile cache)");
+  for (const { name, H, W, dx, dy, targetLenM, seed, divM } of [
+    { name: "square, peel only", H: 48, W: 70, dx: 100, dy: 100, targetLenM: 800, seed: 7, divM: 0 },
+    { name: "anisotropic, peel only", H: 60, W: 45, dx: 60, dy: 100, targetLenM: 700, seed: 21, divM: 0 },
+    { name: "square, diversity 1.2 km", H: 48, W: 70, dx: 100, dy: 100, targetLenM: 800, seed: 7, divM: 1200 },
+    { name: "anisotropic, diversity 0.9 km", H: 60, W: 45, dx: 60, dy: 100, targetLenM: 700, seed: 21, divM: 900 },
+  ]) {
+    const N = H * W, nSegments = 6;
+    const rnd = prng(seed);
+    const density = new Float32Array(N);
+    // A hot district on a noisy background: every segment lands in the tile
+    // that then holds the maximum, so a stale tile would show.
+    for (let i = 0; i < N; i++) density[i] = rnd();
+    for (let r = 10; r < 26; r++) for (let c = 8; c < 30; c++) density[r * W + c] += 3 * rnd();
+    const allowed = new Uint8Array(N).fill(1);
+    for (let r = 0; r < H; r++) allowed[r * W + 37] = r % 9 === 0 ? 1 : 0; // a wall with gaps
+    const { done, error } = run({
+      kind: "maxseg", turnExp: 0.5, elongExp: 0.5, nSegments, diversityM: divM,
+      density: new Float32Array(density), allowed: new Uint8Array(allowed),
+      H, W, dx, dy, targetLenM,
+    });
+    assert(!error && done && done.segments.length === nSegments, `${name}: ${nSegments} segments`);
+    if (!done) continue;
+    const peeled = new Float32Array(density);
+    const found = [];
+    let worst = 0, floorsOk = true, mono = true, sumsOk = true, prev = Infinity;
+    for (const seg of done.segments) {
+      const F = divM > 0 ? diversityField(peeled, found, H, W, dx, dy, divM) : peeled;
+      const want = refBound(F, allowed, H, W, dx, dy, targetLenM);
+      // f32 chamfer distances in the worker vs. the closed form here.
+      worst = Math.max(worst, Math.abs(seg.bound - want) / want);
+      const audit = auditPath(seg, F, allowed, H, W, dx, dy);
+      if (Math.abs(audit.sum - seg.searchSum) > 1e-5 * Math.max(1, audit.sum)) sumsOk = false;
+      if (!(seg.floor <= 1 && Math.abs(seg.floor - seg.searchSum / seg.bound) <= 1e-12)) floorsOk = false;
+      if (seg.bound > prev * (1 + 1e-12)) mono = false;
+      prev = seg.bound;
+      peelTube(peeled, seg.path, H, W);
+      found.push(seg.path);
+    }
+    assert(worst <= (divM > 0 ? 1e-5 : 1e-9), `${name}: every segment's bound == recomputed from scratch on the field it searched (max rel Δ ${worst.toExponential(1)})`);
+    assert(sumsOk, `${name}: searchSum == the line's integral of the search field`);
+    assert(floorsOk, `${name}: floor = searchSum ÷ bound, never above 1`);
+    assert(mono, `${name}: the ceiling never rises as the field is peeled`);
+  }
+}
+
+// ---- 9. search effort ----
+{
+  console.log("search effort");
+  const mk = (seed, H, W) => {
+    const rnd = prng(seed);
+    const density = new Float32Array(H * W);
+    for (let i = 0; i < H * W; i++) density[i] = rnd() < 0.08 ? 5 + 5 * rnd() : rnd();
+    return density;
+  };
+  // (a) absent ≡ 1 ≡ garbage, to the bit.
+  {
+    const H = 50, W = 64, dx = 100, dy = 100, targetLenM = 1500;
+    const base = { kind: "maxseg", turnExp: 0.5, elongExp: 0.5, nSegments: 3, H, W, dx, dy, targetLenM };
+    const go = (extra) => run({ ...base, ...extra, density: mk(3, H, W), allowed: new Uint8Array(H * W).fill(1) }).done;
+    const ref = go({});
+    const same = (m) => m.segments.length === ref.segments.length && m.segments.every((sg, i) =>
+      sg.sum === ref.segments[i].sum && sg.score === ref.segments[i].score && sg.bound === ref.segments[i].bound &&
+      sg.path.length === ref.segments[i].path.length && sg.path.every((v, j) => v === ref.segments[i].path[j]));
+    assert(same(go({ effort: 1 })), "effort 1 == no effort field (same paths, sums, scores, bounds)");
+    assert(same(go({ effort: 0 })) && same(go({ effort: NaN })) && same(go({ effort: "x" })) && same(go({ effort: -3 })),
+      "effort 0 / NaN / garbage / negative == the default");
+    const big = go({ effort: 64 }), eight = go({ effort: 8 });
+    assert(big.segments[0].score === eight.segments[0].score && big.segments[0].path.length === eight.segments[0].path.length,
+      "effort is clamped at 8");
+  }
+  // (b) never worse in the search's own order: reached the target first, then score.
+  {
+    let ok = true, improved = 0, runs = 0;
+    for (const { dx, dy } of [{ dx: 100, dy: 100 }, { dx: 60, dy: 100 }])
+      for (let seed = 1; seed <= 6; seed++) {
+        const H = 44, W = 56, targetLenM = 1200;
+        let prev = null;
+        for (const effort of [1, 2, 4, 8]) {
+          const { done } = run({
+            kind: "maxseg", turnExp: 0.5, elongExp: 0.5, effort,
+            density: mk(100 + seed, H, W), allowed: new Uint8Array(H * W).fill(1), H, W, dx, dy, targetLenM,
+          });
+          const sg = done.segments[0];
+          const key = [sg.lengthM >= 0.95 * targetLenM ? 1 : 0, sg.score];
+          if (prev && (key[0] < prev[0] || (key[0] === prev[0] && key[1] < prev[1]))) ok = false;
+          if (prev && key[1] > prev[1]) improved++;
+          prev = key; runs++;
+        }
+      }
+    assert(ok, `more effort is never worse (${runs} runs; it strictly improved ${improved} times)`);
+  }
+  // (c) decoy: 30 isolated hot spots outrank a long corridor, so the 24 base
+  // seeds all start on spots, out of reach of the corridor; the extra seeds
+  // reach it. The floor is what tells the two results apart.
+  {
+    const H = 80, W = 60, N = H * W, dx = 100, dy = 100, targetLenM = 2000;
+    const mkDecoy = () => {
+      const rnd = prng(77);
+      const density = new Float32Array(N);
+      let spots = 0;
+      for (let r = 4; r <= 36; r += 8) for (let c = 4; c <= 44; c += 8) { density[r * W + c] = 11 + 0.01 * rnd(); spots++; }
+      for (let c = 5; c < 55; c++) density[70 * W + c] = 10 + 0.01 * rnd();
+      return { density, spots };
+    };
+    const go = (effort) => run({
+      kind: "maxseg", turnExp: 0, elongExp: 0, effort,
+      density: mkDecoy().density, allowed: new Uint8Array(N).fill(1), H, W, dx, dy, targetLenM,
+    }).done.segments[0];
+    const s1 = go(1), s2 = go(2);
+    const onCorridor = (sg) => sg.path.filter((i) => ((i / W) | 0) === 70).length / sg.path.length;
+    assert(mkDecoy().spots === 30, "decoy field has more hot spots (30) than base seeds (24)");
+    assert(onCorridor(s1) === 0, `effort 1 never reaches the corridor (floor ${(100 * s1.floor).toFixed(0)}%)`);
+    assert(onCorridor(s2) > 0.9, `effort 2 lays the line on the corridor (floor ${(100 * s2.floor).toFixed(0)}%)`);
+    assert(s2.score > s1.score && s2.sum > 2 * s1.sum, "…and collects more than twice as much");
+    assert(s1.floor < 0.3 && s2.floor > 0.8, "the floor tells the two apart (low → high)");
+    assert(s1.bound === s2.bound, "the ceiling does not depend on the effort");
+  }
+}
+// A target far longer than the grid can hold: the search still answers, and
+// the ceiling degrades to "every cell at full weight" instead of failing.
+{
+  console.log("certified ceiling with an over-long target");
+  const H = 12, W = 14, N = H * W, dx = 100, dy = 100;
+  const rnd = prng(4);
+  const density = new Float32Array(N);
+  let total = 0;
+  for (let i = 0; i < N; i++) { density[i] = rnd(); total += density[i]; }
+  for (const targetLenM of [1e7, Infinity]) {
+    const { done, error } = run({
+      kind: "maxseg", turnExp: 0, elongExp: 0,
+      density: new Float32Array(density), allowed: new Uint8Array(N).fill(1), H, W, dx, dy, targetLenM,
+    });
+    const seg = done && done.segments[0];
+    assert(!error && seg && Math.abs(seg.bound - Math.hypot(dx, dy) * total) <= 1e-9 * seg.bound && seg.floor > 0 && seg.floor <= 1,
+      `target ${targetLenM} m: bound = diag × Σ density, floor ${seg ? (100 * seg.floor).toFixed(0) : "?"}%`);
+  }
+}
+
+// ---- 10. factor picker (lib/maxseg-coarsen.js pickMaxsegFactor) ----
+{
+  console.log("search-cell factor (lib/maxseg-coarsen.js)");
+  // Small DEM: automatic = full resolution.
+  let p = pickMaxsegFactor(800, 900, 30, 20000);
+  assert(p.f === 1 && p.fAuto === 1 && Math.abs(p.steps - 20000 / 30) < 1e-9, "small DEM, no request → f = 1");
+  assert(pickMaxsegFactor(800, 900, 30, 20000, 0).f === 1 && pickMaxsegFactor(800, 900, 30, 20000, NaN).f === 1
+    && pickMaxsegFactor(800, 900, 30, 20000, -50).f === 1, "0 / NaN / negative request → automatic");
+  // A request coarsens: round(cell / minCell).
+  p = pickMaxsegFactor(800, 900, 30, 20000, 120);
+  assert(p.f === 4 && p.fAuto === 1 && Math.abs(p.steps - 20000 / 120) < 1e-9, "120 m on a 30 m DEM → f = 4");
+  assert(pickMaxsegFactor(800, 900, 30, 20000, 100).f === 3 && pickMaxsegFactor(800, 900, 30, 20000, 20).f === 1,
+    "requests round to the nearest whole factor, never below 1");
+  // Big DEM: the budget wins over a finer request, a coarser request wins over the budget.
+  const Hb = 9000, Wb = 15000; // 135 M cells
+  p = pickMaxsegFactor(Hb, Wb, 5, 20000);
+  assert(Math.ceil(Hb / p.f) * Math.ceil(Wb / p.f) <= MAXSEG_CELL_BUDGET
+    && Math.ceil(Hb / (p.f - 1)) * Math.ceil(Wb / (p.f - 1)) > MAXSEG_CELL_BUDGET,
+    `big DEM: the smallest factor under the budget (f = ${p.f})`);
+  assert(pickMaxsegFactor(Hb, Wb, 5, 20000, 10).f === p.f, "a request finer than automatic cannot be met");
+  assert(pickMaxsegFactor(Hb, Wb, 5, 20000, 100).f === 20, "a coarser request is honoured");
+  // The caller's resolution check: steps < 4 cannot be searched.
+  assert(pickMaxsegFactor(800, 900, 30, 1000, 500).steps < 4, "a cell too coarse for the target shows in `steps`");
+  assert(pickMaxsegFactor(100, 100, 30, 1000, 0, 0) === null, "no factor fits a zero budget → null");
 }
 
 // ---- 6. too_short guard ----
