@@ -851,7 +851,7 @@ async function groupCore(browser, port, F) {
         await clickId(page, "maxseg-run");
         await page.waitForFunction((w0) => {
           const el = document.getElementById("maxseg-meta");
-          return window.__smoke.maxsegWrites > w0 && window.__smoke.live === 0 && !/%/.test(el.textContent);
+          return window.__smoke.maxsegWrites > w0 && window.__smoke.live === 0 && /L = /.test(el.textContent);
         }, w0, { timeout: STEP_TIMEOUT, polling: 50 });
         await waitIdle(page);
         return { ...(await uiText(page, ["maxseg-meta"])), map: await mapDigest(page) };
@@ -881,6 +881,42 @@ async function groupCore(browser, port, F) {
         if (spread.vectors === plain.vectors) throw new Error("the spacing moved no segment on this fixture");
         await search("3", "2", "0");
         return { plain: plain.lines, spread: spread.lines, vectorsSha: sha(spread.vectors) };
+      });
+      // Search cell + effort + the certified floor (v91). Every result line
+      // carries "≥ N%"; a search cell twice the DEM's coarsens the grid (the
+      // line says so and the strokes move); more effort still returns a
+      // result. Ends on the i.maxseg search again, like the step above.
+      await step("i.maxseg-cell-effort", async () => {
+        const search = async (cell, effort) => {
+          const w0 = await page.evaluate(() => window.__smoke.maxsegWrites);
+          await setValue(page, "maxseg-cell", cell);
+          await setValue(page, "maxseg-effort", effort);
+          await clickId(page, "maxseg-run");
+          await page.waitForFunction((w0) => {
+            const el = document.getElementById("maxseg-meta");
+            return window.__smoke.maxsegWrites > w0 && window.__smoke.live === 0 && /L = /.test(el.textContent);
+          }, w0, { timeout: STEP_TIMEOUT, polling: 50 });
+          await waitIdle(page);
+          const lines = await page.evaluate(() => document.getElementById("maxseg-meta").innerHTML.split(/<br\s*\/?>/));
+          return { lines, vectors: JSON.stringify((await mapDigest(page, { compact: true })).vectors) };
+        };
+        const cellOf = (line) => Number((/~(\d+) m/.exec(line) || [])[1]);
+        const floorOf = (line) => Number((/≥ (\d+)%/.exec(line) || [])[1]);
+        const base = await search("", "1");
+        const cell0 = cellOf(base.lines[0]);
+        if (!(cell0 > 0)) throw new Error("no cell size in the result line: " + base.lines[0]);
+        for (const l of base.lines) {
+          const fl = floorOf(l);
+          if (!(fl >= 1 && fl <= 100)) throw new Error("no certified floor in the result line: " + l);
+        }
+        const coarse = await search(String(2 * cell0), "1");
+        if (Math.abs(cellOf(coarse.lines[0]) - 2 * cell0) > 1) throw new Error(`asked for a ${2 * cell0} m cell: ` + coarse.lines[0]);
+        if (coarse.vectors === base.vectors) throw new Error("the coarser search cell drew the same strokes");
+        const hard = await search("", "4");
+        if (cellOf(hard.lines[0]) !== cell0 || !(floorOf(hard.lines[0]) >= 1)) throw new Error("effort 4: " + hard.lines[0]);
+        const again = await search("", "1");
+        if (again.vectors !== base.vectors || again.lines.join("|") !== base.lines.join("|")) throw new Error("the default search did not come back after the controls were reset");
+        return { base: base.lines, coarse: coarse.lines, hard: hard.lines, coarseSha: sha(coarse.vectors), hardSha: sha(hard.vectors) };
       });
     }
 
@@ -1331,8 +1367,9 @@ async function groupNet(browser, port, F) {
         }, w0, { timeout: STEP_TIMEOUT, polling: 50 });
         await waitIdle(page);
         segs[v] = { ...(await uiText(page, ["maxseg-meta"])), map: (await mapDigest(page, { compact: true })).vectors };
-        // The pair-flow label reads as a share of trips ("… 12.3% …").
-        if (!/\d%/.test(segs[v]["maxseg-meta"])) throw new Error("segment label is not the pair-flow one: " + segs[v]["maxseg-meta"]);
+        // The pair-flow label reads as a share of trips ("… 12.34% …" — two
+        // decimals; the certified floor at the end of the line is a whole %).
+        if (!/\d\.\d\d%/.test(segs[v]["maxseg-meta"])) throw new Error("segment label is not the pair-flow one: " + segs[v]["maxseg-meta"]);
       }
       // The per-reference CSV gains the terrain columns.
       const csv = (await downloadFrom(page, "kpi-export-csv")).buf.toString("utf8");

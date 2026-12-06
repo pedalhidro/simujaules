@@ -2338,6 +2338,24 @@
               <input type="number" id="maxseg-spacing" value="0" min="0" step="any" data-i18n-title="maxseg.spacing.title" />
             </div>
           </div>
+          <!-- v91: the block the field is averaged over before the search
+               (blank = automatic), and the search effort (× the base number
+               of seeds; more is never worse by the search's own score). -->
+          <div class="row">
+            <div>
+              <label for="maxseg-cell" data-i18n="maxseg.cell" data-i18n-title="maxseg.cell.title">célula da busca (m)</label>
+              <input type="number" id="maxseg-cell" placeholder="auto" min="0" step="any" data-i18n-title="maxseg.cell.title" />
+            </div>
+            <div>
+              <label for="maxseg-effort" data-i18n="maxseg.effort" data-i18n-title="maxseg.effort.title">esforço da busca</label>
+              <select id="maxseg-effort" data-i18n-title="maxseg.effort.title">
+                <option value="1" data-i18n="maxseg.effort.1" selected>1× (padrão)</option>
+                <option value="2">2×</option>
+                <option value="4">4×</option>
+                <option value="8">8×</option>
+              </select>
+            </div>
+          </div>
           <!-- Shape knobs: multiplicative penalties in the SEARCH scoring only —
                the displayed sum is always the drawn line's own raw integral. -->
           <div class="row">

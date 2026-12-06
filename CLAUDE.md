@@ -321,6 +321,32 @@ hashes.
   What it is NOT: a removal test. Use is an upper bound on importance; the
   confirmation (barrier over the stretch, re-run, compare KPIs) is manual.
 
+- THE SEGMENT SEARCH'S CEILING IS A PROOF, NOT A HEURISTIC (3C.c, v91).
+  `maxDensitySegment` (`energy-worker.js`, JS only — no backend twin) returns
+  per segment a `bound` no simple 8-neighbour path can beat and `floor` =
+  the line's integral ÷ bound, shown as "guaranteed ≥ X% of the best
+  possible" (rounded DOWN). The bound is a per-tile fractional knapsack and
+  holds only while four things stay true: the moves are the classic 8 with
+  lengths dx / dy / diag; the reported sum is the trapezoid integral
+  Σ ½(F_a+F_b)·len; growth stops at the FIRST step past the target (so no
+  run exceeds target + diag); the path is simple. Change any of them and the
+  derivation in the comment above `MAXSEG_MAX_EFFORT` must be redone —
+  a too-low bound is a false guarantee and nothing errors. The tile bounds
+  are CACHED: every write to the search field `F` (the peel, `spreadFrom`)
+  must be followed by `refreshTiles` over the window it touched. The floor
+  compares against the field THAT search read (peeled; diversity-weighted on
+  segments 2+), never the original one. `test-maxseg.mjs` section 8 checks
+  the bound against exact enumeration and against an independent sort-based
+  recomputation after every peel — keep both. `effort` (1–8) only APPENDS
+  seeds to the unchanged base list, from one fixed recipe so the lists are
+  nested: effort 1 must stay bit-identical to the pre-v91 search, and "never
+  worse" is in the search's own order (reached the target, then `score`) —
+  not the raw sum, so the floor may dip with the shape knobs on; never
+  promise otherwise in the UI. The coarsening factor has one definition,
+  `lib/maxseg-coarsen.js` `pickMaxsegFactor` (the larger of the automatic
+  one and the user's `#maxseg-cell`); the trip-channel labels multiply the
+  block mean by that factor (a block mean dilutes a one-cell corridor by f).
+
 - THE WASM ENGINE IS THE BACKEND ENGINE (v80). `wasm/src/lib.rs`
   `include!`s `backend/src/main.rs` verbatim, so there is no third engine to
   keep in parity (the pre-v11 Wasm engine was a separate reimplementation —

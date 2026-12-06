@@ -12,6 +12,81 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v91 — 2026-12-06
+
+> **Busca de segmentos: célula da busca, esforço e um piso garantido.** A
+> busca de segmentos (3C.c) ganhou dois controles e um número novo no
+> resultado. *Célula da busca (m)*: o tamanho dos blocos de pixels cuja média
+> a busca enxerga — em branco continua automático; um valor maior suaviza o
+> mapa antes de traçar a linha (pistas paralelas e ruído de um pixel viram um
+> corredor só). *Esforço da busca* (1× a 8×): mais pontos de partida, nunca
+> com resultado pior pelo critério da própria busca. E cada linha agora diz
+> **"garante ≥ X% do máximo possível"** — um piso comprovado, não uma
+> estimativa: nenhuma linha contínua daquele comprimento colhe mais que a
+> soma exibida ÷ X%.
+
+**O que já existia.** A busca sempre rodou sobre a média de blocos de pixels,
+mas o tamanho do bloco era escolhido sozinho: o menor que cabe num teto de
+4 M de células — ou seja, a resolução do próprio DEM em mapas pequenos. Não
+havia como pedir um bloco maior, e o resultado não dizia quão perto do melhor
+possível a heurística tinha chegado.
+
+**Célula da busca.** O fator de engrossamento passa a ser o maior entre o
+automático e `round(célula ÷ célula do DEM)` (`lib/maxseg-coarsen.js`
+`pickMaxsegFactor`, que agora concentra essa escolha e é testada). Só
+engrossa: um pedido mais fino que o automático não pode ser atendido, e a
+linha de resultado diz a célula usada. Menos de 4 células ao longo do
+comprimento alvo continua recusado, com a mensagem dizendo o que mudar.
+Correção que veio junto: nos canais de viagens, a média por bloco dilui um
+corredor pelo fator (uma rua de um pixel que leva 10% das viagens vale 10%/f
+num bloco f×f), então o percentual do rótulo estava subestimado em DEMs
+grandes, onde o engrossamento automático já agia. O rótulo agora multiplica
+pelo fator — é a fração das viagens que cruza a célula inteira; com fator 1
+nada muda.
+
+**O piso garantido.** O problema é NP-difícil, então não há como prometer o
+ótimo; dá para *certificar* o resultado contra um teto que nenhuma linha
+ultrapassa. O teto (`bound`, em `maxDensitySegment`): a soma de uma linha é
+Σ densidade × peso por célula, com os pesos somando o comprimento e cada um
+no máximo uma diagonal; e uma linha de comprimento ≤ alvo + uma diagonal cabe
+numa janela de tamanho conhecido. Logo ela nunca colhe mais do que colheria
+se pudesse cobrir as células mais quentes de uma mesma janela, mesmo cortada
+em pedaços (uma mochila fracionária por janela, janelas sobrepostas, o máximo
+entre elas). O rótulo mostra a soma da linha ÷ teto, arredondada para baixo.
+Como ler: é justo em campos de corredores (um corredor reto e uniforme dá
+97%) e folgado em campos de manchas espalhadas que nenhuma linha contínua
+une; os expoentes de forma o reduzem de propósito, pois trocam densidade por
+retidão. Com vários segmentos, o teto de cada um é o do campo que restou
+depois dos anteriores (e, com espaçamento, o do campo ponderado que aquela
+busca enxergou). Num campo sintético de rede com 4 M de células os pisos
+ficaram entre 63% e 88%.
+
+**Esforço da busca.** O padrão parte de até 24 sementes; o esforço e leva a
+24·e. As sementes extras vêm depois das do padrão e de uma receita única
+(reserva 8× maior, metade da separação, empates por índice), então a lista de
+um esforço maior começa pela de um menor — e como uma semente posterior só
+substitui a melhor quando é estritamente melhor, mais esforço nunca piora o
+resultado na ordem da própria busca (alcançou o comprimento alvo; depois, a
+pontuação penalizada). Essa ordem não é a soma bruta: com os expoentes de
+forma ligados, o piso exibido pode cair um pouco. O custo é proporcional. No
+campo sintético acima, 8× melhorou a pontuação em 0,07% — ali o padrão já
+estava perto do seu melhor; o caso em que o esforço decide (mais manchas
+quentes isoladas que sementes, com um corredor longo ao lado) está nos
+testes: o piso sobe de 13% para 85%.
+
+**Sem custo no padrão.** Com os controles no padrão a busca é a mesma de
+antes, bit a bit (mesmos caminhos e somas em quatro cenários de 1 a 100
+segmentos); o teto acrescenta de 1 a 4% ao tempo (medido direto: 45 ms numa
+busca de 1,1 s, 114 ms numa de 12 s com 100 segmentos), porque as janelas
+são guardadas e só as tocadas por um segmento são refeitas.
+
+**Testes.** `test-maxseg.mjs`: o teto nunca fica abaixo do ótimo exato
+(enumeração), coincide com um recálculo independente no campo que cada busca
+leu — depois do descascamento e do peso de espaçamento, isto é, nenhuma
+janela guardada fica desatualizada —, esforço ausente ≡ 1 ≡ valores
+inválidos, mais esforço nunca pior em 48 execuções, o campo-isca, e o
+seletor de fator. `e2e/smoke.mjs` ganhou o passo `i.maxseg-cell-effort`.
+
 ## v90 — 2026-12-05
 
 > **Viagens dentro do orçamento, pelo terreno livre.** Num cálculo de

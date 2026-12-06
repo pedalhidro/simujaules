@@ -1,6 +1,6 @@
 // Max-density segment (3C.c): coarsening, the worker run, stroke rendering.
 import "./kpi.js"; // evaluation order — see ../app.js
-import { coarsenFieldForMaxseg } from "../lib/maxseg-coarsen.js";
+import { coarsenFieldForMaxseg, pickMaxsegFactor } from "../lib/maxseg-coarsen.js";
 import { t } from "./i18n.js";
 import { WORKER_URL } from "./boot.js";
 import { map } from "./map.js";
@@ -14,13 +14,12 @@ import { displayedPassesField } from "./render.js";
 // Post-hoc analysis over the LAST computed passes/density field: the search
 // in energy-worker.js (kind "maxseg" — multi-start self-avoiding greedy with
 // rollout lookahead) finds a continuous SIMPLE path of ~L km maximising
-// Σ densidade·metro. The field is block-averaged here first so the coarse
-// grid fits a fixed cell budget — the factor is chosen automatically (small
-// DEMs run at full resolution). Display/analysis layer only: never triggers
+// Σ densidade·metro. The field is block-averaged here first: the factor is
+// the larger of what fits a fixed cell budget (automatic; small DEMs run at
+// full resolution) and what the user's "search cell" asks for
+// (lib/maxseg-coarsen.js pickMaxsegFactor). Display/analysis layer only: never triggers
 // a recompute, never enters a bundle, and is cleared by cancelActiveCompute()
 // alongside everything else derived from the current grid + result.
-
-const MAXSEG_CELL_BUDGET = 4 * 1024 * 1024; // coarse cells — under the worker's 16 M guard
 
 export function clearMaxseg() {
   state.maxsegGen++;
@@ -38,21 +37,9 @@ export function clearMaxseg() {
   if (btn) btn.disabled = false;
 }
 
-// Smallest integer coarsening factor that brings the coarse grid under the
-// cell budget (the search's cost is dominated by a fixed pass over the cells
-// plus per-start work independent of grid size, so runs stay in the seconds
-// range regardless of DEM size). `steps` ≈ path cells at the target length —
-// the resolution sanity check.
-function maxsegPickFactor(H, W, minCellM, targetLenM) {
-  for (let f = 1; f <= 8192; f++) {
-    const Hc = Math.ceil(H / f), Wc = Math.ceil(W / f);
-    if (Hc * Wc <= MAXSEG_CELL_BUDGET) return { f, steps: targetLenM / (f * minCellM) };
-  }
-  return null;
-}
-
-// Block-mean coarsening (coarsenFieldForMaxseg) lives in lib/maxseg-coarsen.js
-// (shared with test-maxseg.mjs).
+// Block-mean coarsening (coarsenFieldForMaxseg) and the factor choice
+// (pickMaxsegFactor) live in lib/maxseg-coarsen.js (shared with
+// test-maxseg.mjs).
 
 function runMaxseg() {
   const r = state.lastResult;
@@ -112,8 +99,17 @@ function runMaxseg() {
   const spacingKm = parseFloat(document.getElementById("maxseg-spacing")?.value);
   const diversityM = Number.isFinite(spacingKm) && spacingKm > 0 ? spacingKm * 1000 : 0;
 
+  // Search cell (v91): the block the field is averaged over before the rope
+  // is laid, in metres; blank / 0 = automatic (the finest the cell budget
+  // allows). A coarser cell smooths the field; it can only coarsen.
+  const cellRaw = parseFloat(document.getElementById("maxseg-cell")?.value);
+  const cellM = Number.isFinite(cellRaw) && cellRaw > 0 ? cellRaw : 0;
+  // Search effort (v91): × the base number of seeds; the worker clamps to 1–8.
+  const effortRaw = parseInt(document.getElementById("maxseg-effort")?.value, 10);
+  const effort = Number.isFinite(effortRaw) ? Math.min(8, Math.max(1, effortRaw)) : 1;
+
   const minCellM = Math.min(dxM, dyM);
-  const pick = maxsegPickFactor(H, W, minCellM, targetLenM);
+  const pick = pickMaxsegFactor(H, W, minCellM, targetLenM, cellM);
   if (!pick || pick.steps < 4) { say(t("maxseg.too_short")); return; }
   const f = pick.f;
 
@@ -154,7 +150,7 @@ function runMaxseg() {
     say(t("maxseg.failed", err?.message || "worker error"));
   };
   w.postMessage(
-    { kind: "maxseg", density, allowed, H: Hc, W: Wc, dx: dxM * f, dy: dyM * f, targetLenM, turnExp, elongExp, elongLookbackM, nSegments, diversityM },
+    { kind: "maxseg", density, allowed, H: Hc, W: Wc, dx: dxM * f, dy: dyM * f, targetLenM, turnExp, elongExp, elongLookbackM, nSegments, diversityM, effort },
     [density.buffer, allowed.buffer],
   );
   say(t("maxseg.progress", 0));
@@ -213,11 +209,22 @@ function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel }) {
     // Pair-flow channels: the field is a SHARE of the counted trips, so the
     // mean along the segment reads directly as "x % of those trips ride each
     // metre of it" — said in the label instead of a bare density number.
+    // On a coarsened grid the block MEAN dilutes a corridor by the factor: a
+    // one-cell street carrying share s through an f×f block averages s/f. The
+    // trips crossing the search cell are the block's cross-section sum,
+    // ≈ mean × f — that is what the label states (v91; f = 1 is unchanged.
+    // Approximate where part of a block is masked: the mean is over its
+    // allowed cells only).
     const pairLabel = { pairs: "maxseg.result_pairs", terrain: "maxseg.result_terrain", latent: "maxseg.result_latent" }[channel];
+    // Certified floor (v91): the line's integral ÷ the worker's ceiling for
+    // the field that search read. Rounded DOWN — it is a guarantee.
+    const floorTxt = Number.isFinite(seg.floor) && seg.floor > 0
+      ? " · " + t("maxseg.floor", Math.min(100, Math.floor(100 * seg.floor + 1e-6)))
+      : "";
     const label = (segs.length > 1 ? `S${si + 1}: ` : "") + (pairLabel
       ? t(pairLabel,
           (seg.lengthM / 1000).toFixed(2),
-          (100 * meanD).toFixed(2),
+          (100 * meanD * f).toFixed(2),
           ratio.toFixed(1),
           Math.round(f * minCellM),
           Number.isFinite(seg.straightness) ? seg.straightness.toFixed(2) : "—")
@@ -228,7 +235,7 @@ function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel }) {
         ratio.toFixed(1),
         Math.round(f * minCellM),
         Number.isFinite(seg.straightness) ? seg.straightness.toFixed(2) : "—",
-      ));
+      )) + floorTxt;
     // Dark casing under each stroke: the segments hug the brightest corridor
     // cells by construction — exactly where a single thin line would vanish
     // into the hot end of the colormap.

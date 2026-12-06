@@ -1654,6 +1654,44 @@ const MAXSEG_MAX_SEGMENTS = 100; // consecutive-segments cap (cost ~linear in n)
 // Like every other knob it steers the SEARCH only (seeds, step scores,
 // rollouts, run selection): each reported sum stays the drawn line's own
 // integral of the peeled density, and segment 1 is unaffected.
+//
+// SEARCH EFFORT (msg.effort, 1–8; 1 / absent = the search exactly as before,
+// v91). The search is a heuristic over ≤ MAXSEG_STARTS seeds; effort e adds
+// seeds up to MAXSEG_STARTS·e. The extra seeds come AFTER the base ones and
+// from one fixed recipe (a pool MAXSEG_EFFORT_POOL× larger, half the
+// separation, ties broken by cell index), so the seed list of a higher
+// effort always begins with the list of a lower one — and since a later seed
+// only replaces the best run when it is strictly better, MORE EFFORT IS NEVER
+// WORSE in the search's own order: a run that reached the target length
+// first, then the selection `score` (penalized reward × straightness
+// weight). That order is NOT the raw integral: with the shape knobs on, a
+// better-scored line can collect slightly less, so `floor` below may dip.
+// Cost is ~linear in the effort.
+//
+// CERTIFIED CEILING (`bound`, v91). The search has no optimality guarantee,
+// but its result can be CERTIFIED against an upper bound that no simple
+// 8-neighbour path can beat, so each segment comes back with a provable floor
+// `floor` = (its own integral) ÷ bound ≤ 1 — "this line collects at least
+// floor × the best possible". The bound, for the field F the search read:
+//   (i) a path's integral Σ ½(F_a + F_b)·len is Σ_cells F_i·w_i, w_i = half
+//       the lengths of the path's steps at cell i: Σ w_i = path length, each
+//       cell appears once (simple path) and w_i ≤ diag (two steps, each at
+//       most a diagonal). So it is at most the fractional knapsack: weight
+//       diag on the hottest cells until the length is used up.
+//  (ii) no run is longer than Lcap = targetLenM + diag (growth stops at the
+//       first step past the target), and a path of length ≤ Lcap spans at
+//       most ⌊Lcap/dy⌋+1 rows and ⌊Lcap/dx⌋+1 columns — it lies inside one
+//       of the overlapping TILES twice that size at that stride.
+// bound = max over tiles of the knapsack over the tile's own cells: the best
+// a rope of that length could cover even cut into pieces, as long as the
+// pieces stay within one tile. It is a ceiling, not an estimate: tight on
+// corridor fields (the hottest cells line up), loose where the heat is in
+// scattered spots no continuous line can join. Changing the move set, the
+// trapezoid rule or the stopping rule invalidates (i)/(ii) — keep them in
+// step (test-maxseg.mjs checks the bound against exact enumeration and
+// against an independent recomputation).
+const MAXSEG_MAX_EFFORT = 8;
+const MAXSEG_EFFORT_POOL = 8;  // extra seeds are drawn from a pool this many times larger
 
 function maxDensitySegment(opts) {
   const {
@@ -1669,6 +1707,7 @@ function maxDensitySegment(opts) {
   const eExp = Number.isFinite(elongExp) ? Math.min(4, Math.max(0, elongExp)) : MAXSEG_ELONG_EXP;
   const lookM = (Number.isFinite(elongLookbackM) && elongLookbackM > 0) ? elongLookbackM : 0;
   const divM = (Number.isFinite(opts.diversityM) && opts.diversityM > 0) ? opts.diversityM : 0;
+  const effort = Math.min(MAXSEG_MAX_EFFORT, Math.max(1, (opts.effort | 0) || 1));
 
   const drs = [-1, -1, -1, 0, 0, 1, 1, 1];
   const dcs = [-1, 0, 1, -1, 1, -1, 0, 1];
@@ -1703,8 +1742,9 @@ function maxDensitySegment(opts) {
   // then greedily keep the densest seeds at least `sep` cells apart so the
   // starts probe different corridors instead of one hot blob. Re-run per
   // segment (the zeroed tube changes what "top density" means).
-  const heapIdx = new Int32Array(MAXSEG_TOP_POOL);
-  const heapVal = new Float64Array(MAXSEG_TOP_POOL);
+  const bigPool = MAXSEG_TOP_POOL * MAXSEG_EFFORT_POOL;   // effort > 1 only
+  const heapIdx = new Int32Array(effort > 1 ? bigPool : MAXSEG_TOP_POOL);
+  const heapVal = new Float64Array(effort > 1 ? bigPool : MAXSEG_TOP_POOL);
   let heapN = 0;
   const heapUp = (i) => {
     while (i > 0) {
@@ -1728,12 +1768,13 @@ function maxDensitySegment(opts) {
       i = m;
     }
   };
-  const pickStarts = () => {
+  // The `cap` highest-density allowed cells of the search field, unsorted.
+  const fillPool = (cap) => {
     heapN = 0;
     for (let i = 0; i < N; i++) {
       if (!allowed[i]) continue;
       const v = F[i];
-      if (heapN < MAXSEG_TOP_POOL) {
+      if (heapN < cap) {
         heapIdx[heapN] = i; heapVal[heapN] = v; heapUp(heapN++);
       } else if (v > heapVal[0]) {
         heapIdx[0] = i; heapVal[0] = v; heapDown();
@@ -1741,20 +1782,94 @@ function maxDensitySegment(opts) {
     }
     const pool = [];
     for (let i = 0; i < heapN; i++) pool.push([heapVal[i], heapIdx[i]]);
+    return pool;
+  };
+  const seedSep = Math.max(2, Math.round(targetLenM / minCell / 12)); // Chebyshev cells
+  const farFrom = (starts, idx, sep) => {
+    const r = (idx / W) | 0, c = idx - r * W;
+    for (const s of starts) {
+      const sr = (s / W) | 0, sc = s - sr * W;
+      if (Math.max(Math.abs(sr - r), Math.abs(sc - c)) < sep) return false;
+    }
+    return true;
+  };
+  const pickStarts = () => {
+    const pool = fillPool(MAXSEG_TOP_POOL);
     pool.sort((a, b) => b[0] - a[0]);
-    const sep = Math.max(2, Math.round(targetLenM / minCell / 12)); // Chebyshev cells
     const starts = [];
     for (const [, idx] of pool) {
-      const r = (idx / W) | 0, c = idx - r * W;
-      let far = true;
-      for (const s of starts) {
-        const sr = (s / W) | 0, sc = s - sr * W;
-        if (Math.max(Math.abs(sr - r), Math.abs(sc - c)) < sep) { far = false; break; }
-      }
-      if (far) starts.push(idx);
+      if (farFrom(starts, idx, seedSep)) starts.push(idx);
       if (starts.length >= MAXSEG_STARTS) break;
     }
+    if (effort > 1) {
+      // Extra seeds (see SEARCH EFFORT): appended, never reordering the base
+      // list; one recipe for every effort > 1, so the lists are nested.
+      const more = fillPool(bigPool);
+      more.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+      const sep2 = Math.max(1, seedSep >> 1);
+      const cap = MAXSEG_STARTS * effort;
+      for (const [v, idx] of more) {
+        if (starts.length >= cap) break;
+        if (!(v > 0)) break;                       // sorted: nothing left to seed on
+        if (farFrom(starts, idx, sep2)) starts.push(idx);
+      }
+    }
     return starts;
+  };
+
+  // ---- Certified ceiling: tile knapsack over the search field (see above) ----
+  const Lcap = targetLenM + diag;
+  const bM = Math.floor(Lcap / diag);             // cells that can take the full weight
+  const bRem = Lcap - bM * diag;                  // what is left for the next one
+  // Clamped to the grid: a tile never needs to be larger than it, and no
+  // tile holds more than N values (keeps an absurd target length harmless).
+  const tileR = Math.min(H, Math.floor(Lcap / dy) + 1), tileC = Math.min(W, Math.floor(Lcap / dx) + 1);
+  const nTR = Math.ceil(H / tileR), nTC = Math.ceil(W / tileC);
+  const tileUB = new Float64Array(nTR * nTC);
+  const bCap = Math.min(bM + 1, N);
+  const bHeap = new Float64Array(bCap);           // min-heap of a tile's bM+1 largest values
+  const computeTile = (ti, tj) => {
+    const r0 = ti * tileR, r1 = Math.min(H, r0 + 2 * tileR);
+    const c0 = tj * tileC, c1 = Math.min(W, c0 + 2 * tileC);
+    const cap = bCap;
+    let n = 0;
+    for (let r = r0; r < r1; r++) {
+      const base = r * W;
+      for (let c = c0; c < c1; c++) {
+        const i = base + c;
+        const v = F[i];
+        if (!(v > 0) || !allowed[i]) continue;
+        if (n < cap) {
+          let k = n++;
+          while (k > 0) { const p = (k - 1) >> 1; if (bHeap[p] <= v) break; bHeap[k] = bHeap[p]; k = p; }
+          bHeap[k] = v;
+        } else if (v > bHeap[0]) {
+          let k = 0;
+          for (;;) {
+            let m = 2 * k + 1;
+            if (m >= n) break;
+            if (m + 1 < n && bHeap[m + 1] < bHeap[m]) m++;
+            if (bHeap[m] >= v) break;
+            bHeap[k] = bHeap[m]; k = m;
+          }
+          bHeap[k] = v;
+        }
+      }
+    }
+    let total = 0;
+    for (let k = 0; k < n; k++) total += bHeap[k];
+    tileUB[ti * nTC + tj] = n > bM ? diag * (total - bHeap[0]) + bRem * bHeap[0] : diag * total;
+  };
+  // Recompute the tiles a changed window [r0..r1] × [c0..c1] can touch.
+  const refreshTiles = (r0, r1, c0, c1) => {
+    const i0 = Math.max(0, ((r0 / tileR) | 0) - 1), i1 = Math.min(nTR - 1, (r1 / tileR) | 0);
+    const j0 = Math.max(0, ((c0 / tileC) | 0) - 1), j1 = Math.min(nTC - 1, (c1 / tileC) | 0);
+    for (let ti = i0; ti <= i1; ti++) for (let tj = j0; tj <= j1; tj++) computeTile(ti, tj);
+  };
+  const ceiling = () => {
+    let m = 0;
+    for (let k = 0; k < tileUB.length; k++) if (tileUB[k] > m) m = tileUB[k];
+    return m;
   };
 
   // ---- Two-ended self-avoiding greedy growth with rollout lookahead ----
@@ -1907,7 +2022,7 @@ function maxDensitySegment(opts) {
   // One full search over the CURRENT density field. Returns the best run or
   // null; [pBase, pBase+pScale] is this call's slice of the progress bar.
   const findOne = (starts, pBase, pScale) => {
-  const best = { Rsel: -Infinity, Rraw: 0, len: 0, rho: 0, path: null };
+  const best = { Rsel: -Infinity, Rraw: 0, Rsrch: 0, len: 0, rho: 0, path: null };
   for (let si = 0; si < starts.length; si++) {
     const s = starts[si];
     gen++; // one generation per start — invalidates all prior marks at O(1)
@@ -1921,6 +2036,7 @@ function maxDensitySegment(opts) {
     let headDir = 8, tailDir = 8;    // 8 = no previous direction yet
     let headDir0 = 8, tailDir0 = 8;  // each leg's FIRST outward move (kink coupling)
     let len = 0, Rraw = 0, Rpen = 0;
+    let Rsrch = 0;                // the line's integral of the SEARCH field (≡ Rraw with diversity off)
     let lastPen = 0, lastLen = 0; // final accepted step, for selection proration
 
     // Local anti-round-trip anchor for one side: the path cell ~lookM metres
@@ -2016,6 +2132,7 @@ function maxDensitySegment(opts) {
       stamp[bestN] = bestSide === 0 ? headLen : -tailLen; // signed along-path coord
       stampGen[bestN] = gen;
       Rraw += rawBase;
+      Rsrch += bestBase;
       Rpen += bestPen;
       lastPen = bestPen; lastLen = lens[bestK];
     }
@@ -2050,7 +2167,7 @@ function maxDensitySegment(opts) {
       for (let i = headArr.length - 1; i >= 0; i--) path[p++] = headArr[i];
       path[p++] = s;
       for (let i = 0; i < tailArr.length; i++) path[p++] = tailArr[i];
-      best.Rsel = Rsel; best.Rraw = Rraw; best.len = len; best.rho = rho; best.path = path;
+      best.Rsel = Rsel; best.Rraw = Rraw; best.Rsrch = Rsrch; best.len = len; best.rho = rho; best.path = path;
     }
     postMessage({ kind: "progress", progress: pBase + pScale * ((si + 1) / starts.length) });
   }
@@ -2064,6 +2181,9 @@ function maxDensitySegment(opts) {
     lengthM: best.len,       // true metric length (exact edge sum)
     straightness: best.rho,  // chord/length ∈ (0,1] — 1 − circular variance
                              // of the step headings (1 = perfectly straight)
+    score: best.Rsel,        // the search's own selection score (what more
+                             // effort can only raise)
+    searchSum: best.Rsrch,   // integral of the field the search read
   };
   };
 
@@ -2076,6 +2196,7 @@ function maxDensitySegment(opts) {
   // map, not along a route), and F is rebuilt as peeled density × w. dNear
   // only ever shrinks, so earlier segments' weights are kept (the distance is
   // to the NEAREST found segment).
+  const spreadWin = [0, 0, 0, 0];   // the window the last spreadFrom rewrote
   const spreadFrom = (path) => {
     let r0 = H, r1 = -1, c0 = W, c1 = -1;
     for (let i = 0; i < path.length; i++) {
@@ -2088,6 +2209,7 @@ function maxDensitySegment(opts) {
     const padC = Math.max(MAXSEG_HALO_CELLS, Math.ceil(divM / dx) + 1);
     r0 = Math.max(0, r0 - padR); r1 = Math.min(H - 1, r1 + padR);
     c0 = Math.max(0, c0 - padC); c1 = Math.min(W - 1, c1 + padC);
+    spreadWin[0] = r0; spreadWin[1] = r1; spreadWin[2] = c0; spreadWin[3] = c1;
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
         const i = r * W + c;
@@ -2119,6 +2241,7 @@ function maxDensitySegment(opts) {
 
   // ---- Segment loop: find, peel (zero the tube), repeat ----
   const segments = [];
+  for (let ti = 0; ti < nTR; ti++) for (let tj = 0; tj < nTC; tj++) computeTile(ti, tj);
   for (let g = 0; g < nSeg; g++) {
     const starts = pickStarts();
     if (!starts.length) break;
@@ -2128,18 +2251,31 @@ function maxDensitySegment(opts) {
     // rather than return arbitrary zero-sum lines (segment 1 keeps the old
     // behaviour: even a zero field returns its best-effort path).
     if (g > 0 && !(res.sum > 0)) break;
+    // Certified floor against the ceiling of the field THIS search read.
+    res.bound = ceiling();
+    res.floor = res.bound > 0 ? Math.min(1, res.searchSum / res.bound) : null;
     segments.push(res);
     if (g < nSeg - 1) {
+      let pr0 = H, pr1 = -1, pc0 = W, pc1 = -1;
       for (let i = 0; i < res.path.length; i++) {
         const cell = res.path[i];
         const r = (cell / W) | 0, c = cell - r * W;
         const r0 = Math.max(0, r - MAXSEG_HALO_CELLS), r1 = Math.min(H - 1, r + MAXSEG_HALO_CELLS);
         const c0 = Math.max(0, c - MAXSEG_HALO_CELLS), c1 = Math.min(W - 1, c + MAXSEG_HALO_CELLS);
+        if (r0 < pr0) pr0 = r0; if (r1 > pr1) pr1 = r1;
+        if (c0 < pc0) pc0 = c0; if (c1 > pc1) pc1 = c1;
         for (let rr = r0; rr <= r1; rr++)
           for (let cc = c0; cc <= c1; cc++)
             density[rr * W + cc] = 0;
       }
-      if (diversify) spreadFrom(res.path);
+      if (diversify) {
+        // spreadFrom rebuilds F over its own (larger) window from the peeled
+        // density — the peel reaches F through it.
+        spreadFrom(res.path);
+        refreshTiles(spreadWin[0], spreadWin[1], spreadWin[2], spreadWin[3]);
+      } else {
+        refreshTiles(pr0, pr1, pc0, pc1);
+      }
     }
   }
   if (!segments.length) return { error: "unreachable" };
