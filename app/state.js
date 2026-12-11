@@ -27,6 +27,12 @@ export const state = {
   // Snapshot of the last compute's config (engine, refs, budget, mode), taken
   // at run start so the post-compute online correction can compare the
   // estimate it would have made against the real elapsed time.
+  // The last result as one line ("19,8 kJ · 2,82 km"), when it traced a
+  // route — shown in 3A, the status line and the phone sheet head.
+  lastSummary: null,
+  // { mode, density } of the run behind the displayed field — the on-map
+  // legend captions the colours from it.
+  lastResultKind: null,
   lastRun: null,
   // Predicted compute ms for lastRun (corrected) — drives the synthetic
   // progress of wasm jobs, which can't report progress mid-call.

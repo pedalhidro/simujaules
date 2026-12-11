@@ -1,7 +1,7 @@
 // Accessibility KPIs (3B) from the ref↔ref energy matrix, and their CSV exports.
 import "./run.js"; // evaluation order — see ../app.js
 import { reachCounts, reachGap, recoverableTrips } from "../lib/pair-flow.js";
-import { t } from "./i18n.js";
+import { fmtNum, t } from "./i18n.js";
 import { state } from "./state.js";
 import { kpiInvalidate, makeRefIcon } from "./points.js";
 
@@ -25,6 +25,17 @@ import { kpiInvalidate, makeRefIcon } from "./points.js";
 // block then reads both — the same KPIs on free terrain, the share of the
 // terrain's reach the network delivers, and the trips only the terrain
 // allows (the most any new link can add). Still threshold-only arithmetic.
+
+// The first line's target ("… reach at least N others"). The initiative's is
+// one million people; an area holding fewer than four million gets a quarter
+// of its own people instead, rounded to one significant figure — a target
+// nobody there could meet reads as 0 % and says nothing.
+export function defaultReachTarget(popM) {
+  if (!(popM > 0) || popM >= 4_000_000) return 1_000_000;
+  const q = popM / 4;
+  const mag = Math.pow(10, Math.floor(Math.log10(q)));
+  return Math.max(1, Math.round(q / mag) * mag);
+}
 
 // Engine rows → outbound rows ("to" rows hold e(j→i): transpose once).
 function outboundMatrix(matrix, K, mode) {
@@ -67,6 +78,9 @@ export function installKpiResult(matrix, snap, outdated, matrixAlt = null) {
   // hand-entered M for KPI 1 — KPI 2 works without one).
   const popInput = document.getElementById("kpi-pop");
   if (popInput) popInput.value = snap.popM != null ? String(Math.round(snap.popM)) : "";
+  // The target follows the area until the person types their own.
+  const kInput = document.getElementById("kpi-k");
+  if (kInput && kInput.dataset.auto === "1") kInput.value = String(defaultReachTarget(snap.popM));
   const popLabel = document.getElementById("kpi-pop-label");
   if (popLabel) {
     popLabel.setAttribute("data-i18n", snap.popM != null ? "kpi.pop_census" : "kpi.pop");
@@ -143,19 +157,44 @@ function renderKpiBlock() {
     if (terr) { terr.style.display = "none"; terr.textContent = ""; }
     if (out1) out1.textContent = "—";
     if (out2) out2.textContent = "—";
+    const note = document.getElementById("kpi-pop-note");
+    if (note) { note.textContent = ""; note.hidden = true; }
     if (metaEl) metaEl.textContent = "";
     if (warnEl) { warnEl.textContent = t("kpi.backend_no_matrix"); warnEl.style.display = ""; }
     return;
   }
   const ev = kpiEval();
   if (!ev) return;
-  const pct = (n) => (100 * n / ev.K).toFixed(1);
-  if (out1) {
-    out1.innerHTML = ev.popM != null
-      ? t("kpi.out1", pct(ev.pass1), Math.round(ev.kPeople).toLocaleString(), ev.eK)
-      : t("kpi.out1_need_pop");
+  const pct = (n) => fmtNum(100 * n / ev.K, 1);
+  const big = (txt) => `<span class="v">${txt}</span>`;
+  if (out1) out1.innerHTML = big(ev.popM != null ? `${pct(ev.pass1)}%` : "—");
+  if (out2) out2.innerHTML = big(`${pct(ev.pass2)}%`);
+  // Under the first sentence: what it still needs, or why it cannot be met.
+  const noteEl = document.getElementById("kpi-pop-note");
+  if (noteEl) {
+    noteEl.textContent = "";
+    if (ev.popM == null) {
+      noteEl.textContent = t("kpi.out1_need_pop");
+    } else if (ev.kPeople > ev.popM) {
+      const suggest = defaultReachTarget(ev.popM);
+      noteEl.append(t("kpi.pop_note", fmtNum(Math.round(ev.popM)), fmtNum(Math.round(ev.kPeople))), " ");
+      if (suggest <= ev.popM) {
+        const use = document.createElement("button");
+        use.type = "button";
+        use.className = "secondary";
+        use.textContent = t("kpi.pop_use", fmtNum(suggest));
+        use.addEventListener("click", () => {
+          const k = document.getElementById("kpi-k");
+          if (!k) return;
+          k.value = String(suggest);
+          delete k.dataset.auto;
+          renderKpiBlock();
+        });
+        noteEl.append(use);
+      }
+    }
+    noteEl.hidden = !noteEl.hasChildNodes();
   }
-  if (out2) out2.innerHTML = t("kpi.out2", pct(ev.pass2), ev.jPct, ev.eJ);
   // Compare runs: what the terrain alone would give, and how much of it the
   // network delivers at E₁.
   const terrEl = document.getElementById("kpi-terrain");
@@ -164,25 +203,27 @@ function renderKpiBlock() {
     if (!tr) { terrEl.style.display = "none"; terrEl.textContent = ""; }
     else {
       const reach = (mean) => (ev.popM != null
-        ? Math.round((ev.popM / ev.K) * mean).toLocaleString()
-        : `${(100 * mean / ev.K).toFixed(1)}%`);
+        ? fmtNum(Math.round((ev.popM / ev.K) * mean))
+        : `${fmtNum(100 * mean / ev.K, 1)}%`);
       const lines = [
         ev.popM != null
           ? t("kpi.terrain_kpis", pct(tr.pass1), pct(tr.pass2))
           : t("kpi.terrain_kpi2", pct(tr.pass2)),
         t(ev.popM != null ? "kpi.terrain_gap" : "kpi.terrain_gap_frac",
           ev.eK, reach(tr.gap.meanNet), reach(tr.gap.meanTer),
-          tr.gap.efficiency != null ? (100 * tr.gap.efficiency).toFixed(1) : "—"),
-        t("kpi.terrain_recoverable", tr.recoverable.toLocaleString(), ev.eK,
-          (100 * tr.recoverable / Math.max(1, ev.K * (ev.K - 1))).toFixed(1)),
+          tr.gap.efficiency != null ? fmtNum(100 * tr.gap.efficiency, 1) : "—"),
+        t("kpi.terrain_recoverable", fmtNum(tr.recoverable), ev.eK,
+          fmtNum(100 * tr.recoverable / Math.max(1, ev.K * (ev.K - 1)), 1)),
       ];
       terrEl.innerHTML = lines.join("<br/>");
       terrEl.style.display = "";
     }
   }
   if (metaEl) {
-    const budget = kpi.eMax > 0 ? `${kpi.eMax} kJ${kpi.mode === "round" ? ` (${kpi.eMaxMode})` : ""}` : t("kpi.meta_no_budget");
-    let s = t("kpi.meta", kpi.K, kpi.mode, budget);
+    const budget = kpi.eMax > 0
+      ? t("kpi.meta_budget", fmtNum(kpi.eMax)) + (kpi.mode === "round" && kpi.eMaxMode ? ` (${t("budget." + kpi.eMaxMode)})` : "")
+      : t("kpi.meta_no_budget");
+    let s = t("kpi.meta", kpi.K, t("kpi.mode." + kpi.mode), budget);
     if (!kpi.refsMatch) s += `<br/>${t("kpi.refs_changed")}`;
     metaEl.innerHTML = s;
   }
@@ -191,7 +232,7 @@ function renderKpiBlock() {
     if (kpi.eMax > 0 && (ev.eK * ev.corr > kpi.eMax || ev.eJ * ev.corr > kpi.eMax)) {
       msgs.push(t("kpi.warn_budget", kpi.eMax));
     }
-    if (ev.corr > 1) msgs.push(t("kpi.corr_note", ev.corr.toFixed(2)));
+    if (ev.corr > 1) msgs.push(t("kpi.corr_note", fmtNum(ev.corr, 2)));
     warnEl.textContent = msgs.join(" ");
     warnEl.style.display = msgs.length ? "" : "none";
   }
@@ -219,8 +260,8 @@ function kpiRecolorMarkers(ev) {
     const color = v <= 1 ? kpiLerpHex("#d73027", "#fee08b", v) : kpiLerpHex("#fee08b", "#1a9850", v - 1);
     marker.setIcon(makeRefIcon(i + 1, color));
     const tip = ev.popM != null
-      ? t("kpi.marker_tooltip", i + 1, Math.round((ev.popM / kpi.K) * ev.c1[i]).toLocaleString(), ev.eK)
-      : t("kpi.marker_tooltip_frac", i + 1, (100 * ev.c1[i] / kpi.K).toFixed(1), ev.eK);
+      ? t("kpi.marker_tooltip", i + 1, fmtNum(Math.round((ev.popM / kpi.K) * ev.c1[i])), ev.eK)
+      : t("kpi.marker_tooltip_frac", i + 1, fmtNum(100 * ev.c1[i] / kpi.K, 1), ev.eK);
     marker.unbindTooltip().bindTooltip(tip);
   }
 }
@@ -287,6 +328,15 @@ function kpiExportMatrixCsv() {
   kpiDownload("simujaules-access-matrix.csv", lines.join("\n") + "\n");
 }
 
+// Typing a target of one's own stops it from following the area.
+document.getElementById("kpi-k")?.addEventListener("input", (e) => {
+  if (e.isTrusted) delete e.currentTarget.dataset.auto;
+});
+// ...and until then it also follows a hand-entered number of people.
+document.getElementById("kpi-pop")?.addEventListener("input", (e) => {
+  const k = document.getElementById("kpi-k");
+  if (k && k.dataset.auto === "1") k.value = String(defaultReachTarget(parseFloat(e.currentTarget.value)));
+});
 // Threshold edits re-evaluate the cached matrix live — never a recompute.
 for (const id of ["kpi-ek", "kpi-k", "kpi-ej", "kpi-j", "kpi-pop", "kpi-corr"]) {
   document.getElementById(id)?.addEventListener("input", () => { if (state.kpi) renderKpiBlock(); });

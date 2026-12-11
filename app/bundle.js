@@ -1,7 +1,7 @@
 // Bundle export/import: metadata.jsonld, route GeoJSON, rendered images,
 // downloadBundle(), loadBundleFile(), applyMetadataToUI().
 import "./grid.js"; // evaluation order — see ../app.js
-import { t } from "./i18n.js";
+import { fmtNum, t } from "./i18n.js";
 import { applyConfig, collectConfig, setGroupOpen } from "./panel.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
@@ -16,7 +16,7 @@ import {
 } from "./network-view.js";
 import { graphJunctionMode } from "./graph-mode.js";
 import {
-  addRefPoint, makeSrcDstIcon, refHistoryPush, refHistorySettle, syncRefDisplay,
+  addRefPoint, refHistoryPush, refHistorySettle, setEndpoint, syncPointDisplays, syncRefDisplay,
   updateRunButtonState,
 } from "./points.js";
 import { renderResult } from "./run.js";
@@ -504,7 +504,7 @@ export async function exportRenderedImages() {
     a.click();
     setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 100);
     status.textContent =
-      t("status.exported_layers", items.length, (blob.size / 1024 / 1024).toFixed(1));
+      t("status.exported_layers", items.length, fmtNum(blob.size / 1024 / 1024, 1));
   } catch (err) {
     console.error("[export-rendered] failed:", err);
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.export_failed", escapeHtml(err.message))}</span>`;
@@ -643,7 +643,7 @@ export async function downloadBundle() {
     document.body.appendChild(a);
     a.click();
     setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 100);
-    status.textContent = t("status.bundle_saved", (blob.size / 1024 / 1024).toFixed(1));
+    status.textContent = t("status.bundle_saved", fmtNum(blob.size / 1024 / 1024, 1));
   } catch (err) {
     console.error("[bundle] download failed:", err);
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.download_failed", escapeHtml(err.message))}</span>`;
@@ -954,30 +954,17 @@ export function applyMetadataToUI(md, bin = {}) {
   if (Array.isArray(p.src)) state.src = p.src.slice(0, 2);
   if (Array.isArray(p.dst)) state.dst = p.dst.slice(0, 2);
 
-  function placeMarker(point, label) {
-    if (!state.dem || !point) return null;
-    const [r, c] = point;
-    const { originX, originY, dx, dy } = state.dem;
-    const latlng = L.latLng(originY - (r + 0.5) * dy, originX + (c + 0.5) * dx);
-    return L.marker(latlng, { icon: makeSrcDstIcon(label === "Source" ? "src" : "dst") })
-      .addTo(map).bindTooltip(label);
-  }
   // Don't drop markers onto a mismatched DEM — they'd land on bogus pixels.
   // Also skip in density mode — the "Pick points" UI is hidden / disabled
   // there and stale src/dst markers would just clutter the map.
   const densityOnNow = !!document.getElementById("want-density")?.checked;
   if (state.dem && state.src && demMatch !== false && !densityOnNow) {
-    if (state.srcMarker) state.srcMarker.remove();
-    state.srcMarker = placeMarker(state.src, "Source");
-    document.getElementById("src-display").textContent = `r=${state.src[0]}, c=${state.src[1]}`;
-    document.getElementById("src-display").classList.add("set");
+    setEndpoint("src", state.src);
   }
   if (state.dem && state.dst && demMatch !== false && !densityOnNow) {
-    if (state.dstMarker) state.dstMarker.remove();
-    state.dstMarker = placeMarker(state.dst, "Destination");
-    document.getElementById("dst-display").textContent = `r=${state.dst[0]}, c=${state.dst[1]}`;
-    document.getElementById("dst-display").classList.add("set");
+    setEndpoint("dst", state.dst);
   }
+  syncPointDisplays();
 
   // ---- Reference points (multi-ref density) ------------------------------
   // Re-stamp the FIFO ring exactly as it was. addRefPoint pushes + numbers

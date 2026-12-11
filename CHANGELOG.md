@@ -12,6 +12,104 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v92 — 2026-12-11
+
+> **Interface revista: do primeiro toque ao resultado, em palavras e números
+> de gente.** Quem chega pela primeira vez vê um cartão com *Experimentar o
+> exemplo* — um toque carrega um terreno pequeno, marca a partida e calcula.
+> A partida e a chegada viraram **A** e **B**, que dá para arrastar; o botão
+> de calcular diz o que falta quando está apagado. O resultado chega como
+> frase (*51,7 kJ · 2,45 km até a chegada*), com uma legenda no próprio mapa
+> que mostra os kJ das duas pontas da escala e o valor do lugar tocado. A
+> paleta padrão agora vai do escuro ao claro. Os indicadores de 3B viraram
+> duas frases que se preenchem (*Com até 200 kJ, 95% das pessoas alcançam
+> pelo menos 40.000 outras*) e a busca de trechos, uma pergunta. Dá para
+> **compartilhar** o resultado como imagem e, nos terrenos de exemplo, como
+> link que refaz o cálculo. A ajuda abre com três frases, um desenho e o
+> botão do exemplo. No celular, o painel é uma folha que mostra o resultado
+> sem cobrir o mapa. Os números seguem o idioma da página (vírgula decimal em
+> português) e o vocabulário ficou mais simples: terreno, ruas, partida,
+> chegada, limite de energia.
+
+Nenhum motor mudou: `energy-worker.js`, `graph-engine.js`, os módulos wasm e
+o backend são os da v91, e os arquivos de dados de um pacote exportado
+(campos, rotas, máscaras) saem byte a byte iguais — conferido pelo e2e contra
+a v91 (só o `metadata.jsonld`, que guarda a paleta, e as imagens mudam).
+
+**Três módulos novos no fim da cadeia de `app/`** (28–30, só exibição):
+`app/guide.js` (os três passos, o resumo de uma linha de cada grupo, os
+grupos abertos lembrados em `simu-groups`, as explicações "?", o cartão de
+boas-vindas e o exemplo de um toque, a altura da folha no celular),
+`app/legend.js` (a legenda no mapa, o valor sob o ponteiro ou do último
+toque, a entrada do resultado) e `app/share.js` (imagem e link). `app.js`
+passa a importar `app/share.js` primeiro.
+
+**Primeira visita.** `#welcome-card` aparece enquanto `simu-welcomed` não
+está gravado e não há terreno; some de vez com qualquer resposta ou quando um
+terreno chega por outro caminho. *Experimentar o exemplo* (`runExampleTour`)
+carrega o Entorno da Água Preta (~2 MB), marca a partida na célula válida
+mais perto do centro e aciona o cálculo de sempre. O mesmo botão está na
+abertura da ajuda.
+
+**Pontos.** A e B são marcadores arrastáveis; um toque com os dois já
+marcados move o mais próximo. Com ruas carregadas o marcador vai para a
+célula de rua em que o cálculo de fato começa (antes ficava no lugar do
+toque). Os campos mostram latitude e longitude (com ponto decimal em qualquer
+idioma — é o que os aplicativos de mapa leem ao colar); a célula da grade
+fica em `data-cell`.
+
+**Resultado.** A linha de estado e `#result-meta` dizem o resultado em kJ e
+km, na ordem em que a pessoa pergunta; os detalhes técnicos (tempo, passagens
+máximas) vêm depois. `fmtNum`/`fmtKJ`/`fmtKm`/`fmtDuration`/`fmtSci` em
+`app/i18n.js` são o único caminho de número para a tela. Seguem com ponto: os
+CSVs, o `metadata.jsonld`, coordenadas e os `placeholder` dos campos
+numéricos. Nenhum número novo de energia foi criado — tudo o que a legenda e
+as frases mostram é lido do campo que o motor devolveu.
+
+**Paleta.** Padrão `CET_L8` (era `cmo_phase`, cíclica: o mesmo tom nas duas
+pontas da escala). O seletor ganhou um grupo de sugeridas; quem já tinha
+escolhido uma paleta continua com ela.
+
+**3B — Quem alcança quem.** Duas frases com os campos dentro delas
+(`#kpi-ek`, `#kpi-k`, `#kpi-ej`, `#kpi-j`). O alvo da primeira frase começa em
+1.000.000 ou, se o recorte tem menos de 4 milhões de pessoas, em um quarto da
+população arredondado para um algarismo (`defaultReachTarget`), e acompanha
+a população até alguém digitar o seu; alvo maior que a população ganha um
+aviso com o botão *Usar N*. Mexer nesses campos só reavalia o que está em
+memória, como antes. Explicação e ajuste fino ficam num bloco recolhido.
+
+**3C.c — busca de trechos.** A pergunta é a frase (*Qual trecho de N km mais
+gente usaria?*); as opções de busca ficam recolhidas. A linha de resultado
+começa pelo número que importa e mantém `L = … km`, a célula (`~N m`) e o
+piso garantido.
+
+**Compartilhar.** *Salvar imagem* compõe um PNG do mapa como está na tela
+(camadas visíveis na ordem e opacidade em que aparecem, A/B, rota, legenda,
+resultado e créditos das fontes). *Copiar link* existe só para os terrenos
+de exemplo: `#ex=<exemplo>&a=<lat,lng>&b=<lat,lng>&mode=…` mais os parâmetros
+que diferem do padrão. Um link é entrada de fora: cada valor é conferido
+contra o controle que ele ajusta, e só esses controles são tocados (nunca
+URLs nem a fonte do cálculo). Só o exemplo pequeno abre sozinho; os outros
+perguntam antes de baixar.
+
+**Ajuda.** Abertura com três frases, um desenho e o botão do exemplo; os 21
+tópicos viraram blocos recolhidos. Os scripts inline do `index.html` não
+foram tocados (os hashes da CSP seguem valendo).
+
+**Letra e toque.** Piso de 13 px no texto do painel, alvos de 44 px no
+toque, os grupos numerados com nomes simples (os códigos 1A–3D ficam, porque
+a ajuda e as mensagens se referem a eles).
+
+**Textos.** ~270 strings revistas em PT e EN (DEM → terreno, rede → ruas,
+fonte/destino → partida/chegada, orçamento → limite de energia, bundle →
+pacote, backend → servidor de cálculo, segmento → trecho), com os textos de
+reserva do HTML sincronizados.
+
+**e2e.** O harness passa a simular uma visita de retorno (o cartão tem o
+grupo novo `u`, 4 passos), lê a célula dos pontos em `data-cell`, usa
+`CET_L4` como paleta não padrão e interpreta números no idioma da página.
+79/79.
+
 ## v91 — 2026-12-06
 
 > **Busca de segmentos: célula da busca, esforço e um piso garantido.** A

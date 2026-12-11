@@ -2,7 +2,7 @@
 // the physics → cost-bundle readout (readCost), config export/import/reset.
 import "./i18n.js"; // evaluation order — see ../app.js
 import { deriveCost } from "../lib/cost.js";
-import { currentLang, setLang, t } from "./i18n.js";
+import { currentLang, fmtNum, setLang, t } from "./i18n.js";
 import { DEFAULT_LAYER_ORDER, applyLayerOrder, layerOrder, setLayerOrder } from "./map.js";
 import { escapeHtml, state } from "./state.js";
 import { computeMode } from "./compute-source.js";
@@ -13,6 +13,7 @@ import { markImpassableDirty } from "./water.js";
 import { applyLayerControls } from "./render.js";
 import { syncComputeSourceUI } from "./engines.js";
 import { COLORMAPS, applyColormapToLegend, setActiveColormap } from "./colormaps.js";
+import { syncGuide } from "./guide.js";
 
 // ---- Loaded-group highlight (style only — never affects compute) --------
 // Lights up the whole "Load DEM" / "vector network" group while its data is
@@ -79,6 +80,7 @@ export function syncLoadedHighlights() {
   // 4 — results: orange if a result is ready.
   // 4 — results: orange while a compute is running, green once it finished.
   setGroupStatus("result-group", state.computeStartedAt ? "orange" : (state.lastResult ? "green" : ""));
+  syncGuide(); // the three steps + each group's one-line summary (guide.js)
 }
 
 // ---- Accessible names for standalone labels -----------------------------
@@ -124,7 +126,7 @@ export function costAlphaEquiv(c) { return c.aRoll + c.aAero; }
 // α_r (rolling), α_a (flat aero), β (climb), already kJ/m. Live-updates on change.
 function updateCostReadout() {
   const c = readCost();
-  const fmt4 = (n) => (Number.isFinite(n) ? n.toFixed(4) : "—");
+  const fmt4 = (n) => fmtNum(n, 4);
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
   set("ro-alphar", fmt4(c.aRoll));
   set("ro-alphaa", fmt4(c.aAero));
@@ -202,8 +204,15 @@ export function setupParamPersistence() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(PERSIST_KEY) || "null"); } catch {}
   if (saved && typeof saved === "object") {
+    // Every save writes ALL the controls, so anyone who ever changed one knob
+    // has the old default palette (cmocean.phase) stored without having chosen
+    // it. Only a palette the person picked themselves (boot.js sets the flag)
+    // survives the v92 change of default.
+    let paletteChosen = false;
+    try { paletteChosen = localStorage.getItem("simu-colormap-chosen") === "1"; } catch {}
     for (const id of PERSIST_IDS) {
       if (!(id in saved)) continue;
+      if (id === "colormap" && saved[id] === "cmo_phase" && !paletteChosen) continue;
       const el = document.getElementById(id);
       if (!el) continue;
       if (el.type === "checkbox") el.checked = !!saved[id];

@@ -38,7 +38,7 @@ import { applyNetworkLinesOverlay, updateNetworkLineStyle } from "./network-view
 import { syncGraphModeUI } from "./graph-mode.js";
 import {
   clearRefPoints, exportRefPoints, loadRefPointsFromFile, placeRandomRefPoints, refHistoryPush,
-  refHistorySettle, updateRunButtonState,
+  refHistorySettle, syncPointDisplays, updateRunButtonState,
 } from "./points.js";
 import { recolorMaxsegStrokes } from "./maxseg.js";
 import {
@@ -144,10 +144,13 @@ document.addEventListener("DOMContentLoaded", () => {
     // Live-update the swatch (cheap CSS) but DEFER the canvas re-render to
     // the explicit Refresh-style button — re-rendering on every keystroke
     // gets laggy on large DEMs.
-    sel.addEventListener("change", () => {
+    sel.addEventListener("change", (e) => {
       setActiveColormap(sel.value);
       applyColormapToLegend();
       markStyleDirty();
+      // A real pick (not a programmatic restore): from now on the saved
+      // palette is the person's choice — see setupParamPersistence.
+      if (e.isTrusted) { try { localStorage.setItem("simu-colormap-chosen", "1"); } catch {} }
     });
   }
   // Numeric range / gamma / mean-window inputs only mark "dirty"; the
@@ -332,16 +335,8 @@ document.addEventListener("DOMContentLoaded", () => {
         if (state.srcMarker) { state.srcMarker.remove(); state.srcMarker = null; }
         if (state.dstMarker) { state.dstMarker.remove(); state.dstMarker = null; }
         if (state.pathLine)  { state.pathLine.remove();  state.pathLine = null; }
-        const srcDisp = document.getElementById("src-display");
-        const dstDisp = document.getElementById("dst-display");
-        if (srcDisp) { srcDisp.textContent = t("pts.density"); srcDisp.classList.remove("set"); }
-        if (dstDisp) { dstDisp.textContent = t("pts.density"); dstDisp.classList.remove("set"); }
-      } else {
-        const srcDisp = document.getElementById("src-display");
-        const dstDisp = document.getElementById("dst-display");
-        if (srcDisp && !state.src) srcDisp.textContent = t("pts.click_map");
-        if (dstDisp && !state.dst) dstDisp.textContent = t("pts.optional");
       }
+      syncPointDisplays();
 
       // Energy layer stays available in density mode — when refs > 0 the
       // worker returns the per-cell mean energy across all refs, so the

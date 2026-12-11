@@ -1,7 +1,7 @@
 // Field rendering: energy / passes / relief / impassable overlays, layer
 // controls, legend ticks and range inputs. Style-only — never recomputes.
 import "./maxseg.js"; // evaluation order — see ../app.js
-import { t } from "./i18n.js";
+import { fmtKJ, fmtKJBare, fmtKm, fmtNum, t } from "./i18n.js";
 import { clearStyleDirty } from "./boot.js";
 import { map } from "./map.js";
 import { state } from "./state.js";
@@ -12,6 +12,7 @@ import {
 } from "./graph-mode.js";
 import { formatEnergy, formatSci } from "./estimate.js";
 import { COLORMAPS, colormap, routeColour } from "./colormaps.js";
+import { syncMapLegend } from "./legend.js";
 
 // ---- Passes channel (v86) ---------------------------------------------------
 // A density run with the pair-flow option carries up to three more fields the
@@ -84,30 +85,45 @@ export function syncPassesSourceUI() {
   // Live references that can be a trip's origin AND destination: K·(K−1) is
   // the ceiling the counts are read against.
   const total = pf.refs * (pf.refs - 1);
-  const pct = (n) => (total > 0 ? (100 * n / total).toFixed(1) : "0.0");
+  const pct = (n) => fmtNum(total > 0 ? 100 * n / total : 0, 1);
   const lines = [
     t(pf.onNetwork ? "pair.meta_net" : "pair.meta_terrain",
-      pf.pairs.toLocaleString(), formatEnergy(pf.budget), pct(pf.pairs), pf.refs),
+      fmtNum(pf.pairs), fmtKJBare(pf.budget), pct(pf.pairs), pf.refs),
   ];
   // The same budget over free terrain (compare runs): the ceiling the
   // network's count is read against.
   if (pf.terrain) {
-    lines.push(t("pair.meta_terrain_too", pf.pairsTerrain.toLocaleString(), pct(pf.pairsTerrain)));
+    lines.push(t("pair.meta_terrain_too", fmtNum(pf.pairsTerrain), pct(pf.pairsTerrain)));
   }
   if (pf.latent) {
-    lines.push(t("pair.meta_latent", pf.pairsLatent.toLocaleString(),
-                 formatEnergy(pf.budget / pf.slack), formatEnergy(pf.budget), pct(pf.pairsLatent)));
+    lines.push(t("pair.meta_latent", fmtNum(pf.pairsLatent),
+                 fmtKJBare(pf.budget / pf.slack), fmtKJBare(pf.budget), pct(pf.pairsLatent)));
   }
   if (pf.popM != null && pf.refs > 0) {
-    lines.push(t("pair.meta_people", Math.round(pf.popM / pf.refs).toLocaleString()));
+    lines.push(t("pair.meta_people", fmtNum(Math.round(pf.popM / pf.refs))));
   }
-  if (pf.truncated) lines.push(`<span style="color:#ffb86b">${t("pair.meta_truncated", formatEnergy(pf.eMax))}</span>`);
+  if (pf.truncated) lines.push(`<span style="color:#ffb86b">${t("pair.meta_truncated", fmtKJBare(pf.eMax))}</span>`);
   metaEl.innerHTML = lines.join("<br/>");
 }
 
 // Re-render the cached energy + passes overlays with the currently-selected
 // colormap. Called from renderResult (after a compute), from the colormap
 // selector, and from any of the per-field range inputs.
+// The energy array behind the colours on screen (kJ per cell), in grid AND
+// graph mode: the run's own field, or the scenario the picker selected after
+// a compare run. The renderers and the on-map readout share this one answer.
+export function displayedEnergyField() {
+  const sel = document.getElementById("energy-source")?.value || "constrained";
+  if (state.lastGraphResult && graphModeActive()) {
+    const alt = state.lastGraphResult.energyAlt;
+    if (alt && sel !== "constrained" && alt[sel]) return alt[sel];
+    return state.graphEnergyRaster;
+  }
+  const r = state.lastResult;
+  if (!r) return null;
+  return (r.energyAlt && sel !== "constrained" && r.energyAlt[sel]) ? r.energyAlt[sel] : r.energy;
+}
+
 export function rerenderCachedResult() {
   // Graph-mode results live on their own vector layer — recolor them and skip
   // the raster pipeline entirely (style knobs still apply, no recompute).
@@ -126,9 +142,7 @@ export function rerenderCachedResult() {
   // light green, shared scale (no subtraction; overlap blends to yellow).
   // Pure re-render — no recompute.
   const energySel = document.getElementById("energy-source")?.value || "constrained";
-  const energy = (r.energyAlt && energySel !== "constrained" && r.energyAlt[energySel])
-    ? r.energyAlt[energySel]
-    : r.energy;
+  const energy = displayedEnergyField();
   // A pair-flow channel (#passes-source) replaces the passes field whatever
   // the scenario picker says — it is one field, so never the dual view.
   const pairCh = displayedPairChannel(r);
@@ -315,7 +329,7 @@ export function rerenderCachedResult() {
       const opacity = Math.max(0.55, 0.95 - i * 0.05);
       const ln = L.polyline(pathToLatLngs(r.path), {
         color: colour, weight, opacity, pane: "routesPane",
-      }).bindTooltip(t("stats.route_tooltip", i + 1, r.energy.toExponential(2), (r.length / 1000).toFixed(2))).addTo(map);
+      }).bindTooltip(t("stats.route_tooltip", i + 1, fmtKJ(r.energy), fmtKm(r.length))).addTo(map);
       state.routeLines.push(ln);
     }
   } else if (path && path.length > 0 && isGeographic) {
@@ -1092,6 +1106,7 @@ export function applyLayerControls() {
     if (visible && !map.hasLayer(state.refTrackLayer)) state.refTrackLayer.addTo(map);
     else if (!visible && map.hasLayer(state.refTrackLayer)) state.refTrackLayer.remove();
   }
+  syncMapLegend(); // the key on the map shows only while a field does
 }
 
 export function updateLegendTicks() {
@@ -1106,9 +1121,11 @@ export function updateLegendTicks() {
   const userMax = readRangeInput("vmax", null);
   const a = userMin != null ? userMin : (state.lastAutoMin ?? 0);
   const b = userMax != null ? userMax : (state.lastAutoMax ?? 1);
-  lo.textContent = formatEnergy(a);
-  mid.textContent = formatEnergy(0.5 * (a + b));
-  hi.textContent = formatEnergy(b);
+  // Bare numbers here — the caption under the bar carries the unit (kJ).
+  lo.textContent = fmtKJBare(a);
+  mid.textContent = fmtKJBare(0.5 * (a + b));
+  hi.textContent = (userMax == null ? "≥ " : "") + fmtKJBare(b);
+  syncMapLegend();
 }
 
 export function readRangeInput(id, fallback) {

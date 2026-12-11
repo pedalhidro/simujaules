@@ -1,8 +1,8 @@
 // Vector network: GeoPackage read/write, input-dataset export/import,
 // rasterisation, the Overpass and FlatGeobuf street pulls.
 import "./dem.js"; // evaluation order — see ../app.js
-import { t } from "./i18n.js";
-import { setGroupOpen, syncLoadedHighlights } from "./panel.js";
+import { fmtNum, t } from "./i18n.js";
+import { syncLoadedHighlights } from "./panel.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
 import { cancelActiveCompute } from "./compute-source.js";
@@ -606,7 +606,7 @@ export async function loadVectorNetwork(file) {
     state.networkSrsId = srsId;
     state.networkFeatureCount = rasterised;
     document.getElementById("vec-meta").innerHTML =
-      `EPSG:${srsId} · ` + t("status.net_meta_drawn", rasterised, networkCells.toLocaleString(), (100 * networkCells / (W * H)).toFixed(1));
+      `EPSG:${srsId} · ` + t("status.net_meta_drawn", fmtNum(rasterised), fmtNum(networkCells), fmtNum(100 * networkCells / (W * H), 1));
     document.getElementById("vec-meta").removeAttribute("data-i18n");
     status.textContent = t("status.network_loaded");
     state.lastResult = null; // previous compute used the un-constrained mask
@@ -617,7 +617,6 @@ export async function loadVectorNetwork(file) {
     state.networkBridgeCandidates = bridgeCandidates.length ? bridgeCandidates : null;
     applyNetworkLinesOverlay();
     syncLoadedHighlights(); // light up group 1B
-    setGroupOpen("impassable-group", true); // network loaded → next input step
     onNetworkCorridorsChanged(); // a new network may carve corridors over the mask
   } finally {
     if (db) db.close();
@@ -662,7 +661,9 @@ function installNetworkFromLines(lines, srsId, sourceLabel, meta = null) {
   state.networkSrsId = srsId;
   state.networkFeatureCount = rasterised;
   document.getElementById("vec-meta").innerHTML =
-    `${escapeHtml(sourceLabel)} · ` + t("status.net_meta_drawn", rasterised, networkCells.toLocaleString(), (100 * networkCells / (W * H)).toFixed(1));
+    // Pulled streets say where they come from in plain words; a file keeps its label.
+    `${/^(OSM|FGB)/.test(sourceLabel) ? t("net.src_osm") : escapeHtml(sourceLabel)} · ` +
+    t("status.net_meta_drawn", fmtNum(rasterised), fmtNum(networkCells), fmtNum(100 * networkCells / (W * H), 1));
   document.getElementById("vec-meta").removeAttribute("data-i18n");
   status.textContent = t("status.network_loaded");
   state.lastResult = null;
@@ -685,7 +686,6 @@ function installNetworkFromLines(lines, srsId, sourceLabel, meta = null) {
   state.networkLinesMeta = keptMeta;
   applyNetworkLinesOverlay();
   syncLoadedHighlights(); // light up group 1B
-  setGroupOpen("impassable-group", true); // network loaded → next input step
   onNetworkCorridorsChanged(); // a new network may carve corridors over the mask
   return true;
 }
@@ -766,7 +766,7 @@ export async function loadOsmNetwork() {
     }
     state.networkBridgeCandidates = bridgeCandidates.length ? bridgeCandidates : null;
     progressBar.style.width = "80%";
-    status.textContent = t("status.osm_rasterising", lines.length.toLocaleString());
+    status.textContent = t("status.osm_rasterising", fmtNum(lines.length));
     // Let the status paint before the synchronous rasterise.
     await new Promise((r) => setTimeout(r, 0));
     installNetworkFromLines(lines, 4326, "OSM highway=*", meta);
@@ -905,7 +905,7 @@ export async function loadFgbNetwork() {
       if (g?.type === "LineString") pushLine(g.coordinates, p);
       else if (g?.type === "MultiLineString") for (const part of g.coordinates) pushLine(part, p);
       if (++n % 2048 === 0) {
-        status.textContent = t("status.fgb_progress", n.toLocaleString());
+        status.textContent = t("status.fgb_progress", fmtNum(n));
         progressBar.style.width = `${Math.min(70, 20 + n / 400)}%`;
       }
     });
@@ -916,12 +916,12 @@ export async function loadFgbNetwork() {
     }
     state.networkBridgeCandidates = bridgeCandidates.length ? bridgeCandidates : null;
     progressBar.style.width = "80%";
-    status.textContent = t("status.osm_rasterising", lines.length.toLocaleString());
+    status.textContent = t("status.osm_rasterising", fmtNum(lines.length));
     await new Promise((r) => setTimeout(r, 0));   // let the status paint
     installNetworkFromLines(lines, 4326, "FGB viário (América do Sul)", meta);
   } catch (err) {
     console.error("[fgb-net]", err);
-    status.innerHTML = `<span style="color:#ff6b6b">${t("status.fgb_failed", escapeHtml(err.message))}</span>`;
+    status.innerHTML = `<span style="color:#ff6b6b">${t("status.fgb_failed")}</span>`; // the cause is in the console
   } finally {
     progress.classList.remove("active");
     if (fgbBtn) fgbBtn.disabled = false;

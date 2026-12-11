@@ -1,7 +1,7 @@
 // Graph mode ("follow the vectors"): graph token, route comparison,
 // graph energy/passes rasterisation and overlay.
 import "./network-view.js"; // evaluation order — see ../app.js
-import { t } from "./i18n.js";
+import { fmtKJ, fmtKm, t } from "./i18n.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
 import { networkLineWeightPx } from "./network-view.js";
@@ -121,12 +121,12 @@ function rasterPathToLatLngs(p) {
 // are pointing at. Returns an HTML string (energies/lengths are numbers; the
 // labels come from the trusted STRINGS table but are escaped defensively).
 function compareRoutesContent(netE, netL, terrE, terrL, focus) {
-  const fmtE = (e) => Number.isFinite(e) ? e.toExponential(2) : "—";
-  const fmtL = (l) => Number.isFinite(l) ? (l / 1000).toFixed(2) + " km" : "—";
+  const fmtE = (e) => fmtKJ(e);
+  const fmtL = (l) => fmtKm(l);
   const row = (swatch, label, e, l, on) => {
     const dot = `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;` +
       `background:${swatch};margin-right:5px;vertical-align:middle"></span>`;
-    const body = `${dot}${escapeHtml(label)}: E <span class="v">${fmtE(e)}</span> · ${fmtL(l)}`;
+    const body = `${dot}${escapeHtml(label)}: <span class="v">${fmtE(e)}</span> · ${fmtL(l)}`;
     return on ? `<strong>${body}</strong>` : body;
   };
   let html =
@@ -136,12 +136,12 @@ function compareRoutesContent(netE, netL, terrE, terrL, focus) {
   if (Number.isFinite(netE) && Number.isFinite(terrE)) {
     const d = netE - terrE;
     const pct = terrE > 0 ? (d / terrE) * 100 : null;
-    html += `<br/>${escapeHtml(t("route.delta"))}: <span class="v">${d >= 0 ? "+" : ""}${d.toExponential(2)}</span>` +
+    html += `<br/>${escapeHtml(t("route.delta"))}: <span class="v">${d >= 0 ? "+" : ""}${fmtKJ(d)}</span>` +
       (pct != null ? ` (${pct >= 0 ? "+" : ""}${pct.toFixed(0)}%)` : "");
   }
   // Disclosure, not recomputation: the two routes are cross-metric (8-connected
   // grid vs true polylines) — see the finding this note documents.
-  html += `<br/><span style="opacity:.65;font-size:10px">${escapeHtml(t("route.compare_metric_note"))}</span>`;
+  html += `<br/><span style="opacity:.75;font-size:var(--fs-s)">${escapeHtml(t("route.compare_metric_note"))}</span>`;
   return html;
 }
 
