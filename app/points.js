@@ -4,7 +4,7 @@ import "./graph-mode.js"; // evaluation order — see ../app.js
 import {
   clippedPolyArea, haltonPoint2D, pointInPolygon, polyArea, sobolPoint2D, sobolScalar1D,
 } from "../lib/census-sampler.js";
-import { t } from "./i18n.js";
+import { fmtLatLng, t } from "./i18n.js";
 import { syncLoadedHighlights } from "./panel.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
@@ -16,6 +16,139 @@ import {
 import { estimateRunTime } from "./estimate.js";
 import { effectivePassableAt } from "./grid.js";
 
+// ------- Start / end points (A · Partida, B · Chegada) -------
+// One place builds the two markers and one place writes their panel lines, so
+// a tap, a drag, an undo, a bundle restore and a compute-time re-snap all
+// leave the same thing on screen. The panel shows the point as latitude,
+// longitude; the grid cell the compute uses stays in data-cell / the title.
+const ENDPOINTS = {
+  src: { letter: "A", marker: "srcMarker", display: "src-display", name: "marker.src" },
+  dst: { letter: "B", marker: "dstMarker", display: "dst-display", name: "marker.dst" },
+};
+function cellCentre(rc) {
+  const { originX, originY, dx, dy } = state.dem;
+  return L.latLng(originY - (rc[0] + 0.5) * dy, originX + (rc[1] + 0.5) * dx);
+}
+
+// A map position → a cell the compute can start from, or the reason it can't.
+function resolveCell(latlng) {
+  const rawPx = latLngToPixel(latlng);
+  if (!rawPx) {
+    const geo = state.dem.isGeographic !== false;
+    return { error: t(geo ? "status.click_outside" : "status.click_projected"), red: true, outside: geo };
+  }
+  // When a vector network is loaded, points are snapped to the nearest
+  // passable network cell within the configured radius.
+  const px = snapToNetwork(rawPx);
+  const idx = px[0] * state.dem.W + px[1];
+  if (!state.dem.mask[idx]) return { error: t("status.click_nodata") };
+  // Impassable (barrier mask) and not reopened as a bridge corridor — the
+  // compute would silently never seed/settle here.
+  if (!effectivePassableAt(idx)) return { error: t("imp.cell_blocked") };
+  // Snap searches the whole grid, so this only fires when the network
+  // rasterised to zero usable cells (CRS/geometry mismatch with the DEM).
+  if (networkConstraintActive() && !state.networkMask[idx]) return { error: t("status.net_no_snap_click"), red: true };
+  return { px, snapped: px[0] !== rawPx[0] || px[1] !== rawPx[1] };
+}
+function showCellError(res) {
+  if (res.red) status.innerHTML = `<span style="color:#ff6b6b">${res.error}</span>`;
+  else status.textContent = res.error;
+  if (res.outside) flashDemRect();
+}
+// Point at the dashed rectangle a tap missed: thicken it for a moment.
+let demFlashTimer = 0;
+function flashDemRect() {
+  const rect = state.demRect;
+  if (!rect || !rect.setStyle) return;
+  const w = rect.options._restWeight ?? rect.options.weight ?? 2;
+  rect.options._restWeight = w;
+  rect.setStyle({ weight: w + 4 });
+  clearTimeout(demFlashTimer);
+  demFlashTimer = setTimeout(() => { if (state.demRect === rect) rect.setStyle({ weight: w }); }, 1200);
+}
+
+// Put the start ("src") or end ("dst") at cell rc — or clear it with null.
+// latlng is where the person tapped (the marker stays under the finger);
+// without it the marker sits at the cell centre.
+export function setEndpoint(which, rc, latlng) {
+  const E = ENDPOINTS[which];
+  state[which] = rc ? [rc[0], rc[1]] : null;
+  if (state[E.marker]) { state[E.marker].remove(); state[E.marker] = null; }
+  if (!rc || !state.dem) return;
+  const m = L.marker(latlng || cellCentre(rc), {
+    icon: makeSrcDstIcon(E.letter), draggable: true, autoPan: true,
+    title: "", alt: t(E.name),
+  }).addTo(map).bindTooltip(() => t("marker.drag", t(E.name)));
+  let from = null;
+  m.on("dragstart", () => { from = m.getLatLng(); m.closeTooltip(); });
+  m.on("dragend", () => {
+    const res = resolveCell(m.getLatLng());
+    if (res.error) { m.setLatLng(from); showCellError(res); return; }
+    refHistoryPush();
+    state[which] = res.px;
+    if (res.snapped) m.setLatLng(cellCentre(res.px));
+    refHistorySettle();
+    syncPointDisplays();
+    announceEndpoint(which, true);
+  });
+  // A tap on the marker itself must never fall through to the map handler.
+  m.on("click", (e) => L.DomEvent.stopPropagation(e));
+  state[E.marker] = m;
+}
+
+// The two panel lines, from state, in the current language.
+export function syncPointDisplays() {
+  const density = !!document.getElementById("want-density")?.checked;
+  for (const which of ["src", "dst"]) {
+    const E = ENDPOINTS[which];
+    const el = document.getElementById(E.display);
+    if (!el) continue;
+    const rc = density ? null : state[which];
+    el.classList.toggle("set", !!rc);
+    if (rc) {
+      el.dataset.cell = `${rc[0]},${rc[1]}`;
+      el.title = t("pts.cell", rc[0], rc[1]);
+      if (state.dem && state.dem.isGeographic !== false) {
+        const ll = cellCentre(rc);
+        el.textContent = fmtLatLng(ll.lat, ll.lng);
+      } else {
+        el.textContent = t("pts.cell", rc[0], rc[1]);
+      }
+    } else {
+      delete el.dataset.cell;
+      el.removeAttribute("title");
+      el.textContent = density ? t("pts.density")
+        : which === "src" ? t("pts.click_map")
+        : state.src ? t("pts.click_again") : t("pts.optional");
+    }
+  }
+}
+
+// True when a field is already on screen and a destination has since been
+// marked: one more compute traces the route, and the button says so.
+export function routePending() {
+  if (document.getElementById("want-density")?.checked) return false;
+  const lr = state.lastResult;
+  return !!(state.dst && lr && !lr.path && !(lr.routes && lr.routes.length));
+}
+
+function announceEndpoint(which, moved) {
+  const stale = moved && !!state.lastResult;
+  status.textContent =
+    stale ? t(which === "src" ? "status.pt_moved_src" : "status.pt_moved_dst")
+    : !state.dst ? t("status.src_set")
+    : routePending() ? t("status.dst_set_trace")
+    : t("status.both_set");
+  updateRunButtonState();
+}
+
+// With both points down, a new tap moves whichever is nearer on screen.
+function nearerEndpoint(latlng) {
+  const p = map.latLngToContainerPoint(latlng);
+  const d = (m) => (m ? p.distanceTo(map.latLngToContainerPoint(m.getLatLng())) : Infinity);
+  return d(state.srcMarker) <= d(state.dstMarker) ? "src" : "dst";
+}
+
 map.on("click", (e) => {
   // While a Geoman draw is armed, map clicks are placing polygon/line vertices —
   // don't ALSO drop a source/reference point (the two were confounding).
@@ -24,97 +157,46 @@ map.on("click", (e) => {
     status.textContent = t("status.load_dem_first");
     return;
   }
-  const rawPx = latLngToPixel(e.latlng);
-  if (!rawPx) {
-    status.innerHTML = `<span style="color:#ff6b6b">${t("status.click_outside")}</span>`;
-    return;
-  }
-  // When a vector network is loaded, click points are snapped to the
-  // nearest passable network cell within the configured radius.
-  const px = snapToNetwork(rawPx);
-  const [r, c] = px;
-  const clickIdx = r * state.dem.W + c;
-  if (!state.dem.mask[clickIdx]) {
-    status.textContent = t("status.click_nodata");
-    return;
-  }
-  if (!effectivePassableAt(clickIdx)) {
-    // Impassable (barrier mask) and not reopened as a bridge corridor — the
-    // compute would silently never seed/settle here.
-    status.textContent = t("imp.cell_blocked");
-    return;
-  }
-  if (networkConstraintActive() && !state.networkMask[r * state.dem.W + c]) {
-    // Snap searches the whole grid now, so this only fires when the network
-    // rasterised to zero usable cells (CRS/geometry mismatch with the DEM).
-    status.innerHTML = `<span style="color:#ff6b6b">${t("status.net_no_snap_click")}</span>`;
-    return;
-  }
+  const res = resolveCell(e.latlng);
+  if (res.error) { showCellError(res); return; }
+  const px = res.px;
   // Density mode: clicks always add a reference point, regardless of the
   // #ref-sampling mode (random/sobol/halton/census) — that select only picks
   // how "Distribuir aleatórias" seeds points, not what a map click does. They
   // must never fall through to the src/dst branch below — density runs
   // ignore src/dst, so a silently-set source marker would contradict the
-  // "— density —" displays and leak a stale seed into the compute message.
+  // displays and leak a stale seed into the compute message.
   const densityOn = !!document.getElementById("want-density")?.checked;
   if (densityOn) {
     refHistoryPush();
-    addRefPoint([r, c]);
+    addRefPoint(px);
     refHistorySettle();
     return;
   }
-  if (!state.src) {
-    state.src = px;
-    if (state.srcMarker) state.srcMarker.remove();
-    state.srcMarker = L.marker(e.latlng, { icon: makeSrcDstIcon("src") })
-      .addTo(map).bindTooltip(t("marker.src"));
-    document.getElementById("src-display").textContent = `r=${r}, c=${c}`;
-    document.getElementById("src-display").classList.add("set");
-    status.textContent = t("status.src_set");
-    updateRunButtonState();
-  } else if (!state.dst) {
-    state.dst = px;
-    if (state.dstMarker) state.dstMarker.remove();
-    state.dstMarker = L.marker(e.latlng, { icon: makeSrcDstIcon("dst") })
-      .addTo(map).bindTooltip(t("marker.dst"));
-    document.getElementById("dst-display").textContent = `r=${r}, c=${c}`;
-    document.getElementById("dst-display").classList.add("set");
-    status.textContent = t("status.both_set");
-    updateRunButtonState(); // refresh 3B status (now src + dst → green)
-  } else {
-    // Reset and start over
-    state.src = px;
-    state.dst = null;
-    if (state.srcMarker) state.srcMarker.remove();
-    if (state.dstMarker) state.dstMarker.remove();
-    state.srcMarker = L.marker(e.latlng, { icon: makeSrcDstIcon("src") })
-      .addTo(map).bindTooltip(t("marker.src"));
-    state.dstMarker = null;
-    document.getElementById("src-display").textContent = `r=${r}, c=${c}`;
-    document.getElementById("dst-display").textContent = t("pts.click_again");
-    document.getElementById("dst-display").classList.remove("set");
-    status.textContent = t("status.src_replaced");
-    updateRunButtonState(); // refresh 3B status (src only → orange)
-  }
+  // First tap = start (A), second = end (B); after that a tap MOVES the
+  // nearer of the two (it used to throw both away and start over).
+  const moved = !!(state.src && state.dst);
+  const which = !state.src ? "src" : !state.dst ? "dst" : nearerEndpoint(e.latlng);
+  refHistoryPush();
+  setEndpoint(which, px, res.snapped ? null : e.latlng);
+  refHistorySettle();
+  syncPointDisplays();
+  announceEndpoint(which, moved);
 });
 
 document.getElementById("clear-points").addEventListener("click", () => {
-  state.src = null;
-  state.dst = null;
-  if (state.srcMarker) { state.srcMarker.remove(); state.srcMarker = null; }
-  if (state.dstMarker) { state.dstMarker.remove(); state.dstMarker = null; }
+  refHistoryPush();
+  setEndpoint("src", null);
+  setEndpoint("dst", null);
   if (state.pathLine) { state.pathLine.remove(); state.pathLine = null; }
-  document.getElementById("src-display").textContent = t("pts.click_map");
-  document.getElementById("dst-display").textContent = t("pts.optional");
-  document.getElementById("src-display").classList.remove("set");
-  document.getElementById("dst-display").classList.remove("set");
+  refHistorySettle();
+  syncPointDisplays();
   updateRunButtonState();
 });
 
 // ------- Marker icons -------
-// Source / destination / reference points all share a white-disc-with-
-// black-border style. Tiny label text inside (`src` / `dst` / a 1-based
-// order number for refs).
+// Start / end / reference points all share a white-disc-with-black-border
+// style: the letter A (start) or B (end), or a 1-based order number for refs.
 function makeLabelIcon(label, size, fontSize, bg = "#fff") {
   const html = `<div style="
     width:${size}px;height:${size}px;
@@ -131,7 +213,7 @@ function makeLabelIcon(label, size, fontSize, bg = "#fff") {
     className: "",
   });
 }
-const ICON_SRCDST_SIZE = 28, ICON_SRCDST_FONT = 9;
+const ICON_SRCDST_SIZE = 30, ICON_SRCDST_FONT = 15;
 const ICON_REF_SIZE    = 20, ICON_REF_FONT    = 10;
 export const makeSrcDstIcon = (label) => makeLabelIcon(label, ICON_SRCDST_SIZE, ICON_SRCDST_FONT);
 export const makeRefIcon    = (idx, bg) => makeLabelIcon(String(idx), ICON_REF_SIZE, ICON_REF_FONT, bg);
@@ -161,12 +243,17 @@ export function addRefPoint(rc) {
 // (deletes/trims renumber the survivors). Respects the visibility toggle: a
 // marker created while refs are hidden stays off the map until the toggle
 // re-adds it (applyLayerControls).
+export function refLabel(idx, rc) {
+  if (!state.dem || state.dem.isGeographic === false) return t("ref.tooltip", idx, t("pts.cell", rc[0], rc[1]));
+  const ll = cellCentre(rc);
+  return t("ref.tooltip", idx, fmtLatLng(ll.lat, ll.lng));
+}
 function makeRefMarker(idx, rc) {
   const [r, c] = rc;
   const { originX, originY, dx, dy } = state.dem;
   const latlng = L.latLng(originY - (r + 0.5) * dy, originX + (c + 0.5) * dx);
   const m = L.marker(latlng, { icon: makeRefIcon(idx) })
-    .bindTooltip(`ref ${idx} · r=${r}, c=${c}`);
+    .bindTooltip(refLabel(idx, rc));
   m.bindPopup(() => {
     const i = state.refMarkers.indexOf(m);
     const cur = state.refPoints[i] || rc;
@@ -174,7 +261,7 @@ function makeRefMarker(idx, rc) {
     wrap.style.cssText = "text-align:center;font-size:12px;color:#000;";
     const label = document.createElement("div");
     label.style.cssText = "margin-bottom:6px;font-family:ui-monospace,monospace;";
-    label.textContent = `ref ${i + 1} · r=${cur[0]}, c=${cur[1]}`;
+    label.textContent = refLabel(i + 1, cur);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.textContent = "🗑 " + t("ref.delete_this");
@@ -204,7 +291,7 @@ function renumberRefMarkers() {
     const rc = state.refPoints[i];
     if (!marker || !rc) continue;
     marker.setIcon(makeRefIcon(i + 1));
-    marker.unbindTooltip().bindTooltip(`ref ${i + 1} · r=${rc[0]}, c=${rc[1]}`);
+    marker.unbindTooltip().bindTooltip(refLabel(i + 1, rc));
   }
 }
 
@@ -268,13 +355,21 @@ const REF_HISTORY_MAX = 50;
 function refSnapshot() {
   return {
     pts: state.refPoints.map(([r, c]) => [r, c]),
+    src: state.src ? [state.src[0], state.src[1]] : null,
+    dst: state.dst ? [state.dst[0], state.dst[1]] : null,
     qmc: state.qmcIndex,
     popM: state.refPopM,
     cap: document.getElementById("n-refs")?.value ?? null,
   };
 }
 
+const sameCell = (p, q) => (!p && !q) || (!!p && !!q && p[0] === q[0] && p[1] === q[1]);
 function refSnapshotEquals(a, b) {
+  if (!a || !b) return false;
+  return sameCell(a.src, b.src) && sameCell(a.dst, b.dst) && refSetEquals(a, b);
+}
+// The reference-set half of a snapshot (the start / end are compared apart).
+function refSetEquals(a, b) {
   if (!a || !b || a.pts.length !== b.pts.length) return false;
   if (a.qmc !== b.qmc || a.popM !== b.popM || a.cap !== b.cap) return false;
   for (let i = 0; i < a.pts.length; i++) {
@@ -307,6 +402,16 @@ export function refHistoryReset() {
 }
 
 function refRestore(snap) {
+  // Start / end: only outside density mode, which shows neither.
+  if (!document.getElementById("want-density")?.checked) {
+    if (!sameCell(snap.src, state.src)) setEndpoint("src", snap.src || null);
+    if (!sameCell(snap.dst, state.dst)) setEndpoint("dst", snap.dst || null);
+    syncPointDisplays();
+    updateRunButtonState();
+  }
+  // The reference set: left alone when the step only moved A or B — a rebuild
+  // would needlessly void the accessibility matrix cached for it.
+  if (refSetEquals(snap, refSnapshot())) return;
   for (const m of state.refMarkers) m.remove();
   state.refMarkers = [];
   state.refPoints = snap.pts.map(([r, c]) => [r, c]);
@@ -637,26 +742,50 @@ let statusClearTimer = null;
 // Auto-dismiss a transient SUCCESS message after a few seconds so the floating
 // pill doesn't park over the map indefinitely. Only clears if the text is still
 // the same message (a newer status/compute write cancels the dismissal).
-export function scheduleStatusClear(msg) {
+export function scheduleStatusClear(msg, ms = 6000) {
   clearTimeout(statusClearTimer);
-  statusClearTimer = setTimeout(() => { if (status.textContent === msg) status.textContent = ""; }, 6000);
+  statusClearTimer = setTimeout(() => { if (status.textContent === msg) status.textContent = ""; }, ms);
 }
 
 // Unified gate for the Compute button. In density mode it unlocks once at
-// least one reference point exists; otherwise it follows the src/dst rules.
-export function updateRunButtonState() {
-  if (!state.dem) {
-    runBtn.disabled = true;
-  } else {
-    const densityOn = !!document.getElementById("want-density")?.checked;
-    runBtn.disabled = densityOn
-      ? !(state.refPoints && state.refPoints.length > 0)
-      : !state.src;
+// least one reference point exists; otherwise it follows the start / end
+// rules. The reason it is locked is WRITTEN beside it (a title on a disabled
+// button reaches no one on a phone) — see renderRunNote.
+export function runBlockReason() {
+  if (!state.dem) return t("compute.need_dem");
+  if (document.getElementById("want-density")?.checked) {
+    return state.refPoints && state.refPoints.length > 0 ? "" : t("compute.need_ref");
   }
-  // Explain the gate at the (disabled) button — title + status colours.
-  runBtn.title = !runBtn.disabled ? ""
-    : !state.dem ? t("compute.need_dem")
-    : document.getElementById("want-density")?.checked ? t("compute.need_ref")
-    : t("compute.need_src");
-  syncLoadedHighlights(); // refresh 3B/3C/4 status colours
+  if (!state.src) return t("compute.need_src");
+  // Comparing routes needs somewhere to go.
+  if (document.getElementById("want-topn")?.checked && !state.dst) return t("compute.need_dst");
+  return "";
+}
+
+// The line under the button: why it is locked (if it is), then the time
+// estimate. #time-estimate travels with the button into the phone's sheet
+// head, so both are readable with the sheet at peek.
+let runEstimateText = "";
+export function setRunEstimate(txt) {
+  runEstimateText = txt || "";
+  renderRunNote();
+}
+function renderRunNote() {
+  const out = document.getElementById("time-estimate");
+  if (!out) return;
+  const reason = runBlockReason();
+  out.textContent = [reason, runEstimateText].filter(Boolean).join(" · ");
+  out.classList.toggle("is-blocked", !!reason);
+}
+
+export function updateRunButtonState() {
+  const reason = runBlockReason();
+  runBtn.disabled = !!reason;
+  runBtn.title = reason;
+  // One button, one verb — except when the field is already on screen and the
+  // end point came after it: then the button says what one more press does.
+  const label = t(routePending() ? "btn.trace_route" : "btn.compute");
+  if (runBtn.textContent !== label) runBtn.textContent = label;
+  renderRunNote();
+  syncLoadedHighlights(); // refresh the groups' status colours
 }

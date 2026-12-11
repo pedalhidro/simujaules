@@ -2,7 +2,7 @@
 // backend, merges density pools — and renderResult().
 import "./points.js"; // evaluation order — see ../app.js
 import { buildRunMessage, densitySliceMessage } from "../lib/run-message.js";
-import { t, workerWarningText } from "./i18n.js";
+import { fmtDuration, fmtKJ, fmtKm, fmtNum, fmtSci, t, workerWarningText } from "./i18n.js";
 import { readCost, setGroupOpen, syncLoadedHighlights } from "./panel.js";
 import { WASM_WORKER_URL, WORKER_URL } from "./boot.js";
 import { escapeHtml, state } from "./state.js";
@@ -16,7 +16,7 @@ import {
   computeNetworkGraphToken, graphJunctionMode, graphModeActive, networkLinesToCellLines,
   rasterizeGraphEnergy, removeGraphLayers, renderGraphOverlay,
 } from "./graph-mode.js";
-import { scheduleStatusClear, updateRunButtonState } from "./points.js";
+import { refLabel, scheduleStatusClear, syncPointDisplays, updateRunButtonState } from "./points.js";
 import { installKpiResult } from "./kpi.js";
 import { rerenderCachedResult, syncPassesSourceUI } from "./render.js";
 import {
@@ -33,6 +33,7 @@ import {
 import { buildComputeGrid, buildPortals, stampBridgeDeckPasses } from "./grid.js";
 import { addDensityPartial, createSlotMerger } from "../lib/pool-merge.js";
 import { maskRows, pairExcludeMask, pairFlowShare } from "../lib/pair-flow.js";
+import { revealResult, syncMapLegend } from "./legend.js";
 
 // ------- Run -------
 runBtn.addEventListener("click", async () => {
@@ -110,11 +111,6 @@ runBtn.addEventListener("click", async () => {
       const { originX, originY, dx, dy } = state.dem;
       const latlng = L.latLng(originY - (snapped[0] + 0.5) * dy, originX + (snapped[1] + 0.5) * dx);
       if (marker) marker.setLatLng(latlng);
-      const disp = document.getElementById(displayId);
-      if (disp) {
-        disp.textContent = `r=${snapped[0]}, c=${snapped[1]}`;
-        disp.classList.add("set");
-      }
       return snapped;
     };
     // Gate each point on its existence: state.src is ALWAYS null in
@@ -131,6 +127,7 @@ runBtn.addEventListener("click", async () => {
       if (newDst === null) return;
       state.dst = newDst;
     }
+    syncPointDisplays(); // the panel lines follow a re-snapped start / end
     // Density refs get the same defensive re-snap: refs placed before the
     // network loaded (or via random placement over the whole DEM) may sit
     // off-network; their per-ref Dijkstras would start from isolated
@@ -149,7 +146,7 @@ runBtn.addEventListener("click", async () => {
         if (m) {
           const ll = pixelToLatLng(snapped[0], snapped[1]);
           if (ll) m.setLatLng(ll);
-          m.unbindTooltip().bindTooltip(`ref ${i + 1} · r=${snapped[0]}, c=${snapped[1]}`);
+          m.unbindTooltip().bindTooltip(refLabel(i + 1, snapped));
         }
       }
     }
@@ -215,9 +212,14 @@ runBtn.addEventListener("click", async () => {
     // changed it while this compute was in flight (see the round_note gate).
     m.runMode = mode;
     renderResult(m);
-    status.textContent = t("status.done_ms", m.elapsedMs.toFixed(0)) +
-      (state.lastRunEngine ? t("status.engine_wasm") : "");
-    scheduleStatusClear(status.textContent);
+    // The status line carries the ANSWER (or the next step); which engine ran
+    // is a detail and lives under "Detalhes técnicos" in 3A.
+    const doneMsg = doneStatusText(m, wantDensity);
+    status.textContent = doneMsg;
+    scheduleStatusClear(doneMsg, 14000);
+    announceResult();
+    updateRunButtonState(); // the label follows the NEW result ("Traçar rota…" is done)
+    revealResult();
     setGroupOpen("result-group", true); // compute done → reveal results
     syncLoadedHighlights();              // 3C → done (green), 4 → ready (orange)
     // Learn from this run: nudge the estimate toward reality (single runs
@@ -1252,6 +1254,8 @@ runBtn.addEventListener("click", async () => {
       state.graphEnergyRaster = null;
       syncPassesSourceUI();   // a graph result has no pair-flow channels
       renderGraphOverlay();   // passes corridors show immediately
+      showGraphResultText(result, graph, mode, wantDensity);
+      revealResult();
       // Learn the graph engine's real per-edge cost (corrGraph). The graph's
       // actual node/edge counts also sharpen the next estimate. Skip the
       // correction on compare runs — their elapsed includes the partner scenario.
@@ -1264,7 +1268,7 @@ runBtn.addEventListener("click", async () => {
       // pre-flight estimate would stay blank for the rest of the session.
       if (!state.calibration) startCalibrationProbe();
       const routeNote = result.routes ? t("status.graph_route_note", result.routes.length) : "";
-      const doneMsg = t("status.graph_done", result.elapsedMs.toFixed(0), graph.nNodes, graph.nEdges, routeNote);
+      const doneMsg = t("status.graph_done", fmtDuration(result.elapsedMs), graph.nNodes, graph.nEdges, routeNote);
       // Energy field: rasterise the graph energy onto the grid, then (when the
       // interp option is on) IDW-fill off-network — the smooth field grid shows.
       if (eGrid && wantNetworkInterp) {
@@ -1522,32 +1526,29 @@ export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, ro
 
   rerenderCachedResult();
 
+  // ---- What the result says, in words (3A) -------------------------------
+  // Every number below is one the engine produced — only named, rounded and
+  // given its unit here (exports keep full precision).
   const meta = [];
-  // rerenderCachedResult populates state.lastAutoMax /
-  // state.lastPassesAutoMax with the renderer's resolved upper bounds
-  // (after percentile clipping etc.). Earlier code referenced bare
-  // `autoMax` / `passesMax` here, which were never declared — left over
-  // from a refactor that broke the metadata line silently until the
-  // length-DP path actually triggered the renderer in a state that
-  // exposed the unhandled exception.
-  const eHi = state.lastAutoMax;
-  if (Number.isFinite(eHi)) {
-    meta.push(t("stats.max_e", eHi.toExponential(2)));
-  }
-  meta.push(t("stats.time", elapsedMs.toFixed(0)));
-  if (passes) {
-    const pHi = state.lastPassesAutoMax;
-    if (Number.isFinite(pHi)) {
-      meta.push(t("stats.max_passes", pHi.toExponential(2)));
-    }
-  }
+  const tech = [];
+  const kj = (v) => `<span class="v">${fmtKJ(v)}</span>`;
+  const km = (m) => `<span class="v">${fmtKm(m)}</span>`;
+  const modeOfRun = ((runMode ?? document.getElementById("mode")?.value) || "from");
+  // The headline: the route, when the run traced one.
+  let lead = null;
+  if (routes && routes.length) lead = { e: routes[0].energy, m: routes[0].length };
+  else if (pathEnergy != null) lead = { e: pathEnergy, m: pathLengthM };
+  showResultLead(lead, routes && routes.length ? "result.lead_best" : "result.lead_route");
+  // What the colours measure — the on-map legend's caption follows the RUN,
+  // not the live controls.
+  state.lastResultKind = { mode: modeOfRun, density: !lead && isDensityResult(matrix, kpi) };
+  syncMapLegend(); // the field was drawn above, before the kind was known
   if (routes && routes.length) {
     meta.push(t("stats.routes_count", routes.length));
     for (let i = 0; i < routes.length; i++) {
       const r = routes[i];
       meta.push(
-        `  ${i + 1}. E=<span class="v">${r.energy.toExponential(2)}</span>, ` +
-        `L=<span class="v">${(r.length / 1000).toFixed(2)} km</span>` +
+        `  ${i + 1}. ${kj(r.energy)} · ${km(r.length)}` +
         (r.shared > 0 ? t("stats.shared", r.shared) : "")
       );
     }
@@ -1558,22 +1559,124 @@ export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, ro
     // may have changed while this compute was still in flight — the DOM
     // fallback only matters for the bundle-restore path (applyMetadataToUI
     // sets the select from the bundle's params before rendering).
-    if (((runMode ?? document.getElementById("mode")?.value) || "from") === "round") {
+    if (modeOfRun === "round") {
       meta.push(t("route.round_note"));
     }
-  } else if (pathEnergy != null) {
-    meta.push(t("stats.path_e", pathEnergy.toExponential(3)));
-    meta.push(t("stats.length", (pathLengthM / 1000).toFixed(2)));
   }
   // Compare run: the unconstrained best terrain route, alongside the network one.
   if (pathAlt && pathAlt.length && pathAltEnergy != null) {
-    meta.push(t("route.terrain_meta", pathAltEnergy.toExponential(3), (pathAltLengthM / 1000).toFixed(2)));
+    meta.push(t("route.terrain_meta", fmtKJ(pathAltEnergy), fmtKm(pathAltLengthM)));
   }
+  // The costliest cell the field reached: the true maximum of the engine's
+  // array (the colour scale tops out earlier, at a percentile — see 3D).
+  const eTop = maxFinite(energy);
+  if (Number.isFinite(eTop)) {
+    meta.push(t(routes || pathEnergy != null || !isDensityResult(matrix, kpi) ? "stats.max_e" : "stats.max_e_density", fmtKJ(eTop)));
+  }
+  meta.push(t("stats.time", fmtDuration(elapsedMs)));
   if (stringPulled) meta.push(t("stats.pulled"));
   resultMeta.innerHTML = meta.join("<br/>");
   resultMeta.removeAttribute("data-i18n"); // live stats — don't let a lang toggle reset to "—"
 
+  // Technical details: what a builder wants, out of the way of everyone else.
+  const eHi = state.lastAutoMax;
+  if (Number.isFinite(eHi) && Number.isFinite(state.lastAutoMin)) {
+    tech.push(t("stats.scale", fmtKJ(state.lastAutoMin), fmtKJ(eHi)));
+  }
+  if (passes) {
+    const pHi = state.lastPassesAutoMax;
+    if (Number.isFinite(pHi)) tech.push(t("stats.max_passes", fmtSci(pHi, 2)));
+  }
+  tech.push(t("stats.engine", t(state.lastRunEngine ? "stats.engine_wasm" : "stats.engine_other")));
+  tech.push(t("stats.time_ms", elapsedMs.toFixed(0)));
+  const techEl = document.getElementById("result-tech-body");
+  if (techEl) techEl.innerHTML = tech.join("<br/>");
+  const techWrap = document.getElementById("result-tech");
+  if (techWrap) techWrap.hidden = false;
+
   // Accessibility KPIs: install (or clear) the pairwise-matrix cache OUTSIDE
   // state.lastResult — style re-renders must never touch it.
   installKpiResult(matrix || null, kpi || null, !!matrixOutdated, matrixAlt || null);
+}
+
+
+// The headline of 3A and of the phone sheet's head: the route's energy and
+// length, when the run traced one. Both numbers come from the engine.
+export function showResultLead(lead, capKey) {
+  state.lastSummary = lead ? `${fmtKJ(lead.e)} · ${fmtKm(lead.m)}` : null;
+  const el = document.getElementById("result-lead");
+  if (!el) return;
+  el.hidden = !lead;
+  el.innerHTML = lead
+    ? `<span class="result-lead-num">${escapeHtml(state.lastSummary)}</span>` +
+      `<span class="result-lead-cap">${escapeHtml(t(capKey))}</span>`
+    : "";
+}
+
+// Back to "no result yet": a new terrain replaces everything the panel said.
+export function clearResultText() {
+  showResultLead(null);
+  state.lastResultKind = null;
+  resultMeta.textContent = t("result.empty_hint");
+  resultMeta.setAttribute("data-i18n", "result.empty_hint");
+  const tech = document.getElementById("result-tech");
+  if (tech) tech.hidden = true;
+  announceResult();
+}
+
+// Graph mode ("follow the streets") has no raster result block of its own:
+// the same headline, the run time, and the graph's size under the details.
+function showGraphResultText(result, graph, mode, density) {
+  const p = result.path || (result.routes && result.routes.length ? result.routes[0] : null);
+  showResultLead(p && Number.isFinite(p.energy) ? { e: p.energy, m: p.lengthM } : null,
+    result.routes && result.routes.length ? "result.lead_best" : "result.lead_route");
+  state.lastResultKind = { mode, density: !!density && !p };
+  syncMapLegend();
+  resultMeta.innerHTML = t("stats.time", fmtDuration(result.elapsedMs));
+  resultMeta.removeAttribute("data-i18n");
+  const techEl = document.getElementById("result-tech-body");
+  if (techEl) {
+    techEl.innerHTML = [
+      t("stats.graph_size", fmtNum(graph.nNodes), fmtNum(graph.nEdges)),
+      t("stats.time_ms", result.elapsedMs.toFixed(0)),
+    ].join("<br/>");
+  }
+  const techWrap = document.getElementById("result-tech");
+  if (techWrap) techWrap.hidden = false;
+  announceResult();
+}
+
+// Largest finite value of a field (cells out of reach are non-finite).
+function maxFinite(arr) {
+  if (!arr) return NaN;
+  let m = -Infinity;
+  for (let i = 0; i < arr.length; i++) { const v = arr[i]; if (v > m && v !== Infinity) m = v; }
+  return m === -Infinity ? NaN : m;
+}
+
+// A density run is the one that carries the pairwise matrix / KPI block.
+function isDensityResult(matrix, kpi) {
+  return !!(matrix || kpi) || !!document.getElementById("want-density")?.checked;
+}
+
+// The sentence the status line shows when a run ends: the route's figures if
+// there is one, else the next step (pick the destination), else just "done".
+function doneStatusText(m, wantDensity) {
+  const dur = fmtDuration(m.elapsedMs);
+  if (state.lastSummary) return t("status.done_route", state.lastSummary);
+  if (!wantDensity && !state.dst) return t("status.done_pick_dst", dur);
+  return t("status.done", dur);
+}
+
+// Phone: the one-line result sits in the sheet head, beside Calcular, so it is
+// readable with the sheet at peek. (A "resize" makes the inline sheet
+// controller re-measure the head it sizes the peek from.)
+export function announceResult() {
+  const el = document.getElementById("sheet-result");
+  if (!el) return;
+  const txt = state.lastSummary || "";
+  if (el.textContent === txt && el.hidden === !txt) return;
+  el.textContent = txt;
+  el.hidden = !txt;
+  window.dispatchEvent(new Event("resize"));
 }

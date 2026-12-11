@@ -30,7 +30,7 @@
 // lingering until manual reload.
 // The per-version history lives in CHANGELOG.md only (its newest heading
 // must equal VERSION — test-changelog.mjs checks it).
-const VERSION  = "v91";
+const VERSION  = "v92";
 const PRECACHE = `simu-precache-${VERSION}`;
 const RUNTIME  = `simu-runtime-${VERSION}`;
 
@@ -138,6 +138,9 @@ const PRECACHE_URLS = [
   "./app/geotiff.js",
   "./app/grid.js",
   "./app/bundle.js",
+  "./app/guide.js",
+  "./app/legend.js",
+  "./app/share.js",
   // Pure helpers shared with the tests and headless tools.
   "./lib/changelog.js",
   "./lib/census-sampler.js",

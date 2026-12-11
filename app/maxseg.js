@@ -1,7 +1,7 @@
 // Max-density segment (3C.c): coarsening, the worker run, stroke rendering.
 import "./kpi.js"; // evaluation order — see ../app.js
 import { coarsenFieldForMaxseg, pickMaxsegFactor } from "../lib/maxseg-coarsen.js";
-import { t } from "./i18n.js";
+import { fmtNum, fmtSci, t } from "./i18n.js";
 import { WORKER_URL } from "./boot.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
@@ -223,18 +223,20 @@ function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel }) {
       : "";
     const label = (segs.length > 1 ? `S${si + 1}: ` : "") + (pairLabel
       ? t(pairLabel,
-          (seg.lengthM / 1000).toFixed(2),
-          (100 * meanD * f).toFixed(2),
-          ratio.toFixed(1),
+          fmtNum(seg.lengthM / 1000, 2),
+          fmtNum(100 * meanD * f, 2),
+          fmtNum(ratio, 1),
           Math.round(f * minCellM),
-          Number.isFinite(seg.straightness) ? seg.straightness.toFixed(2) : "—")
+          Number.isFinite(seg.straightness) ? fmtNum(seg.straightness, 2) : "—")
       : t(
         "maxseg.result",
-        (seg.lengthM / 1000).toFixed(2),
-        meanD.toExponential(2),
-        ratio.toFixed(1),
+        fmtNum(seg.lengthM / 1000, 2),
+        // a raw per-cell share: tiny, so it keeps the exponent — with the
+        // language's decimal mark
+        fmtSci(meanD, 2),
+        fmtNum(ratio, 1),
         Math.round(f * minCellM),
-        Number.isFinite(seg.straightness) ? seg.straightness.toFixed(2) : "—",
+        Number.isFinite(seg.straightness) ? fmtNum(seg.straightness, 2) : "—",
       )) + floorTxt;
     // Dark casing under each stroke: the segments hug the brightest corridor
     // cells by construction — exactly where a single thin line would vanish

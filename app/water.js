@@ -2,8 +2,8 @@
 // corridor availability.
 import "./draw.js"; // evaluation order — see ../app.js
 import { assembleRings, rasterPolylineSupercover, seaSweepSteps } from "../lib/water-raster.js";
-import { t } from "./i18n.js";
-import { setGroupOpen, syncLoadedHighlights } from "./panel.js";
+import { fmtNum, t } from "./i18n.js";
+import { syncLoadedHighlights } from "./panel.js";
 import { escapeHtml, state } from "./state.js";
 import { cancelActiveCompute } from "./compute-source.js";
 import { progress, progressBar, status } from "./dom.js";
@@ -151,7 +151,7 @@ export async function rebuildOsmWaterMask() {
   const total = g.bodies.length + g.rivers.length + g.coastlines.length;
   progress.classList.add("active");
   progressBar.style.width = "0%";
-  status.textContent = t("status.water_rasterising", total.toLocaleString());
+  status.textContent = t("status.water_rasterising", fmtNum(total));
   for (let bi = 0; bi < g.bodies.length; bi++) {
     await fillRingsEvenOddChunked(g.bodies[bi].rings, data, W, H);
     if (stale()) { progress.classList.remove("active"); status.textContent = t("status.load_superseded"); return; }
@@ -185,7 +185,7 @@ export async function rebuildOsmWaterMask() {
   // that the sea, if any, is NOT in it (the status line is gone at the next
   // action).
   applyImpassableRaster({ width: W, height: H, data, dx, dy, originX, originY, epsg: 4326, noSea: !!g.seaError }, g.label || "OSM water");
-  const done = cells ? t("status.water_done", cells.toLocaleString()) : t("status.water_none");
+  const done = cells ? t("status.water_done", fmtNum(cells)) : t("status.water_none");
   if (g.seaError) status.innerHTML = `${escapeHtml(done)} ${noSeaHtml(g.seaError)}`;
   else status.textContent = done;
   progress.classList.remove("active");
@@ -253,7 +253,7 @@ export async function loadOsmWater() {
       return;
     }
     progressBar.style.width = "75%";
-    status.textContent = t("status.water_rasterising", (bodies.length + rivers.length + coastlines.length).toLocaleString());
+    status.textContent = t("status.water_rasterising", fmtNum(bodies.length + rivers.length + coastlines.length));
     await new Promise((r) => setTimeout(r, 0)); // let the status paint before the (now chunked, async) rasterise below
     if (state.dem !== demRef) {
       status.textContent = t("status.load_superseded");
@@ -387,7 +387,7 @@ export async function loadFgbWater() {
     await rebuildOsmWaterMask();
   } catch (err) {
     console.error("[fgb-water]", err);
-    status.innerHTML = `<span style="color:#ff6b6b">${t("status.water_failed", escapeHtml(err.message))}</span>`;
+    status.innerHTML = `<span style="color:#ff6b6b">${t("status.water_fgb_failed")}</span>`;
   } finally {
     progress.classList.remove("active");
     if (btn) btn.disabled = false;
@@ -432,7 +432,6 @@ export function applyImpassableRaster(raster, name) {
   updateImpassableMeta();
   updateCorridorAvailability();
   markImpassableDirty(true);
-  setGroupOpen("bridges-group", true); // mask loaded → next input step
 }
 
 export function updateImpassableMeta() {
@@ -441,11 +440,11 @@ export function updateImpassableMeta() {
   if (!state.impassable) { meta.textContent = t("imp.none"); syncLoadedHighlights(); return; }
   const m = state.impassableMeta || {};
   const N = state.dem ? state.dem.H * state.dem.W : 0;
-  const pct = N ? (100 * (m.cellsImpassable || 0) / N).toFixed(1) : "0";
+  const pct = N ? fmtNum(100 * (m.cellsImpassable || 0) / N, 1) : "0";
   const corr = state.corridorCells ? state.corridorCells.length : 0;
   let html = `${escapeHtml(m.name || "mask")} · ` +
-    t("imp.meta.cells", (m.cellsImpassable || 0).toLocaleString(), pct);
-  if (corr) html += `<br/>${t("imp.meta.corridor", corr.toLocaleString())}`;
+    t("imp.meta.cells", fmtNum(m.cellsImpassable || 0), pct);
+  if (corr) html += `<br/>${t("imp.meta.corridor", fmtNum(corr))}`;
   if (m.noSea) html += `<br/><span style="color:#ff9d3d">${t("imp.meta.no_sea")}</span>`;
   meta.innerHTML = html;
   syncLoadedHighlights();

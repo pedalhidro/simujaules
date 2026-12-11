@@ -1,6 +1,6 @@
 // OSM / FlatGeobuf bridges and tunnels → portal edges (group 1D).
 import "./network.js"; // evaluation order — see ../app.js
-import { t } from "./i18n.js";
+import { fmtNum, t } from "./i18n.js";
 import { syncLoadedHighlights } from "./panel.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
@@ -173,7 +173,7 @@ export async function loadFgbBridges() {
       if (!isBridge && !(withTunnels && isTunnel)) return;
       if (g?.type === "LineString") pushWay(g.coordinates, p);
       else if (g?.type === "MultiLineString") for (const part of g.coordinates) pushWay(part, p);
-      if (++n % 512 === 0) status.textContent = t("status.fgb_progress", n.toLocaleString());
+      if (++n % 512 === 0) status.textContent = t("status.fgb_progress", fmtNum(n));
     });
     if (!ways.length) throw new Error(t("bridges.none_fgb"));
     if (state.dem !== demRef) {
