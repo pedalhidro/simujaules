@@ -32,12 +32,22 @@
 //      spots than base seeds, plus a long corridor — it strictly wins and
 //      the floor says so;
 //  10. the factor picker (lib/maxseg-coarsen.js pickMaxsegFactor): automatic
-//      vs. requested search cell.
+//      vs. requested search cell; and (10b) nearestAllowedCell — where a
+//      fixed point on water / a barrier / nodata is moved to — against a
+//      full scan, in metres on an anisotropic grid;
+//  11. the FIXED POINT (msg.anchor, v93): every segment is a valid simple
+//      path that STARTS at the anchor; quality against exact enumeration
+//      from that cell; a corridor far beyond the rollout is reached; the
+//      anchored ceiling is never below the exact optimum from the anchor,
+//      equals an independent recomputation (whose greedy is itself checked
+//      against brute force) through the peel and the diversity weight; more
+//      effort is never worse; a bad anchor is an error, never a silent free
+//      search; and no anchor / null is the free search to the bit.
 // Run: node test-maxseg.mjs
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import { coarsenFieldForMaxseg, pickMaxsegFactor, MAXSEG_CELL_BUDGET } from "./lib/maxseg-coarsen.js";
+import { coarsenFieldForMaxseg, pickMaxsegFactor, nearestAllowedCell, MAXSEG_CELL_BUDGET } from "./lib/maxseg-coarsen.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -111,7 +121,9 @@ function prng(seed) {
 // under-length dead ends, and return the max TURN-PENALIZED score (the
 // search's own objective; turn factors are direction-symmetric, so directed
 // enumeration covers every traversal). Exponential; small grids only.
-function exactBest(density, allowed, H, W, dx, dy, targetLenM, raw = false) {
+// `from` ≥ 0 restricts the enumeration to paths that START at that cell (the
+// fixed-point search's reference).
+function exactBest(density, allowed, H, W, dx, dy, targetLenM, raw = false, from = -1) {
   const lens = moveLens(dx, dy);
   // raw: no turn penalty → the max plain line integral (densities are ≥ 0, so
   // the maximum over ALL simple paths up to the stopping band is reached by
@@ -141,7 +153,7 @@ function exactBest(density, allowed, H, W, dx, dy, targetLenM, raw = false) {
   for (let r = 0; r < H; r++)
     for (let c = 0; c < W; c++) {
       const i = r * W + c;
-      if (!allowed[i]) continue;
+      if (!allowed[i] || (from >= 0 && i !== from)) continue;
       visited[i] = 1;
       step(r, c, -1, 0, 0);
       visited[i] = 0;
@@ -874,6 +886,376 @@ function diversityField(density, found, H, W, dx, dy, divM) {
   // The caller's resolution check: steps < 4 cannot be searched.
   assert(pickMaxsegFactor(800, 900, 30, 1000, 500).steps < 4, "a cell too coarse for the target shows in `steps`");
   assert(pickMaxsegFactor(100, 100, 30, 1000, 0, 0) === null, "no factor fits a zero budget → null");
+}
+
+// ---- 10b. where a fixed point on blocked ground goes (nearestAllowedCell) ----
+{
+  console.log("fixed point on blocked ground (lib/maxseg-coarsen.js)");
+  const H = 9, W = 11, dx = 30, dy = 10; // anisotropic on purpose: metres decide, not cells
+  const al = new Uint8Array(H * W);
+  const open = (r, c) => { al[r * W + c] = 1; };
+  open(4, 5);
+  let n = nearestAllowedCell(al, H, W, 4, 5, dx, dy, 1000);
+  assert(n && n.idx === 4 * W + 5 && n.distM === 0, "an open cell is its own answer, 0 m away");
+  // Blocked cell with open ground 1 column away (30 m) and 2 rows away (20 m): the 20 m one wins.
+  al.fill(0); open(4, 6); open(6, 5);
+  n = nearestAllowedCell(al, H, W, 4, 5, dx, dy, 1000);
+  assert(n && n.idx === 6 * W + 5 && Math.abs(n.distM - 20) < 1e-9, "the nearest in METRES wins (20 m down beats 30 m across)");
+  // Agrees with a brute-force scan on random masks; never beyond the limit.
+  const rng = prng(77); let bad = 0, beyond = 0, cases = 0;
+  for (let k = 0; k < 400; k++) {
+    for (let i = 0; i < H * W; i++) al[i] = rng() < 0.15 ? 1 : 0;
+    const r = (rng() * H) | 0, c = (rng() * W) | 0, maxM = 20 + rng() * 120;
+    let bd = Infinity;
+    for (let rr = 0; rr < H; rr++) for (let cc = 0; cc < W; cc++) {
+      if (!al[rr * W + cc]) continue;
+      const d = Math.hypot((rr - r) * dy, (cc - c) * dx);
+      if (d < bd) bd = d;
+    }
+    const got = nearestAllowedCell(al, H, W, r, c, dx, dy, maxM);
+    cases++;
+    if (bd <= maxM) { if (!got || Math.abs(got.distM - bd) > 1e-9 || !al[got.idx]) bad++; }
+    else if (got) beyond++;
+  }
+  assert(bad === 0 && beyond === 0, `matches a full scan on ${cases} random masks; nothing beyond the limit`);
+  al.fill(0);
+  assert(nearestAllowedCell(al, H, W, 4, 5, dx, dy, 1000) === null, "no open ground in reach → null");
+  open(0, 0);
+  assert(nearestAllowedCell(al, H, W, 8, 10, dx, dy, 100) === null, "open ground beyond the limit → null");
+  assert(nearestAllowedCell(al, H, W, -1, 5, dx, dy, 1000) === null && nearestAllowedCell(al, H, W, 4, W, dx, dy, 1000) === null
+    && nearestAllowedCell(al, H, W, NaN, 5, dx, dy, 1000) === null, "a cell outside the grid → null");
+}
+
+// ---- 11. fixed point (msg.anchor) ----
+// INDEPENDENT reference for the worker's anchored ceiling, from its statement:
+// weights w_i ≥ 0 on the cells within Lcap of the anchor (geodesic, 8 moves
+// over allowed cells), w_i ≤ diag (diag/2 at the anchor), and for every bin
+// b: Σ_{bin_i ≥ b} w_i ≤ min(Lcap, Lcap − b·δ + diag/2), δ = min(dx, dy),
+// bin_i = ⌊D_i·(1 − 1e-6)/δ⌋. Maximised by the greedy "hottest first, as
+// much as every set still allows" (laminarGreedy — itself checked against
+// brute force below). Distances by plain relaxation to a fixed point (the
+// worker runs Dijkstra on a heap); a full sort (the worker pops a heap and
+// skips exhausted bins).
+function laminarGreedy(values, bins, caps, slack0) {
+  const slack = slack0.slice();
+  const order = values.map((_, i) => i).sort((a, b) => values[b] - values[a] || a - b);
+  let total = 0;
+  for (const i of order) {
+    let a = caps[i];
+    for (let b = 0; b <= bins[i]; b++) a = Math.min(a, slack[b]);
+    if (!(a > 0)) continue;
+    total += values[i] * a;
+    for (let b = 0; b <= bins[i]; b++) slack[b] -= a;
+  }
+  return total;
+}
+// Exact maximum of the same program for INTEGER caps/slacks by enumeration
+// (a laminar system is totally unimodular: an integer optimum exists).
+function laminarBrute(values, bins, caps, slack0) {
+  let best = 0;
+  const n = values.length, w = new Array(n).fill(0);
+  const feasible = () => {
+    for (let b = 0; b < slack0.length; b++) {
+      let s = 0;
+      for (let i = 0; i < n; i++) if (bins[i] >= b) s += w[i];
+      if (s > slack0[b]) return false;
+    }
+    return true;
+  };
+  const rec = (i, val) => {
+    if (i === n) { if (val > best && feasible()) best = val; return; }
+    for (let a = 0; a <= caps[i]; a++) { w[i] = a; rec(i + 1, val + a * values[i]); }
+    w[i] = 0;
+  };
+  rec(0, 0);
+  return best;
+}
+function geodesicFrom(anchor, allowed, H, W, dx, dy, cap) {
+  const lens = moveLens(dx, dy);
+  const D = new Float64Array(H * W).fill(Infinity);
+  D[anchor] = 0;
+  for (let changed = true; changed;) {
+    changed = false;
+    for (let i = 0; i < H * W; i++) {
+      if (D[i] === Infinity) continue;
+      const r = (i / W) | 0, c = i - r * W;
+      for (let k = 0; k < 8; k++) {
+        const nr = r + DRS[k], nc = c + DCS[k];
+        if (nr < 0 || nr >= H || nc < 0 || nc >= W || !allowed[nr * W + nc]) continue;
+        const nd = D[i] + lens[k];
+        if (nd <= cap && nd < D[nr * W + nc]) { D[nr * W + nc] = nd; changed = true; }
+      }
+    }
+  }
+  return D;
+}
+function refAnchoredBound(F, allowed, H, W, dx, dy, targetLenM, anchor) {
+  const diag = Math.hypot(dx, dy), Lcap = targetLenM + diag, delta = Math.min(dx, dy);
+  const D = geodesicFrom(anchor, allowed, H, W, dx, dy, Lcap);
+  const values = [], bins = [], caps = [];
+  let maxBin = 0;
+  for (let i = 0; i < H * W; i++) {
+    if (D[i] === Infinity || !(F[i] > 0)) continue;
+    const bin = Math.floor(D[i] * (1 - 1e-6) / delta);
+    values.push(F[i]); bins.push(bin); caps.push(i === anchor ? diag / 2 : diag);
+    if (bin > maxBin) maxBin = bin;
+  }
+  const slack = [];
+  for (let b = 0; b <= maxBin; b++) slack.push(Math.min(Lcap, Lcap - b * delta + diag / 2));
+  return laminarGreedy(values, bins, caps, slack);
+}
+{
+  console.log("fixed point: the greedy of the ceiling is the exact maximum (brute force)");
+  const rnd = prng(2024);
+  let ok = true, n = 0;
+  for (let t = 0; t < 400; t++) {
+    const cells = 2 + ((rnd() * 5) | 0), nb = 1 + ((rnd() * 4) | 0);
+    const values = [], bins = [], caps = [];
+    for (let i = 0; i < cells; i++) { values.push(1 + ((rnd() * 9) | 0)); bins.push((rnd() * nb) | 0); caps.push(1 + ((rnd() * 3) | 0)); }
+    // nested sets: the capacity falls with the bin, as in the ceiling
+    const slack = []; let cap = 2 + ((rnd() * 8) | 0);
+    for (let b = 0; b < nb; b++) { slack.push(cap); cap = Math.max(0, cap - ((rnd() * 3) | 0)); }
+    if (laminarGreedy(values, bins, caps, slack) !== laminarBrute(values, bins, caps, slack)) ok = false;
+    n++;
+  }
+  assert(ok, `greedy == brute-force maximum on ${n} random small programs`);
+}
+{
+  console.log("fixed point: quality and ceiling vs exact enumeration from the anchor");
+  for (const { name, dx, dy } of [
+    { name: "square cells", dx: 100, dy: 100 },
+    { name: "anisotropic cells", dx: 60, dy: 100 },
+  ]) {
+    let worst = 1, mean = 0, n = 0, valid = true, sums = true, bounds = true, refs = true, floors = true, tight = 0;
+    for (let seed = 1; seed <= 24; seed++) {
+      const H = 6, W = 6, N = H * W;
+      const rnd = prng(seed * 7919);
+      const density = new Float32Array(N);
+      for (let i = 0; i < N; i++) density[i] = rnd() < 0.25 ? 0 : rnd() * 10;
+      const allowed = new Uint8Array(N).fill(1);
+      for (let k = 0; k < 3; k++) allowed[(rnd() * N) | 0] = 0;
+      let anchor; do { anchor = (rnd() * N) | 0; } while (!allowed[anchor]);
+      const targetLenM = 400 + ((rnd() * 3) | 0) * 100;
+      const go = (turnExp) => run({
+        kind: "maxseg", turnExp, elongExp: 0, anchor,
+        density: new Float32Array(density), allowed: new Uint8Array(allowed), H, W, dx, dy, targetLenM,
+      }).done;
+      // Penalized objective (the search's own): how close to the exact optimum.
+      const refPen = exactBest(density, allowed, H, W, dx, dy, targetLenM, false, anchor);
+      const pen = go(0.5);
+      if (!pen) { valid = false; continue; }
+      const aPen = auditPath(pen, density, allowed, H, W, dx, dy);
+      if (!aPen.ok || pen.path[0] !== anchor) valid = false;
+      if (Math.abs(aPen.sum - pen.sum) > 1e-9 * Math.max(1, pen.sum) || Math.abs(aPen.len - pen.lengthM) > 1e-9 * aPen.len) sums = false;
+      const ratio = refPen > 0 ? aPen.pen / refPen : 1;
+      if (ratio > 1 + 1e-9) valid = false;
+      worst = Math.min(worst, ratio); mean += ratio; n++;
+      // Raw objective (shape knobs off): the ceiling against the exact optimum.
+      const refRaw = exactBest(density, allowed, H, W, dx, dy, targetLenM, true, anchor);
+      const raw = go(0);
+      const seg = raw.segments[0];
+      const want = refAnchoredBound(density, allowed, H, W, dx, dy, targetLenM, anchor);
+      if (!(seg.bound >= refRaw * (1 - 1e-12))) bounds = false;
+      if (Math.abs(seg.bound - want) > 1e-9 * Math.max(1, want)) refs = false;
+      if (!(seg.sum <= refRaw * (1 + 1e-12))) valid = false;
+      if (seg.bound > 0 && !(seg.floor <= 1 && Math.abs(seg.floor - seg.searchSum / seg.bound) <= 1e-12)) floors = false;
+      if (refRaw > 0) tight += refRaw / seg.bound;
+    }
+    assert(valid, `${name}: every result is a valid simple path that starts at the anchor, never above the exact optimum`);
+    assert(sums, `${name}: reported sum and length == the path's own recomputed values`);
+    // Deterministic (fixed seeds): measured worst 0.84 / mean 0.95 — the free
+    // search measures 0.82 / 0.93 against ITS exact optimum on these fields.
+    assert(worst >= 0.80 && mean / n >= 0.93,
+      `${name}: close to the exact penalized optimum from the anchor (worst ${worst.toFixed(3)}, mean ${(mean / n).toFixed(3)} over ${n} fields)`);
+    assert(bounds, `${name}: the ceiling is never below the exact raw optimum from the anchor (on average the optimum is ${(100 * tight / n).toFixed(0)}% of it)`);
+    assert(refs, `${name}: the ceiling == the independent recomputation`);
+    assert(floors, `${name}: floor = searchSum ÷ bound, never above 1`);
+  }
+}
+{
+  console.log("fixed point: a corridor far beyond the rollout is reached and ridden");
+  // Anchor in a zero field, 40 cells (2 km) south of the only corridor — more
+  // than three rollouts away. The best line goes straight to it and rides it:
+  // 2 km of nothing, then 4 km at 5.
+  const H = 120, W = 200, N = H * W, dx = 50, dy = 50, targetLenM = 6000;
+  const density = new Float32Array(N);
+  for (let c = 10; c < 190; c++) density[20 * W + c] = 5;
+  const anchor = 60 * W + 100;
+  for (const [turnExp, elongExp] of [[0.5, 0.5], [0, 0]]) {
+    const { done, error } = run({
+      kind: "maxseg", turnExp, elongExp, elongLookbackM: targetLenM / 8, anchor,
+      density: new Float32Array(density), allowed: new Uint8Array(N).fill(1), H, W, dx, dy, targetLenM,
+    });
+    assert(!error && done && done.path[0] === anchor, `knobs ${turnExp}/${elongExp}: a line from the anchor`);
+    if (!done) continue;
+    const seg = done.segments[0];
+    const audit = auditPath(done, density, new Uint8Array(N).fill(1), H, W, dx, dy);
+    const onRow = Array.from(done.path).filter((i) => ((i / W) | 0) === 20).length;
+    assert(audit.ok && onRow * dx >= 0.9 * (targetLenM - 2000),
+      `knobs ${turnExp}/${elongExp}: rides the corridor for ${(onRow * dx / 1000).toFixed(1)} km of the 4 km left after the approach`);
+    assert(seg.sum >= 0.97 * 5 * (targetLenM - 2000), `knobs ${turnExp}/${elongExp}: collects ${seg.sum.toFixed(0)} of the ≈ ${5 * (targetLenM - 2000)} possible`);
+    assert(seg.floor > 0.93 && seg.floor <= 1, `knobs ${turnExp}/${elongExp}: and the ceiling says so (floor ${(100 * seg.floor).toFixed(0)}%)`);
+  }
+  // On the corridor itself the ceiling is tight.
+  const { done } = run({
+    kind: "maxseg", turnExp: 0, elongExp: 0, anchor: 20 * W + 100,
+    density: new Float32Array(density), allowed: new Uint8Array(N).fill(1), H, W, dx, dy, targetLenM: 3000,
+  });
+  assert(done.segments[0].floor > 0.97, `an anchor on the corridor: floor ${(100 * done.segments[0].floor).toFixed(1)}%`);
+}
+{
+  console.log("fixed point: several segments, the peel and the diversity weight");
+  for (const { name, H, W, dx, dy, targetLenM, seed, divM } of [
+    { name: "square, peel only", H: 48, W: 70, dx: 100, dy: 100, targetLenM: 800, seed: 7, divM: 0 },
+    { name: "anisotropic, peel only", H: 60, W: 45, dx: 60, dy: 100, targetLenM: 700, seed: 21, divM: 0 },
+    { name: "square, diversity 1.2 km", H: 48, W: 70, dx: 100, dy: 100, targetLenM: 800, seed: 7, divM: 1200 },
+    { name: "anisotropic, diversity 0.9 km", H: 60, W: 45, dx: 60, dy: 100, targetLenM: 700, seed: 21, divM: 900 },
+  ]) {
+    const N = H * W, nSegments = 5;
+    const rnd = prng(seed);
+    const density = new Float32Array(N);
+    for (let i = 0; i < N; i++) density[i] = rnd();
+    for (let r = 10; r < 26; r++) for (let c = 8; c < 30; c++) density[r * W + c] += 3 * rnd();
+    const allowed = new Uint8Array(N).fill(1);
+    for (let r = 0; r < H; r++) allowed[r * W + 37] = r % 9 === 0 ? 1 : 0; // a wall with gaps
+    const anchor = 18 * W + 20;
+    const { done, error } = run({
+      kind: "maxseg", turnExp: 0.5, elongExp: 0.5, elongLookbackM: targetLenM / 8, nSegments, diversityM: divM, anchor,
+      density: new Float32Array(density), allowed: new Uint8Array(allowed), H, W, dx, dy, targetLenM,
+    });
+    assert(!error && done && done.segments.length === nSegments, `${name}: ${nSegments} segments`);
+    if (!done) continue;
+    const peeled = new Float32Array(density);
+    const found = [];
+    let worst = 0, starts = true, valid = true, floorsOk = true, sumsOk = true, apart = true;
+    for (const seg of done.segments) {
+      const F = divM > 0 ? diversityField(peeled, found, H, W, dx, dy, divM) : peeled;
+      const want = refAnchoredBound(F, allowed, H, W, dx, dy, targetLenM, anchor);
+      worst = Math.max(worst, Math.abs(seg.bound - want) / want);
+      if (seg.path[0] !== anchor) starts = false;
+      const onF = auditPath(seg, F, allowed, H, W, dx, dy), onRaw = auditPath(seg, peeled, allowed, H, W, dx, dy);
+      if (!onF.ok) valid = false;
+      if (Math.abs(onF.sum - seg.searchSum) > 1e-5 * Math.max(1, onF.sum) || Math.abs(onRaw.sum - seg.sum) > 1e-5 * Math.max(1, onRaw.sum)) sumsOk = false;
+      if (!(seg.floor <= 1 && Math.abs(seg.floor - seg.searchSum / seg.bound) <= 1e-12)) floorsOk = false;
+      // Beyond the tube around the anchor, a later segment shares no cell with an earlier one's tube.
+      for (const prevPath of found) {
+        const tube = new Set();
+        for (const cell of prevPath) {
+          const r = (cell / W) | 0, c = cell - r * W;
+          for (let rr = r - 1; rr <= r + 1; rr++) for (let cc = c - 1; cc <= c + 1; cc++) tube.add(rr * W + cc);
+        }
+        let shared = 0;
+        for (const cell of seg.path) if (tube.has(cell)) shared++;
+        if (shared > 0.5 * seg.path.length) apart = false;
+      }
+      peelTube(peeled, seg.path, H, W);
+      found.push(seg.path);
+    }
+    assert(starts && valid, `${name}: every segment is a valid simple path that starts at the anchor`);
+    assert(apart, `${name}: each one leaves by another way (no segment rides an earlier one)`);
+    assert(worst <= (divM > 0 ? 1e-5 : 1e-9), `${name}: every segment's ceiling == recomputed from scratch on the field it searched (max rel Δ ${worst.toExponential(1)})`);
+    assert(sumsOk, `${name}: sum == the line's integral of the peeled density, searchSum == of the search field`);
+    assert(floorsOk, `${name}: floor = searchSum ÷ bound, never above 1`);
+  }
+}
+{
+  console.log("fixed point: effort, walls, bad anchors");
+  const mk = (seed, H, W) => {
+    const rnd = prng(seed);
+    const density = new Float32Array(H * W);
+    for (let i = 0; i < H * W; i++) density[i] = rnd() < 0.08 ? 5 + 5 * rnd() : rnd();
+    return density;
+  };
+  // More effort is never worse in the search's own order.
+  {
+    let ok = true, improved = 0, runs = 0, sameBound = true;
+    for (const { dx, dy } of [{ dx: 100, dy: 100 }, { dx: 60, dy: 100 }])
+      for (let seed = 1; seed <= 6; seed++) {
+        const H = 44, W = 56, targetLenM = 1200, anchor = (7 + seed * 5) * W + 9 + seed * 6;
+        let prev = null, bound = null;
+        for (const effort of [1, 2, 4, 8]) {
+          const { done } = run({
+            kind: "maxseg", turnExp: 0.5, elongExp: 0.5, effort, anchor,
+            density: mk(100 + seed, H, W), allowed: new Uint8Array(H * W).fill(1), H, W, dx, dy, targetLenM,
+          });
+          const sg = done.segments[0];
+          const key = [sg.lengthM >= 0.95 * targetLenM ? 1 : 0, sg.score];
+          if (prev && (key[0] < prev[0] || (key[0] === prev[0] && key[1] < prev[1]))) ok = false;
+          if (prev && key[1] > prev[1]) improved++;
+          if (bound !== null && sg.bound !== bound) sameBound = false;
+          prev = key; bound = sg.bound; runs++;
+        }
+      }
+    assert(ok, `more effort is never worse (${runs} runs; it strictly improved ${improved} times)`);
+    assert(sameBound, "the ceiling does not depend on the effort");
+  }
+  // No anchor / null = the free search, to the bit.
+  {
+    const H = 50, W = 64, dx = 100, dy = 100, targetLenM = 1500;
+    const base = { kind: "maxseg", turnExp: 0.5, elongExp: 0.5, nSegments: 3, H, W, dx, dy, targetLenM };
+    const go = (extra) => run({ ...base, ...extra, density: mk(3, H, W), allowed: new Uint8Array(H * W).fill(1) }).done;
+    const ref = go({});
+    const same = (m) => m && m.segments.length === ref.segments.length && m.segments.every((sg, i) =>
+      sg.sum === ref.segments[i].sum && sg.score === ref.segments[i].score && sg.bound === ref.segments[i].bound &&
+      sg.path.length === ref.segments[i].path.length && sg.path.every((v, j) => v === ref.segments[i].path[j]));
+    assert(same(go({ anchor: null })) && same(go({ anchor: undefined })), "anchor null / undefined == the free search (same paths, sums, scores, bounds)");
+    const anch = go({ anchor: 25 * W + 30 });
+    assert(anch && anch.segments.every((sg) => sg.path[0] === 25 * W + 30) && !same(anch), "with an anchor every segment starts there");
+  }
+  // A wall: the line never crosses it, and neither does the ceiling.
+  {
+    const H = 30, W = 40, N = H * W, dx = 100, dy = 100, targetLenM = 1500;
+    const density = new Float32Array(N);
+    const rnd = prng(5);
+    for (let i = 0; i < N; i++) density[i] = rnd();
+    for (let r = 0; r < H; r++) for (let c = 22; c < W; c++) density[r * W + c] = 50; // the hot side
+    const allowed = new Uint8Array(N).fill(1);
+    for (let r = 0; r < H; r++) allowed[r * W + 20] = 0;                                // full wall
+    const anchor = 15 * W + 8;
+    const { done } = run({ kind: "maxseg", turnExp: 0.5, elongExp: 0, anchor, density: new Float32Array(density), allowed, H, W, dx, dy, targetLenM });
+    const seg = done.segments[0];
+    assert(Array.from(seg.path).every((i) => i % W < 20), "the line stays on the anchor's side of a wall");
+    let side = 0;
+    for (let i = 0; i < N; i++) if (i % W < 20) side += density[i];
+    assert(seg.bound <= Math.hypot(dx, dy) * side, "the ceiling counts only what the anchor can reach");
+    assert(Math.abs(seg.bound - refAnchoredBound(density, allowed, H, W, dx, dy, targetLenM, anchor)) <= 1e-9 * seg.bound, "…and == the independent recomputation");
+  }
+  // Bad anchors are errors — never a silent free search.
+  {
+    const H = 12, W = 12, N = H * W;
+    const allowed = new Uint8Array(N).fill(1);
+    allowed[40] = 0;
+    for (const k of [0, 1, 2, 12, 14, 24, 25, 26]) allowed[60 + k] = 0;  // ring around cell 73 (row 6, col 1)
+    const go = (anchor) => run({
+      kind: "maxseg", turnExp: 0.5, elongExp: 0, anchor,
+      density: new Float32Array(N).fill(1), allowed: new Uint8Array(allowed), H, W, dx: 100, dy: 100, targetLenM: 500,
+    });
+    const bad = (a) => { const { done, error } = go(a); return !done && !!error && /anchor_blocked/.test(error.message); };
+    assert(bad(40), "an anchor on a blocked cell errors as anchor_blocked");
+    assert(bad(N) && bad(-1) && bad(-5) && bad(2.5) && bad(NaN) && bad("7") && bad({}), "out of range / fractional / NaN / not a number → anchor_blocked");
+    const { done, error } = go(73);
+    assert(!done && error && /unreachable/.test(error.message), "an anchor walled in on every side errors as unreachable");
+    assert(go(0).done && go(0).done.path[0] === 0, "cell 0 is a valid anchor");
+  }
+  // An over-long target: answers, and the ceiling is every reachable cell at full weight.
+  {
+    const H = 12, W = 14, N = H * W, dx = 100, dy = 100, anchor = 5 * W + 6;
+    const rnd = prng(4);
+    const density = new Float32Array(N);
+    let total = 0;
+    for (let i = 0; i < N; i++) { density[i] = rnd(); total += density[i]; }
+    const diag = Math.hypot(dx, dy);
+    for (const targetLenM of [1e7, Infinity]) {
+      const { done, error } = run({
+        kind: "maxseg", turnExp: 0, elongExp: 0, anchor,
+        density: new Float32Array(density), allowed: new Uint8Array(N).fill(1), H, W, dx, dy, targetLenM,
+      });
+      const seg = done && done.segments[0];
+      const want = diag * total - (diag / 2) * density[anchor];
+      assert(!error && seg && seg.path[0] === anchor && Math.abs(seg.bound - want) <= 1e-9 * want && seg.floor > 0 && seg.floor <= 1,
+        `target ${targetLenM} m: bound = diag × Σ density − half a step at the anchor, floor ${seg ? (100 * seg.floor).toFixed(0) : "?"}%`);
+    }
+  }
 }
 
 // ---- 6. too_short guard ----

@@ -1690,8 +1690,51 @@ const MAXSEG_MAX_SEGMENTS = 100; // consecutive-segments cap (cost ~linear in n)
 // trapezoid rule or the stopping rule invalidates (i)/(ii) — keep them in
 // step (test-maxseg.mjs checks the bound against exact enumeration and
 // against an independent recomputation).
+//
+// FIXED POINT (msg.anchor, a flat cell index; absent / null = the free search
+// above, untouched — v93). With an anchor every segment is a simple path that
+// STARTS at that cell (a line has no direction: "leaves from" and "arrives
+// at" are the same search). Growth is ONE-ended from the anchor — the
+// elongation reference "the other end" is the anchor itself — and, because a
+// greedy walk from a cold spot cannot see a corridor further away than its
+// rollout, the runs are seeded with forced PREFIXES:
+//   - each of the 8 first moves, then greedy growth (the plain greedy run is
+//     one of them);
+//   - CROSSINGS: a shortest-path tree from the anchor under the resistance
+//     len·ε/(ε + F̄) rides the hot cells (ε = the mean positive F in reach;
+//     on a sparse field a second tree at the overall mean, where hot cells
+//     are nearly free); its branches that reach the target length are
+//     complete candidate lines, taken by collected sum with a spacing filter
+//     on their far ends;
+//   - SEEDS: the hottest reachable cells (same spacing recipe as the free
+//     seeds), approached along their tree branch, then greedy growth.
+// Every candidate is replayed through the SAME per-step penalties and the
+// same selection rule as the free search. More effort appends candidates to
+// both lists (prefix-stable), so it is never worse in the search's own order.
+// Consecutive segments all start at the anchor: the peel (and the diversity
+// weight) make each next one leave by another way.
+//
+// The CEILING of an anchored search is its own proof (`anchoredCeiling`),
+// tighter than the tile knapsack: (i) and the length cap Lcap above still
+// hold, and a cell at geodesic distance D from the anchor (shortest
+// 8-neighbour path over allowed cells) sits at along-path position ≥ D. So
+// for every threshold d the weights of the cells with D ≥ d add up to at
+// most the path's tail from the first vertex at position ≥ d, plus half the
+// step that reached it:  Σ_{D_i ≥ d} w_i ≤ Lcap − d + diag/2  (and ≤ Lcap).
+// These nested sets plus the per-cell caps (diag; diag/2 for the anchor, an
+// end of the path) are a laminar family — a polymatroid — so taking cells by
+// descending F, each as much as every set it belongs to still allows, is the
+// exact maximum of that relaxation. Thresholds are binned at the smaller
+// cell side, each cell rounded DOWN to its bin (fewer constraints = still a
+// ceiling). Same invalidation rule as the tile bound: the move set, the
+// trapezoid rule, the stopping rule and "starts at the anchor" are its
+// premises (test-maxseg.mjs checks it against exact enumeration from the
+// anchor and against an independent recomputation).
 const MAXSEG_MAX_EFFORT = 8;
 const MAXSEG_EFFORT_POOL = 8;  // extra seeds are drawn from a pool this many times larger
+const MAXSEG_ANCHOR_BASE = 8;        // base crossings / base seeds of an anchored search
+const MAXSEG_ANCHOR_CROSSINGS = 32;  // crossings per unit of effort (replays only: cheap)
+const MAXSEG_ANCHOR_SEEDS = 12;      // extra seeds per unit of effort above 1
 
 function maxDensitySegment(opts) {
   const {
@@ -1708,6 +1751,11 @@ function maxDensitySegment(opts) {
   const lookM = (Number.isFinite(elongLookbackM) && elongLookbackM > 0) ? elongLookbackM : 0;
   const divM = (Number.isFinite(opts.diversityM) && opts.diversityM > 0) ? opts.diversityM : 0;
   const effort = Math.min(MAXSEG_MAX_EFFORT, Math.max(1, (opts.effort | 0) || 1));
+  // Fixed point: absent / null = the free search. Anything else must be a
+  // cell the line can stand on — a bad value is an error, never a silent
+  // fall back to the free search (the page would label it "from the point").
+  const anchored = opts.anchor !== undefined && opts.anchor !== null;
+  const anchor = anchored ? opts.anchor : -1;
 
   const drs = [-1, -1, -1, 0, 0, 1, 1, 1];
   const dcs = [-1, 0, 1, -1, 1, -1, 0, 1];
@@ -1717,6 +1765,9 @@ function maxDensitySegment(opts) {
 
   if (targetLenM < 4 * minCell) return { error: "too_short" };
   if (N > MAXSEG_MAX_CELLS) return { error: `grid_too_big (${N} cells)` };
+  if (anchored && !(Number.isInteger(anchor) && anchor >= 0 && anchor < N && allowed[anchor])) {
+    return { error: "anchor_blocked" };
+  }
 
   // Multi-segment ("consecutive sum-maxing"): after each found segment its
   // density is ZEROED in a MAXSEG_HALO_CELLS tube, and the search re-runs on
@@ -1743,8 +1794,10 @@ function maxDensitySegment(opts) {
   // starts probe different corridors instead of one hot blob. Re-run per
   // segment (the zeroed tube changes what "top density" means).
   const bigPool = MAXSEG_TOP_POOL * MAXSEG_EFFORT_POOL;   // effort > 1 only
-  const heapIdx = new Int32Array(effort > 1 ? bigPool : MAXSEG_TOP_POOL);
-  const heapVal = new Float64Array(effort > 1 ? bigPool : MAXSEG_TOP_POOL);
+  // (an anchored search always draws its seeds from the big pool, so its seed
+  // lists are nested across efforts without a second recipe)
+  const heapIdx = new Int32Array(effort > 1 || anchored ? bigPool : MAXSEG_TOP_POOL);
+  const heapVal = new Float64Array(effort > 1 || anchored ? bigPool : MAXSEG_TOP_POOL);
   let heapN = 0;
   const heapUp = (i) => {
     while (i > 0) {
@@ -2239,20 +2292,407 @@ function maxDensitySegment(opts) {
     }
   };
 
+  // ---- Fixed point (see FIXED POINT above): everything below is used only
+  // with opts.anchor; the free search never reaches it ----
+  const aR = anchored ? (anchor / W) | 0 : 0, aC = anchored ? anchor - aR * W : 0;
+  // Window = the rectangle that holds every cell within Lcap of the anchor;
+  // the per-cell arrays of the anchored search live in window coordinates
+  // (memory ∝ the reach, not the grid).
+  let wr0 = 0, wr1 = -1, wc0 = 0, wc1 = -1, ww = 0, wh = 0;
+  let geoD = null;   // geodesic distance from the anchor (m); Infinity = out of reach
+  let rRes = null;   // resistance-tree distance; Infinity = not in the tree
+  let rLen = null;   // metric length of the tree branch to the cell
+  let rSum = null;   // the branch's integral of F
+  let rDir = null;   // move that reached the cell (parent = cell − that move)
+  let pre = null;    // a candidate's forced cells after the anchor, in order
+  let cb = null;     // ceiling: heap of reach cells by F
+  let slack = null;  // ceiling: what each threshold set may still take
+  const binM = minCell;
+  // Lazy binary min-heap (key, cell) for the two shortest-path passes. It
+  // holds a wavefront, not the reach — grows by doubling when it has to.
+  let hK = null, hC = null, hN = 0, hTopK = 0, hTopC = 0;
+  const hPush = (key, cell) => {
+    if (hN === hK.length) {
+      const k2 = new Float64Array(hN * 2); k2.set(hK); hK = k2;
+      const c2 = new Int32Array(hN * 2); c2.set(hC); hC = c2;
+    }
+    let i = hN++;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (hK[p] <= key) break;
+      hK[i] = hK[p]; hC[i] = hC[p]; i = p;
+    }
+    hK[i] = key; hC[i] = cell;
+  };
+  const hPop = () => {
+    hTopK = hK[0]; hTopC = hC[0];
+    const key = hK[--hN], cell = hC[hN];
+    let i = 0;
+    for (;;) {
+      let m = 2 * i + 1;
+      if (m >= hN) break;
+      if (m + 1 < hN && hK[m + 1] < hK[m]) m++;
+      if (hK[m] >= key) break;
+      hK[i] = hK[m]; hC[i] = hC[m]; i = m;
+    }
+    hK[i] = key; hC[i] = cell;
+  };
+
+  // Once per search: the reach of the anchor (cells stay passable through
+  // the peel, so it never changes between segments).
+  const prepareAnchor = () => {
+    const R = Math.floor(Lcap / dy) + 1, C = Math.floor(Lcap / dx) + 1;
+    wr0 = Math.max(0, aR - R); wr1 = Math.min(H - 1, aR + R);
+    wc0 = Math.max(0, aC - C); wc1 = Math.min(W - 1, aC + C);
+    wh = wr1 - wr0 + 1; ww = wc1 - wc0 + 1;
+    const Nw = wh * ww;
+    geoD = new Float64Array(Nw).fill(Infinity);
+    rRes = new Float64Array(Nw);
+    rLen = new Float32Array(Nw);
+    rSum = new Float32Array(Nw);
+    rDir = new Int8Array(Nw);
+    hK = new Float64Array(1024); hC = new Int32Array(1024);
+    geoD[(aR - wr0) * ww + (aC - wc0)] = 0;
+    hN = 0; hPush(0, anchor);
+    let nReach = 0, farthest = 0;
+    while (hN > 0) {
+      hPop();
+      const d = hTopK, cell = hTopC;
+      const r = (cell / W) | 0, c = cell - r * W;
+      if (d > geoD[(r - wr0) * ww + (c - wc0)]) continue;   // stale entry
+      nReach++;
+      farthest = d;                                          // settled in ascending order
+      for (let k = 0; k < 8; k++) {
+        const nr = r + drs[k], nc = c + dcs[k];
+        if (nr < wr0 || nr > wr1 || nc < wc0 || nc > wc1) continue;
+        const n = nr * W + nc;
+        if (!allowed[n]) continue;
+        const nd = d + lens[k];
+        if (nd > Lcap) continue;
+        const ln = (nr - wr0) * ww + (nc - wc0);
+        if (nd < geoD[ln]) { geoD[ln] = nd; hPush(nd, n); }
+      }
+    }
+    cb = new Int32Array(nReach);
+    // Sized by the reach, not by the target: a simple path cannot have more
+    // cells than there are, and no cell is further than `farthest` (keeps an
+    // absurd or infinite target length harmless, as in the tile bound).
+    pre = new Int32Array(Math.min(Math.ceil(Lcap / minCell), nReach) + 8);
+    slack = new Float64Array(Math.floor(Math.min(Lcap, farthest) / binM) + 2);
+  };
+
+  // Per segment: the resistance tree over the CURRENT search field. A branch
+  // that reaches the target length is a complete candidate and is not grown
+  // further (treeSinks).
+  let treeSinks = [];
+  // The two scales of the search field over the reach: the mean of its
+  // positive cells, and its mean over every reachable cell.
+  let scalePos = 1, scaleAll = 1;
+  const fieldScales = () => {
+    let s = 0, cnt = 0, all = 0;
+    for (let lr = 0; lr < wh; lr++) {
+      const gBase = (lr + wr0) * W + wc0, lBase = lr * ww;
+      for (let lc = 0; lc < ww; lc++) {
+        if (geoD[lBase + lc] === Infinity) continue;
+        all++;
+        const v = F[gBase + lc];
+        if (v > 0) { s += v; cnt++; }
+      }
+    }
+    scalePos = cnt ? s / cnt : 1;
+    scaleAll = cnt ? s / all : 1;
+  };
+  const buildTree = (eps) => {
+    rRes.fill(Infinity);
+    treeSinks = [];
+    const la = (aR - wr0) * ww + (aC - wc0);
+    rRes[la] = 0; rLen[la] = 0; rSum[la] = 0; rDir[la] = -1;
+    hN = 0; hPush(0, anchor);
+    while (hN > 0) {
+      hPop();
+      const d = hTopK, cell = hTopC;
+      const r = (cell / W) | 0, c = cell - r * W;
+      const li = (r - wr0) * ww + (c - wc0);
+      if (d > rRes[li]) continue;
+      const lenHere = rLen[li], sumHere = rSum[li];
+      if (lenHere >= targetLenM) { treeSinks.push([sumHere, cell]); continue; }
+      const fHere = F[cell];
+      for (let k = 0; k < 8; k++) {
+        const nr = r + drs[k], nc = c + dcs[k];
+        if (nr < wr0 || nr > wr1 || nc < wc0 || nc > wc1) continue;
+        const ln = (nr - wr0) * ww + (nc - wc0);
+        if (geoD[ln] === Infinity) continue;                 // blocked or out of reach
+        const n = nr * W + nc;
+        const fb = 0.5 * (fHere + F[n]);
+        const nd = d + (fb > 0 ? lens[k] * eps / (eps + fb) : lens[k]);
+        if (nd < rRes[ln]) {
+          rRes[ln] = nd; rLen[ln] = lenHere + lens[k]; rSum[ln] = sumHere + fb * lens[k]; rDir[ln] = k;
+          hPush(nd, n);
+        }
+      }
+    }
+  };
+  // The tree branch anchor → x, written into `pre` (cells after the anchor,
+  // in order); returns how many.
+  const treePath = (x) => {
+    let n = 0, cell = x;
+    while (cell !== anchor && n < pre.length) {
+      pre[n++] = cell;
+      const r = (cell / W) | 0, c = cell - r * W;
+      const k = rDir[(r - wr0) * ww + (c - wc0)];
+      cell = (r - drs[k]) * W + (c - dcs[k]);
+    }
+    for (let i = 0, j = n - 1; i < j; i++, j--) { const tmp = pre[i]; pre[i] = pre[j]; pre[j] = tmp; }
+    return n;
+  };
+  // Greedy spacing filter shared by the two candidate lists: the first nBase
+  // at the seed separation, then up to nTotal at half of it — one recipe for
+  // every effort, so a longer list always begins with a shorter one.
+  const spaced = (sorted, nBase, nTotal) => {
+    const out = [];
+    const sep2 = Math.max(1, seedSep >> 1);
+    for (const [v, idx] of sorted) {
+      if (out.length >= nBase) break;
+      if (!(v > 0)) break;
+      if (farFrom(out, idx, seedSep)) out.push(idx);
+    }
+    if (nTotal > out.length) {
+      for (const [v, idx] of sorted) {
+        if (out.length >= nTotal) break;
+        if (!(v > 0)) break;
+        if (farFrom(out, idx, sep2)) out.push(idx);
+      }
+    }
+    return out;
+  };
+  // The `cap` hottest cells the tree reaches short of the target length.
+  const fillPoolReach = (cap) => {
+    heapN = 0;
+    for (let lr = 0; lr < wh; lr++) {
+      const gBase = (lr + wr0) * W + wc0, lBase = lr * ww;
+      for (let lc = 0; lc < ww; lc++) {
+        const li = lBase + lc;
+        if (rRes[li] === Infinity || !(rLen[li] < targetLenM)) continue;
+        const i = gBase + lc;
+        const v = F[i];
+        if (!(v > 0) || i === anchor) continue;
+        if (heapN < cap) {
+          heapIdx[heapN] = i; heapVal[heapN] = v; heapUp(heapN++);
+        } else if (v > heapVal[0]) {
+          heapIdx[0] = i; heapVal[0] = v; heapDown();
+        }
+      }
+    }
+    const pool = [];
+    for (let i = 0; i < heapN; i++) pool.push([heapVal[i], heapIdx[i]]);
+    pool.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+    return pool;
+  };
+
+  // One run: replay the first nPre cells of `pre` as forced steps, then grow
+  // greedily (same step scores, rollout and stopping rule as findOne, for a
+  // single end whose other end is the anchor).
+  const growAnchored = (nPre) => {
+    gen++;
+    visitGen[anchor] = gen;
+    stamp[anchor] = 0;
+    stampGen[anchor] = gen;
+    const arr = [], cum = [];
+    let end = anchor, dir = 8, len = 0, pi = 0;
+    let Rraw = 0, Rpen = 0, Rsrch = 0, lastPen = 0, lastLen = 0;
+    while (len < targetLenM) {
+      const r = (end / W) | 0, c = end - r * W;
+      const d0 = distM(r, c, aR, aC);
+      // Trailing anchor lookM behind the end, as in findOne (−1 while the
+      // path is shorter than that: the global reference already covers it).
+      let anch = -1;
+      if (eExp > 0 && lookM > 0 && len >= lookM) {
+        const i = bsearchLE(cum, len - lookM);
+        anch = i >= 0 ? arr[i] : anchor;
+      }
+      const anchR = anch >= 0 ? (anch / W) | 0 : -1;
+      const anchC = anch >= 0 ? anch - anchR * W : -1;
+      const dA0 = anch >= 0 ? distM(r, c, anchR, anchC) : 0;
+      let kFrom = 0, kTo = 8, forced = false;
+      if (pi < nPre) {
+        const n = pre[pi++];
+        const nr = (n / W) | 0, nc = n - nr * W;
+        const j = (nr - r + 1) * 3 + (nc - c + 1);
+        const ok = Math.abs(nr - r) <= 1 && Math.abs(nc - c) <= 1 && j !== 4;
+        if (ok) { kFrom = j < 4 ? j : j - 1; kTo = kFrom + 1; forced = true; }
+        else pi = nPre;                                     // broken prefix: finish greedily
+      }
+      let bestScore = -Infinity, bestN = -1, bestK = -1, bestBase = 0, bestPen = 0;
+      for (let k = kFrom; k < kTo; k++) {
+        const nr = r + drs[k], nc = c + dcs[k];
+        if (nr < 0 || nr >= H || nc < 0 || nc >= W) continue;
+        const n = nr * W + nc;
+        if (!allowed[n] || visitGen[n] === gen) continue;
+        const coordN = len + lens[k];
+        const base = 0.5 * (F[end] + F[n]) * lens[k];
+        let pen = base * turnF[dir * 8 + k];
+        if (eExp > 0) {
+          pen *= elongF((distM(nr, nc, aR, aC) - d0) / lens[k]);
+          if (anch >= 0) pen *= elongF((distM(nr, nc, anchR, anchC) - dA0) / lens[k]);
+          if (haloF < 1 && haloHit(n, coordN)) pen *= haloF;
+        }
+        let score = 0;
+        if (!forced) {
+          visitGen[n] = gen;
+          const rollSum = rollout(n, k, aR, aC, anchR, anchC, coordN, 1, targetLenM - len - lens[k]);
+          visitGen[n] = 0;
+          score = (pen + rollSum) / (lens[k] + rolloutLenOut);
+        }
+        if (score > bestScore) { bestScore = score; bestN = n; bestK = k; bestBase = base; bestPen = pen; }
+      }
+      if (bestN < 0) {
+        if (forced) { pi = nPre; continue; }                // forced cell taken: finish greedily
+        break;                                              // stuck (mask pocket / grid corner)
+      }
+      visitGen[bestN] = gen;
+      const rawBase = diversify ? 0.5 * (density[end] + density[bestN]) * lens[bestK] : bestBase;
+      arr.push(bestN);
+      len += lens[bestK];
+      cum.push(len);
+      end = bestN; dir = bestK;
+      stamp[bestN] = len;
+      stampGen[bestN] = gen;
+      Rraw += rawBase; Rsrch += bestBase; Rpen += bestPen;
+      lastPen = bestPen; lastLen = lens[bestK];
+    }
+    // Same length-fair selection score as findOne.
+    let RpenSel = Rpen;
+    if (len > targetLenM && lastLen > 0) RpenSel = Rpen - lastPen * ((len - targetLenM) / lastLen);
+    const chord = distM((end / W) | 0, end % W, aR, aC);
+    const rho = len > 0 ? chord / len : 0;
+    const Rsel = eExp > 0 ? RpenSel * Math.pow(Math.max(rho, 1e-6), eExp) : RpenSel;
+    return { Rsel, Rraw, Rsrch, len, rho, arr };
+  };
+
+  const findAnchored = (pBase, pScale) => {
+    // One tree at the scale of the field's positive cells; on a sparse field
+    // (corridors over nothing) a second one at its overall mean, where the
+    // hot cells are nearly free and a branch crosses the cold by the shortest
+    // way and then rides — measured: the far-corridor case went from 89% of
+    // the optimum to the optimum.
+    fieldScales();
+    const epsList = scaleAll < 0.5 * scalePos ? [scalePos, scaleAll] : [scalePos];
+    const nSeedMax = MAXSEG_ANCHOR_BASE + MAXSEG_ANCHOR_SEEDS * (effort - 1);
+    const best = { Rsel: -Infinity, Rraw: 0, Rsrch: 0, len: 0, rho: 0, path: null };
+    let nCand = 8 + epsList.length * MAXSEG_ANCHOR_CROSSINGS * effort + nSeedMax;   // refined as lists come in
+    let ci = 0;
+    const consider = (nPre) => {
+      const run = growAnchored(nPre);
+      const full = run.len >= 0.95 * targetLenM;
+      const bFull = best.len >= 0.95 * targetLenM;
+      if (run.arr.length && ((full && !bFull) || (full === bFull && (full ? run.Rsel > best.Rsel : run.len > best.len)))) {
+        const path = new Int32Array(run.arr.length + 1);
+        path[0] = anchor;
+        for (let i = 0; i < run.arr.length; i++) path[i + 1] = run.arr[i];
+        best.Rsel = run.Rsel; best.Rraw = run.Rraw; best.Rsrch = run.Rsrch;
+        best.len = run.len; best.rho = run.rho; best.path = path;
+      }
+    };
+    const tick = () => postMessage({ kind: "progress", progress: pBase + pScale * Math.min(1, ++ci / nCand) });
+    for (let k = 0; k < 8; k++) {
+      const nr = aR + drs[k], nc = aC + dcs[k];
+      if (nr >= 0 && nr < H && nc >= 0 && nc < W && allowed[nr * W + nc]) {
+        pre[0] = nr * W + nc;
+        consider(1);
+      }
+      tick();
+    }
+    for (let ti = 0; ti < epsList.length; ti++) {
+      buildTree(epsList[ti]);
+      treeSinks.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+      const cross = spaced(treeSinks, MAXSEG_ANCHOR_BASE, MAXSEG_ANCHOR_CROSSINGS * effort);
+      nCand -= MAXSEG_ANCHOR_CROSSINGS * effort - cross.length;
+      for (const x of cross) { consider(treePath(x)); tick(); }
+      if (ti === 0) {
+        // Seeds ride the first tree's branches (a second set along the other
+        // tree measured no gain for a fifth more time).
+        const seeds = spaced(fillPoolReach(bigPool), MAXSEG_ANCHOR_BASE, nSeedMax);
+        nCand -= nSeedMax - seeds.length;
+        for (const x of seeds) { consider(treePath(x)); tick(); }
+      }
+    }
+    if (!best.path || best.path.length < 2) return null;
+    return {
+      path: best.path, sum: best.Rraw, lengthM: best.len, straightness: best.rho,
+      score: best.Rsel, searchSum: best.Rsrch,
+    };
+  };
+
+  // Certified ceiling of a line that starts at the anchor (the proof is in
+  // the FIXED POINT note): polymatroid greedy over the reach, hottest first.
+  const anchoredCeiling = () => {
+    let n = 0;
+    for (let lr = 0; lr < wh; lr++) {
+      const gBase = (lr + wr0) * W + wc0, lBase = lr * ww;
+      for (let lc = 0; lc < ww; lc++) {
+        if (geoD[lBase + lc] === Infinity) continue;
+        if (F[gBase + lc] > 0) cb[n++] = gBase + lc;
+      }
+    }
+    const down = (i) => {
+      const cell = cb[i], v = F[cell];
+      for (;;) {
+        let m = 2 * i + 1;
+        if (m >= n) break;
+        if (m + 1 < n && F[cb[m + 1]] > F[cb[m]]) m++;
+        if (F[cb[m]] <= v) break;
+        cb[i] = cb[m]; i = m;
+      }
+      cb[i] = cell;
+    };
+    for (let i = (n >> 1) - 1; i >= 0; i--) down(i);
+    const nb = slack.length;
+    for (let b = 0; b < nb; b++) slack[b] = Math.min(Lcap, Lcap - b * binM + diag / 2);
+    let lowSat = nb;   // lowest exhausted set: cells at that bin or beyond take nothing
+    let total = 0;
+    while (n > 0 && lowSat > 0) {
+      const cell = cb[0];
+      cb[0] = cb[--n];
+      if (n > 0) down(0);
+      const r = (cell / W) | 0, c = cell - r * W;
+      // Rounded DOWN, with a margin far above the rounding of a sum of steps.
+      let bin = Math.floor(geoD[(r - wr0) * ww + (c - wc0)] * (1 - 1e-6) / binM);
+      if (bin > nb - 1) bin = nb - 1;
+      if (bin >= lowSat) continue;
+      let a = cell === anchor ? diag / 2 : diag;
+      for (let b = 0; b <= bin; b++) if (slack[b] < a) a = slack[b];
+      if (!(a > 0)) continue;
+      total += F[cell] * a;
+      for (let b = 0; b <= bin; b++) {
+        const left = slack[b] - a;
+        if (left > 0) slack[b] = left;
+        else { slack[b] = 0; if (b < lowSat) lowSat = b; }
+      }
+    }
+    return total;
+  };
+
   // ---- Segment loop: find, peel (zero the tube), repeat ----
   const segments = [];
-  for (let ti = 0; ti < nTR; ti++) for (let tj = 0; tj < nTC; tj++) computeTile(ti, tj);
+  if (anchored) prepareAnchor();
+  else for (let ti = 0; ti < nTR; ti++) for (let tj = 0; tj < nTC; tj++) computeTile(ti, tj);
   for (let g = 0; g < nSeg; g++) {
-    const starts = pickStarts();
-    if (!starts.length) break;
-    const res = findOne(starts, progressBase + progressScale * (g / nSeg), progressScale / nSeg);
+    const pBase = progressBase + progressScale * (g / nSeg), pScale = progressScale / nSeg;
+    let res;
+    if (anchored) {
+      res = findAnchored(pBase, pScale);
+    } else {
+      const starts = pickStarts();
+      if (!starts.length) break;
+      res = findOne(starts, pBase, pScale);
+    }
     if (!res) break;
     // A later segment over a fully-peeled field collects nothing — stop
     // rather than return arbitrary zero-sum lines (segment 1 keeps the old
     // behaviour: even a zero field returns its best-effort path).
     if (g > 0 && !(res.sum > 0)) break;
     // Certified floor against the ceiling of the field THIS search read.
-    res.bound = ceiling();
+    res.bound = anchored ? anchoredCeiling() : ceiling();
     res.floor = res.bound > 0 ? Math.min(1, res.searchSum / res.bound) : null;
     segments.push(res);
     if (g < nSeg - 1) {
@@ -2272,8 +2712,8 @@ function maxDensitySegment(opts) {
         // spreadFrom rebuilds F over its own (larger) window from the peeled
         // density — the peel reaches F through it.
         spreadFrom(res.path);
-        refreshTiles(spreadWin[0], spreadWin[1], spreadWin[2], spreadWin[3]);
-      } else {
+        if (!anchored) refreshTiles(spreadWin[0], spreadWin[1], spreadWin[2], spreadWin[3]);
+      } else if (!anchored) {
         refreshTiles(pr0, pr1, pc0, pc1);
       }
     }

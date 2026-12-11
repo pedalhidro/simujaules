@@ -352,6 +352,36 @@ hashes.
   one and the user's `#maxseg-cell`); the trip-channel labels multiply the
   block mean by that factor (a block mean dilutes a one-cell corridor by f).
 
+- THE FIXED POINT OF THE SEGMENT SEARCH (3C.c, v93). `opts.anchor` (worker
+  message field `anchor`) is a flat cell index of the SEARCH grid: every
+  segment then has `path[0] === anchor` (a line has no direction, so "starts
+  at" and "ends at" are one search — one control, "Starting or ending at").
+  `undefined`/`null` is the free search and MUST stay bit-identical to it
+  (`test-maxseg.mjs` section 11 compares); any other value that is not an
+  allowed cell returns `anchor_blocked` — never fall back to the free search
+  silently, the answer would be for a question nobody asked. The anchored
+  search has its OWN ceiling (`anchoredCeiling`), also a proof: weights
+  ≤ diag per cell (diag/2 at the anchor) and, for every distance d, the
+  cells at geodesic distance ≥ d (8 moves over allowed cells) weigh at most
+  `Lcap − d + diag/2`. It holds on the same four premises as the free bound
+  plus one: the path STARTS at the anchor (one-ended growth). Give the line a
+  second growing end, or let it pass through the anchor mid-line, and the
+  bound is void. Distances are binned at `min(dx, dy)` rounding DOWN (looser,
+  never tighter); the constraints are nested, so "hottest first" is the exact
+  optimum — section 11 checks that greedy against brute force and the bound
+  against exact enumeration; keep both. The tile cache is NOT used when
+  anchored (no `refreshTiles` after the peel there). Candidate lists (first
+  moves, tree crossings, hot seeds) are prefix-stable in `effort`, which is
+  what "more effort is never worse" rests on. Page side (`app/maxseg.js`):
+  the point lives in `state.maxsegAnchor` as lat/lng and is turned into a
+  search-grid cell on every run (the factor can change between runs); a
+  blocked cell snaps to the nearest allowed one via `nearestAllowedCell`
+  (`lib/maxseg-coarsen.js`) and the result SAYS so. It survives a new
+  compute, is dropped with the terrain (`clearMaxsegAnchor` in `dem.js`), and
+  is deliberately NOT in the bundle, the config file or the share link.
+  While the pick is armed, `points.js`'s map-tap handler hands the tap over
+  before touching A / B / reference points.
+
 - THE WASM ENGINE IS THE BACKEND ENGINE (v80). `wasm/src/lib.rs`
   `include!`s `backend/src/main.rs` verbatim, so there is no third engine to
   keep in parity (the pre-v11 Wasm engine was a separate reimplementation —
