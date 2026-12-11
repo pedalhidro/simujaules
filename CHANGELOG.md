@@ -12,6 +12,78 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v93 — 2026-12-11
+
+> **Trechos a partir de um ponto que você escolhe.** Em *3C.c — Trecho que
+> mais gente usaria* há agora a linha *Começando ou terminando em*: toque em
+> **Escolher um ponto no mapa**, toque no mapa, e a busca passa a responder
+> "qual trecho de X km, saindo daqui, mais gente usaria?". Pedindo vários
+> trechos, cada um sai do ponto por um caminho diferente. O ponto aparece
+> como um losango branco que dá para arrastar — a busca que está na tela se
+> refaz sozinha — e **Tirar o ponto** volta à busca livre. A garantia de cada
+> trecho passa a ser *do máximo possível a partir do ponto*.
+
+Uma linha não tem sentido de percurso: "sair de" e "chegar em" são a mesma
+busca, por isso um controle só. Sem ponto escolhido, nada muda — a busca livre
+devolve os mesmos trechos, bit a bit (conferido pelo `test-maxseg.mjs` e, no
+navegador, pelo e2e contra a v92).
+
+**Motor (`energy-worker.js`, `maxDensitySegment`).** Novo campo opcional
+`anchor` na mensagem `maxseg`: o índice (linha × largura + coluna) de uma
+célula da grade de busca. `undefined`/`null` = busca livre; qualquer outro
+valor que não seja uma célula livre da grade devolve `anchor_blocked`. Com
+âncora, o crescimento é de UMA ponta só (`path[0]` é a âncora) e os candidatos
+vêm de três famílias, todas avaliadas pela mesma regra de seleção da busca
+livre: os 8 primeiros passos seguidos do crescimento guloso de sempre; as
+TRAVESSIAS — galhos de uma árvore de caminhos de menor "resistência" (custo
+do passo = comprimento × ε ÷ (ε + densidade)) que alcançam o comprimento
+pedido, ordenados pelo que recolhem e espaçados entre si; e as SEMENTES — as
+células mais quentes ao alcance, abordadas pelo galho da árvore e depois
+crescidas. Em mapa esparso (média geral < metade da média das células com
+passagem) entra uma segunda árvore, com ε menor, que é a que encontra um
+corredor distante: num teste com o único corredor a 40 células do ponto, a
+busca recolhe 20.177 dos ≈ 20.000 possíveis (com uma árvore só, 89%).
+`maxseg-effort` acrescenta travessias e sementes ao fim das mesmas listas —
+mais esforço nunca dá resultado pior.
+
+**A garantia continua sendo uma prova.** O teto de um trecho que sai do
+ponto: cada célula ao alcance pesa no máximo uma diagonal (meia, na âncora) e,
+para toda distância *d*, as células a *d* ou mais do ponto (distância pelo
+terreno livre, em 8 vizinhos) somam no máximo `alvo + diagonal − d + meia
+diagonal` — um caminho que foi até *d* já gastou *d* para chegar. As
+restrições são encaixadas (uma família laminar), então encher as células mais
+densas primeiro dá o máximo exato desse programa. É mais apertado que o teto
+da busca livre porque o que está longe do ponto quase não conta. Com vários
+trechos, o teto é recalculado sobre o campo que aquela busca leu (já sem os
+tubos dos trechos anteriores), como na busca livre.
+
+**Página.** `state.maxsegAnchor` guarda o ponto em latitude/longitude; a
+busca o converte para a célula da grade de busca em que ele cai. Se essa
+célula é água, barreira ou sem dado, vale a célula livre mais próxima
+(`nearestAllowedCell`, em `lib/maxseg-coarsen.js`; até 1 km, ou 8 células
+de busca se isso for mais) e uma linha a mais no resultado diz a que
+distância; sem nenhuma ao alcance, a mensagem pede outro ponto. O ponto é uma escolha da pessoa: sobrevive a um
+novo cálculo, some quando o terreno muda e **não** entra no pacote exportado,
+no arquivo de configuração nem no link de compartilhar. Enquanto se escolhe,
+o toque no mapa não mexe em A, B nem nos pontos de referência; *Esc* ou o
+mesmo botão cancelam. No celular a folha desce para o toque e volta em
+seguida.
+
+**Tempo.** Numa grade de 1500 × 1500 células de 30 m (medido em Node): 5 km,
+0,17 s (livre: 0,66 s); 20 km, 1,7 s (livre: 2,2 s); cinco trechos de 20 km,
+6,7 s (livre: 10,5 s); esforço 8, 20 km, 3,1 s (livre: 15,9 s).
+
+**Testes.** `test-maxseg.mjs` ganhou a seção 11 (qualidade e teto contra
+enumeração exata a partir da âncora, em grade quadrada e anisotrópica; o teto
+contra uma recomputação independente, cujo guloso é conferido por força
+bruta; corredor distante; vários trechos com e sem diversidade; esforço;
+muros; âncoras inválidas; alvo maior que o mapa) e a 10b
+(`nearestAllowedCell`). O e2e ganhou o passo `i.maxseg-anchor` (escolher,
+cancelar com Esc, um toque, cada trecho começa a menos de uma célula do
+ponto, tirar o ponto devolve a busca livre idêntica). Não medido: aparelho
+de verdade — a escolha do ponto foi conferida em Chromium, em tamanho de
+celular (com toque) e de computador (clique, arrasto, ponto sobre máscara).
+
 ## v92 — 2026-12-11
 
 > **Interface revista: do primeiro toque ao resultado, em palavras e números

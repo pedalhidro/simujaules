@@ -14,6 +14,7 @@ import {
   latLngToPixel, networkConstraintActive, pixelToLatLng, snapToNetwork,
 } from "./network-view.js";
 import { estimateRunTime } from "./estimate.js";
+import { maxsegAnchorArmed, maxsegAnchorTap } from "./maxseg.js";
 import { effectivePassableAt } from "./grid.js";
 
 // ------- Start / end points (A · Partida, B · Chegada) -------
@@ -153,6 +154,9 @@ map.on("click", (e) => {
   // While a Geoman draw is armed, map clicks are placing polygon/line vertices —
   // don't ALSO drop a source/reference point (the two were confounding).
   if (drawMode || (map.pm && map.pm.globalDrawModeEnabled && map.pm.globalDrawModeEnabled())) return;
+  // 3C.c is waiting for its fixed point: this tap is that, never a start, an
+  // end or a reference point.
+  if (maxsegAnchorArmed()) { maxsegAnchorTap(e.latlng); return; }
   if (!state.dem) {
     status.textContent = t("status.load_dem_first");
     return;

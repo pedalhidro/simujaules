@@ -170,6 +170,12 @@ export const state = {
   // clears the segments too.
   maxseg: null,
   maxsegGen: 0,
+  // The search's optional FIXED POINT (v93): { lat, lng } where every stretch
+  // must start (or end), and its draggable marker. It is the person's choice,
+  // not a result: it survives a new compute (clearMaxseg leaves it) and goes
+  // away with the terrain. Never saved in a bundle, a config or a share link.
+  maxsegAnchor: null,
+  maxsegAnchorMarker: null,
   // Position in the quasi-random (Sobol/Halton) sequence used by "Place
   // random". Persists across clicks so each batch continues the sequence;
   // reset whenever the refs are cleared or the DEM changes.

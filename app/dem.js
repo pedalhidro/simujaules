@@ -30,6 +30,7 @@ import {
 import { writeRasterAsGeoTIFF } from "./geotiff.js";
 import { applyMetadataToUI, bundleDemMatch } from "./bundle.js";
 import { fitAboveSheet, sheetAsideForMapTap } from "./guide.js";
+import { clearMaxsegAnchor } from "./maxseg.js";
 
 // ------- DEM loading -------
 // Construct the rmsampa-v2 XYZ tile layer once. Add/remove on visibility
@@ -742,6 +743,7 @@ export async function loadDemFromArrayBuffer(buf, label, gen) {
   state.src = null;
   state.dst = null;
   state.lastResult = null;
+  clearMaxsegAnchor();   // 3C.c's fixed point belongs to the terrain it was put on
   // New DEM → previous calibration is meaningless; invalidate it and any
   // in-flight probe (gen bump) so the estimate shows "estimating…" until a
   // fresh probe lands.

@@ -929,6 +929,91 @@ async function groupCore(browser, port, F) {
         if (again.vectors !== base.vectors || again.lines.join("|") !== base.lines.join("|")) throw new Error("the default search did not come back after the controls were reset");
         return { base: base.lines, coarse: coarse.lines, hard: hard.lines, coarseSha: sha(coarse.vectors), hardSha: sha(hard.vectors) };
       });
+      // Fixed point (v93): "choose a point", ONE map tap, and every stretch
+      // starts (or ends) within a search cell of it — the result line says the
+      // guarantee is "from the point", and the tap moves no A / B / reference
+      // point. Taking the point away brings the free search back to the bit,
+      // so the steps after this one see the same lines and the same view.
+      await step("i.maxseg-anchor", async () => {
+        const settled = async (act) => {
+          const w0 = await page.evaluate(() => window.__smoke.maxsegWrites);
+          await act();
+          await page.waitForFunction((w0) => {
+            const el = document.getElementById("maxseg-meta");
+            return window.__smoke.maxsegWrites > w0 && window.__smoke.live === 0 && /L = /.test(el.textContent);
+          }, w0, { timeout: STEP_TIMEOUT, polling: 50 });
+          await waitIdle(page);
+          return await page.evaluate(() => {
+            const m = window.__smokeMap, ends = [];
+            let marker = null;
+            m.eachLayer((l) => {
+              // the dark casing under each stretch: one per stretch, same points as its stroke
+              if (l instanceof L.Polyline && !(l instanceof L.Polygon) && l.options.pane === "routesPane" && l.options.weight === 7 && l.options.color === "#1a1a1a") {
+                const ll = l.getLatLngs();
+                ends.push([[ll[0].lat, ll[0].lng], [ll[ll.length - 1].lat, ll[ll.length - 1].lng]]);
+              } else if (l instanceof L.Marker && /rotate\(45deg\)/.test(String(l.options.icon?.options?.html || ""))) {
+                marker = [l.getLatLng().lat, l.getLatLng().lng];
+              }
+            });
+            const d = document.getElementById("maxseg-anchor-display"), pick = document.getElementById("maxseg-anchor-pick");
+            return { lines: document.getElementById("maxseg-meta").innerHTML.split(/<br\s*\/?>/), ends, marker,
+              display: d.textContent, set: d.classList.contains("set"), pressed: pick.getAttribute("aria-pressed"),
+              picking: m.getContainer().classList.contains("picking-point"),
+              clearShown: document.getElementById("maxseg-anchor-clear").style.display !== "none" };
+          });
+        };
+        const vectorsNow = async () => JSON.stringify((await mapDigest(page, { compact: true })).vectors);
+        const points = () => uiText(page, ["src-display", "dst-display", "ref-display"]);
+        const free = await settled(() => clickId(page, "maxseg-run"));
+        const freeVectors = await vectorsNow(), pts0 = await points();
+        if (free.set || free.marker || free.clearShown) throw new Error("a fixed point before one was chosen: " + JSON.stringify(free));
+        // Arm, and Escape puts it back.
+        await clickId(page, "maxseg-anchor-pick");
+        let st = await page.evaluate(() => [document.getElementById("maxseg-anchor-pick").getAttribute("aria-pressed"), window.__smokeMap.getContainer().classList.contains("picking-point")]);
+        if (st[0] !== "true" || !st[1]) throw new Error("choosing did not arm: " + st);
+        await page.keyboard.press("Escape");
+        st = await page.evaluate(() => [document.getElementById("maxseg-anchor-pick").getAttribute("aria-pressed"), window.__smokeMap.getContainer().classList.contains("picking-point")]);
+        if (st[0] !== "false" || st[1]) throw new Error("Escape did not cancel the choosing: " + st);
+        // Arm again and tap the middle of the map (the view was fitted to the
+        // stretches, so that is inside the terrain) — a little off-centre if a
+        // marker or a control sits there.
+        await clickId(page, "maxseg-anchor-pick");
+        const tap = await page.evaluate(() => {
+          const m = window.__smokeMap, rect = m.getContainer().getBoundingClientRect();
+          for (const [fx, fy] of [[0.5, 0.5], [0.45, 0.42], [0.56, 0.6], [0.4, 0.55], [0.6, 0.4]]) {
+            const x = rect.left + rect.width * fx, y = rect.top + rect.height * fy;
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || !m.getContainer().contains(hit) || hit.closest(".leaflet-marker-icon, .leaflet-control")) continue;
+            const ll = m.containerPointToLatLng([x - rect.left, y - rect.top]);
+            return { x, y, lat: ll.lat, lng: ll.lng };
+          }
+          return null;
+        });
+        if (!tap) throw new Error("no free spot on the map to tap");
+        const fixed = await settled(() => page.mouse.click(tap.x, tap.y));
+        const metres = (a, b) => Math.hypot((a[0] - b[0]) * 111320, (a[1] - b[1]) * 111320 * Math.cos(a[0] * Math.PI / 180));
+        if (!fixed.set || !fixed.marker || !fixed.clearShown || fixed.pressed !== "false" || fixed.picking) throw new Error("the tap did not set the point: " + JSON.stringify(fixed));
+        if (metres(fixed.marker, [tap.lat, tap.lng]) > 1) throw new Error("the marker is not where the tap was");
+        if (JSON.stringify(await points()) !== JSON.stringify(pts0)) throw new Error("the tap moved a start / end / reference point");
+        if (fixed.lines.length !== free.lines.length || fixed.ends.length !== free.ends.length) throw new Error(`stretches: ${fixed.ends.length} (${fixed.lines.length} lines) vs ${free.ends.length} free`);
+        const cell = Number((/~(\d+) m/.exec(fixed.lines[0]) || [])[1]);
+        const off = [];
+        for (let i = 0; i < fixed.lines.length; i++) {
+          if (!/a partir do ponto/.test(fixed.lines[i]) || !/≥ (\d+)%/.test(fixed.lines[i])) throw new Error("no from-the-point guarantee in the result line: " + fixed.lines[i]);
+          const d = Math.min(metres(fixed.ends[i][0], fixed.marker), metres(fixed.ends[i][1], fixed.marker));
+          // the line starts at the CENTRE of the search cell the point is in
+          if (!(d <= cell * Math.SQRT1_2 + 2)) throw new Error(`stretch ${i + 1} starts ${d.toFixed(1)} m from the point (search cell ${cell} m)`);
+          off.push(Math.round(d));
+        }
+        for (const l of free.lines) if (/a partir do ponto/.test(l)) throw new Error("the free search claims a fixed point: " + l);
+        const fixedVectors = await vectorsNow();
+        if (fixedVectors === freeVectors) throw new Error("the fixed point drew the free search's strokes");
+        // Take the point away: the free search comes back by itself, to the bit.
+        const back = await settled(() => clickId(page, "maxseg-anchor-clear"));
+        if (back.set || back.marker || back.clearShown) throw new Error("the point is still there after removing it");
+        if (back.lines.join("|") !== free.lines.join("|") || (await vectorsNow()) !== freeVectors) throw new Error("the free search did not come back after the point was removed");
+        return { free: free.lines, fixed: fixed.lines, display: fixed.display, startsWithinM: off, fixedSha: sha(fixedVectors) };
+      });
     }
 
     // k. help modal + changelog

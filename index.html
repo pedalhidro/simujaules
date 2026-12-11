@@ -611,6 +611,9 @@
     .meta { font-size: var(--fs-s); color: var(--muted); margin-top: 5px; line-height: 1.45; }
     .meta .v { color: var(--text); font-family: var(--font-mono); }
     .leaflet-container { background: #0a0c10; }
+    /* 3C.c is waiting for a tap that sets its fixed point. */
+    .leaflet-container.picking-point,
+    .leaflet-container.picking-point .leaflet-interactive { cursor: crosshair; }
     .credit {
       margin-top: 8px;
       padding-top: 6px;
@@ -942,6 +945,9 @@
     .point-rows { display: grid; gap: 4px; }
     .point-rows .point-cell { justify-content: space-between; gap: 10px; }
     .point-rows .point-label { color: var(--text); font-weight: 500; }
+    /* 3C.c's fixed point: the label is long, so the coordinates drop to their
+       own line instead of being cut to "-23.…". */
+    #maxseg-anchor-row .point-cell { flex-wrap: wrap; justify-content: flex-start; gap: 2px 10px; }
     /* The answer, large; the rest of the summary under it. */
     .result-lead { margin: 2px 0 6px; }
     .result-lead[hidden] { display: none; }
@@ -1869,6 +1875,14 @@
               <input type="number" id="maxseg-len" value="20" min="0.5" step="any" data-i18n-aria="maxseg.len" />
               <span data-i18n="maxseg.q.b">km mais gente usaria?</span>
             </p>
+            <!-- v93: an optional FIXED POINT — every stretch then starts (or
+                 ends: the line has no direction) at it. The next map tap after
+                 "choose" sets it; the diamond marker can be dragged. -->
+            <div class="point-rows" id="maxseg-anchor-row">
+              <div class="point-cell"><span class="point-label" data-i18n="maxseg.anchor.label">Começando ou terminando em</span><span class="point-display" id="maxseg-anchor-display" data-i18n="maxseg.anchor.any">qualquer lugar</span></div>
+            </div>
+            <button type="button" class="secondary" id="maxseg-anchor-pick" data-i18n="btn.maxseg_anchor_pick" aria-pressed="false" style="margin-top: 4px;">Escolher um ponto no mapa</button>
+            <button type="button" class="secondary" id="maxseg-anchor-clear" data-i18n="btn.maxseg_anchor_clear" style="margin-top: 4px; display: none;">Tirar o ponto</button>
             <button type="button" class="secondary" id="maxseg-run" data-i18n="btn.maxseg_run" style="margin-top: 4px;">Buscar o trecho</button>
             <button type="button" class="secondary" id="maxseg-clear" data-i18n="btn.maxseg_clear" style="margin-top: 4px; display: none;">Remover os trechos</button>
             <div class="meta" id="maxseg-meta" style="margin-top: 4px;">—</div>
