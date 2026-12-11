@@ -44,9 +44,12 @@
 //   25  app/geotiff.js         GeoTIFF read/write helpers
 //   26  app/grid.js            the compute grid: mask resample, corridors, buildPortals()
 //   27  app/bundle.js          bundle export/import: metadata.jsonld, GeoJSON, images
+//   28  app/guide.js           first-run path: steps, group summaries, "?" tips, welcome card
+//   29  app/legend.js          the key on the map, the readout under the pointer, the reveal
+//   30  app/share.js           share image (PNG of the map as shown) and share link
 
 // Walks the chain down to app/i18n.js and evaluates the modules in list order.
-import "./app/bundle.js";
+import "./app/share.js";
 
 // Already evaluated by the line above — listed so the browser fetches them in
 // parallel instead of discovering them one import at a time.
@@ -76,3 +79,6 @@ import "./app/estimate.js";
 import "./app/colormaps.js";
 import "./app/geotiff.js";
 import "./app/grid.js";
+import "./app/bundle.js";
+import "./app/guide.js";
+import "./app/legend.js";

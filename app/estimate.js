@@ -1,7 +1,8 @@
 // Run-time estimate: calibration probe, predictComputeMs(), the online
 // correction, and the duration / byte / energy formatters.
 import "./cloud.js"; // evaluation order — see ../app.js
-import { t } from "./i18n.js";
+import { fmtDuration, fmtNum, t } from "./i18n.js";
+import { setRunEstimate } from "./points.js";
 import { costAlphaEquiv, readCost } from "./panel.js";
 import { WORKER_URL } from "./boot.js";
 import { state } from "./state.js";
@@ -375,13 +376,13 @@ export function estimateRunTime() {
 
   const out = document.getElementById("time-estimate");
   if (!out) return;
-  if (!state.dem) { out.textContent = ""; return; }
+  if (!state.dem) { setRunEstimate(""); return; }
 
   const cal = state.calibration;
   if (!cal) {
     // Probe errored → no anchor for a number; stay blank instead of showing
     // "estimating…" forever (computeDone retries the probe after each run).
-    out.textContent = state.calibrationFailed ? "" : t("estimate.calibrating");
+    setRunEstimate(state.calibrationFailed ? "" : t("estimate.calibrating"));
     return;
   }
 
@@ -391,7 +392,7 @@ export function estimateRunTime() {
   // network interpolation fill (frequently the larger of the two).
   let ms = predictComputeMs(cal, opts, true);
   ms += predictInterpMs(opts) * (cal.corrInterp || 1);
-  out.textContent = `≈ ${formatDuration(ms)}`;
+  setRunEstimate(`≈ ${formatDuration(ms)}`);
 }
 
 // Cloud-only: estimate the bytes shipped to/from the orchestrator for the
@@ -449,10 +450,7 @@ export function updateEstimateCorrection(computeMs, interpMs) {
 }
 
 export function formatDuration(ms) {
-  if (!Number.isFinite(ms)) return "—";
-  if (ms < 950) return `${Math.round(ms)} ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
-  return `${Math.round(ms / 1000)} s`;
+  return fmtDuration(ms); // "0,7 s" · "12 s" · "3 min", decimal mark by language
 }
 
 // Binary-unit byte formatter for the cloud transfer estimate (KiB/MiB/GiB).
@@ -462,7 +460,7 @@ function formatBytes(b) {
   const u = ["KiB", "MiB", "GiB", "TiB"];
   let v = b / 1024, i = 0;
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
+  return `${fmtNum(v, v < 10 ? 1 : 0)} ${u[i]}`;
 }
 
 export function formatEnergy(v) {
@@ -488,9 +486,9 @@ export function formatCellSize(dx, dy, originY, H, isGeographic) {
     const latRef = originY - (H * dy) / 2;
     const dxM = dx * 111320 * Math.cos((latRef * Math.PI) / 180);
     const dyM = dy * 110574;
-    return `<span class="v">${dxM.toFixed(1)} × ${dyM.toFixed(1)} m</span> <span style="opacity:0.6">(${dx.toExponential(2)}° × ${dy.toExponential(2)}°)</span>`;
+    return `<span class="v">${fmtNum(dxM, 1)} × ${fmtNum(dyM, 1)} m</span> <span style="opacity:0.6">(${dx.toExponential(2)}° × ${dy.toExponential(2)}°)</span>`;
   }
-  return `<span class="v">${dx.toFixed(1)} × ${dy.toFixed(1)} m</span>`;
+  return `<span class="v">${fmtNum(dx, 1)} × ${fmtNum(dy, 1)} m</span>`;
 }
 
 export function formatCoverage(W, H, dx, dy, originY, isGeographic) {
@@ -503,5 +501,5 @@ export function formatCoverage(W, H, dx, dy, originY, isGeographic) {
     xKm = (W * dx) / 1000;
     yKm = (H * dy) / 1000;
   }
-  return t("dem.meta_coverage", `<span class="v">${xKm.toFixed(2)} × ${yKm.toFixed(2)} km</span>`);
+  return t("dem.meta_coverage", `<span class="v">${fmtNum(xKm, 2)} × ${fmtNum(yKm, 2)} km</span>`);
 }

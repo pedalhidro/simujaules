@@ -30,7 +30,8 @@
 //            matching step (groups share browser state, so they run whole):
 //            a–l core · m raster network · n graph mode · o drawing tools ·
 //            p config · q GPX overlay · r mask + dataset I/O · s Overpass (canned) ·
-//            t water pulls on a coastal DEM (OSM + FGB, canned)
+//            t water pulls on a coastal DEM (OSM + FGB, canned) ·
+//            u first visit (the welcome card; every other group is a returning visitor)
 //   --no-cdn-cache   fetch CDN libraries live instead of via ./cdn-cache/
 //   --chromium <path> (or env SMOKE_CHROMIUM)   explicit Chromium executable
 //   Exit code: 0 clean · 1 problems (listed in the report / on stderr) · 2 crash.
@@ -98,7 +99,7 @@ if (!fs.existsSync(path.join(ROOT, "index.html"))) {
 }
 // Step groups (see header). A group runs if --only is absent or any prefix's
 // first letter is one of its step letters.
-const GROUPS = { core: "abcdefghijkl", net: "m", graph: "n", draw: "o", config: "p", refgeom: "q", mask: "r", osm: "s", water: "t" };
+const GROUPS = { core: "abcdefghijkl", net: "m", graph: "n", draw: "o", config: "p", refgeom: "q", mask: "r", osm: "s", water: "t", first: "u" };
 const wantGroup = (g) => !ONLY || ONLY.some((p) => GROUPS[g].includes(p[0]));
 
 // ---------------------------------------------------------------- constants
@@ -174,6 +175,8 @@ function startServer(root) {
 // result-meta writes, and pins navigator.hardwareConcurrency / deviceMemory so the
 // worker-pool sizes (and so the pooled float sums) are machine-independent.
 const INIT_SCRIPT = `(() => {
+  // A returning visitor — the first-visit card has its own step (a2).
+  try { if (!window.__smokeFirstVisit) localStorage.setItem("simu-welcomed", "1"); } catch (e) {}
   const S = window.__smoke = { created: 0, live: 0, workerUrls: [], metaWrites: 0, maxsegWrites: 0, statusWrites: 0, estimateWrites: 0, slices: [], fallbacks: [] };
   try {
     Object.defineProperty(Navigator.prototype, "hardwareConcurrency", { configurable: true, get: () => 4 });
@@ -247,6 +250,7 @@ async function newContext(browser, port, opts = {}) {
     colorScheme: "light",
     reducedMotion: "reduce",
   });
+  if (opts.firstVisit) await ctx.addInitScript("window.__smokeFirstVisit = true;");
   await ctx.addInitScript(INIT_SCRIPT);
   const ownOrigin = `http://127.0.0.1:${port}`;
   await ctx.route("**/*", async (route) => {
@@ -436,6 +440,12 @@ async function mapDigest(page, { compact = false } = {}) {
   });
   if (compact) d.vectors = { count: d.vectors.length, sha: sha(JSON.stringify(d.vectors)) };
   return d;
+}
+
+// The grid cell ("row,col") behind a start / end display — the text itself
+// shows latitude and longitude since v92.
+async function cellOf(page, id) {
+  return await page.evaluate((id) => document.getElementById(id)?.dataset.cell ?? null, id);
 }
 
 async function uiText(page, ids) {
@@ -684,11 +694,11 @@ async function groupCore(browser, port, F) {
     await step("d.from-field", async () => {
       await setValue(page, "mode", "from");
       await clickCell(page, PT_SRC);
-      const src = await uiText(page, ["src-display"]);
-      if (!/r=60, c=50/.test(src["src-display"])) throw new Error("src not set at expected cell: " + src["src-display"]);
+      const src = await cellOf(page, "src-display");
+      if (src !== "60,50") throw new Error("src not set at expected cell: " + src);
       const run = await runCompute(page);
       const bundle = await exportBundle(page, "d-from");
-      return { ...src, ...run, ...(await resultDigest(page)), bundle: bundle.files };
+      return { srcCell: src, ...(await uiText(page, ["src-display"])), ...run, ...(await resultDigest(page)), bundle: bundle.files };
     });
 
     await step("d.from-field-wasm-off", async () => {
@@ -714,11 +724,11 @@ async function groupCore(browser, port, F) {
       await setValue(page, "mode", "from");
       await setChecked(page, "string-pull", false);
       await clickCell(page, PT_DST);
-      const dst = await uiText(page, ["dst-display"]);
-      if (!/r=130, c=190/.test(dst["dst-display"])) throw new Error("dst not set at expected cell: " + dst["dst-display"]);
+      const dst = await cellOf(page, "dst-display");
+      if (dst !== "130,190") throw new Error("dst not set at expected cell: " + dst);
       const run = await runCompute(page);
       const bundle = await exportBundle(page, "f-path");
-      return { ...dst, ...run, ...(await resultDigest(page)), bundle: bundle.files };
+      return { dstCell: dst, ...(await uiText(page, ["dst-display"])), ...run, ...(await resultDigest(page)), bundle: bundle.files };
     });
     await step("f.path-dst-stringpull", async () => {
       await setChecked(page, "string-pull", true);
@@ -823,7 +833,8 @@ async function groupCore(browser, port, F) {
       await step("j.style-only", async () => {
         const before = await mapDigest(page);
         const c0 = await page.evaluate(() => ({ created: window.__smoke.created, writes: window.__smoke.metaWrites }));
-        await setValue(page, "colormap", "CET_L8");
+        const cm0 = await page.evaluate(() => document.getElementById("colormap").value);
+        await setValue(page, "colormap", "CET_L4");
         await setValue(page, "passes-gamma", "0.5");
         await setValue(page, "vmax", "40");
         await clickId(page, "refresh-style");
@@ -835,7 +846,7 @@ async function groupCore(browser, port, F) {
         if (JSON.stringify(before.images) === JSON.stringify(after.images)) throw new Error("overlay did not change");
         const cm = await page.evaluate(() => document.getElementById("colormap").value);
         // restore
-        await setValue(page, "colormap", "cmo_phase");
+        await setValue(page, "colormap", cm0);
         await setValue(page, "passes-gamma", "1");
         await setValue(page, "vmax", "");
         await clickId(page, "refresh-style");
@@ -1207,9 +1218,9 @@ const PAIR_BUDGET = "40";
 // first click after it sets the SOURCE; verify both displays.
 async function setSrcDst(page, src, dst) {
   for (const rc of [src, dst]) await clickCell(page, rc);
-  const t = await uiText(page, ["src-display", "dst-display"]);
-  if (!/^r=\d+, c=\d+$/.test(t["src-display"]) || !/^r=\d+, c=\d+$/.test(t["dst-display"])) {
-    throw new Error(`src/dst not set: ${t["src-display"]} / ${t["dst-display"]}`);
+  const t = { src: await cellOf(page, "src-display"), dst: await cellOf(page, "dst-display") };
+  if (!/^\d+,\d+$/.test(t.src || "") || !/^\d+,\d+$/.test(t.dst || "")) {
+    throw new Error(`src/dst not set: ${t.src} / ${t.dst}`);
   }
 }
 
@@ -1240,8 +1251,8 @@ async function groupNet(browser, port, F) {
       await setValue(page, "mode", "from");
       await setChecked(page, "net-interp", false);
       await clickCell(page, NET_SRC);
-      const src = (await uiText(page, ["src-display"]))["src-display"];
-      if (!/^r=\d+, c=\d+$/.test(src)) throw new Error("src not set: " + src);
+      const src = await cellOf(page, "src-display");
+      if (!/^\d+,\d+$/.test(src || "")) throw new Error("src not set: " + src);
       const run = await runCompute(page);
       const d = await singleDigest(page, "m-from");
       const e = await readTifFromZip(d._buf, "energy.tif");
@@ -1304,7 +1315,12 @@ async function groupNet(browser, port, F) {
       // ones; in 3B the last two are the network's share of the terrain's
       // reach and the recoverable trips.
       const spans = (id) => page.evaluate((id) => [...document.querySelectorAll(`#${id} span.v`)].map((e) => e.textContent), id);
-      const num = (x) => parseFloat(String(x).replace(/[^\d.]/g, ""));
+      // ...written in the page's language: "1.234,5" in Portuguese, "1,234.5" in English.
+      const ptNums = /^pt/i.test(await page.evaluate(() => document.documentElement.lang));
+      const num = (x) => {
+        const d = String(x).replace(/[^\d.,]/g, "");
+        return parseFloat(ptNums ? d.replace(/\./g, "").replace(",", ".") : d.replace(/,/g, ""));
+      };
       const flow = (await spans("pairflow-meta")).map(num);
       const pairs = NET_REFS.length * (NET_REFS.length - 1);
       if (flow.length !== 3) throw new Error("expected three counts (network, terrain, latent): " + ui["pairflow-meta"]);
@@ -1369,7 +1385,7 @@ async function groupNet(browser, port, F) {
         segs[v] = { ...(await uiText(page, ["maxseg-meta"])), map: (await mapDigest(page, { compact: true })).vectors };
         // The pair-flow label reads as a share of trips ("… 12.34% …" — two
         // decimals; the certified floor at the end of the line is a whole %).
-        if (!/\d\.\d\d%/.test(segs[v]["maxseg-meta"])) throw new Error("segment label is not the pair-flow one: " + segs[v]["maxseg-meta"]);
+        if (!/\d[.,]\d\d%/.test(segs[v]["maxseg-meta"])) throw new Error("segment label is not the pair-flow one: " + segs[v]["maxseg-meta"]);
       }
       // The per-reference CSV gains the terrain columns.
       const csv = (await downloadFrom(page, "kpi-export-csv")).buf.toString("utf8");
@@ -1595,7 +1611,7 @@ async function groupConfig(browser, port, F) {
     await step("p.config-change-export", async () => {
       const defaults = await panelState(page);
       for (const [id, v] of [["mass", 82], ["crr", "0.006"], ["n-dirs", "32"], ["e-max", 120], ["n-routes", 4],
-        ["passes-gamma", "0.7"], ["vec-width", 2], ["net-interp-max-dist", 30], ["colormap", "CET_L8"], ["mode", "round"]]) await setValue(page, id, v);
+        ["passes-gamma", "0.7"], ["vec-width", 2], ["net-interp-max-dist", 30], ["colormap", "CET_L4"], ["mode", "round"]]) await setValue(page, id, v);
       await setChecked(page, "want-topn", true);
       await setChecked(page, "string-pull", true);
       await setChecked(page, "use-wasm", false);
@@ -1962,6 +1978,70 @@ async function runGroup(name, fn) {
   }
 }
 
+// u. A first visit: the welcome card offers the example and "my own terrain",
+// goes away for good once answered, and any terrain arriving makes it moot.
+// (The example itself lives on an external host, which this harness aborts.)
+async function groupFirst(browser, port, F) {
+  const welcome = (page) => page.evaluate(() => {
+    const card = document.getElementById("welcome-card");
+    return {
+      shown: !!card && !card.hidden && card.getClientRects().length > 0,
+      buttons: [...(card?.querySelectorAll("button") || [])].map((b) => b.id),
+      focus: document.activeElement?.id || null,
+      remembered: localStorage.getItem("simu-welcomed"),
+    };
+  });
+  {
+    const { ctx, page } = await freshPage(browser, port, "u.first", { firstVisit: true });
+    try {
+      await step("u.first-visit-card", async () => {
+        await loadApp(page, port);
+        const w = await welcome(page);
+        if (!w.shown) throw new Error("no welcome card on a first visit");
+        for (const id of ["welcome-try", "welcome-own"]) if (!w.buttons.includes(id)) throw new Error("welcome card lacks #" + id);
+        if (w.remembered) throw new Error("the visit was remembered before any answer: " + w.remembered);
+        const text = (await uiText(page, ["welcome-card"]))["welcome-card"];
+        if (/\b[a-z]+\.[a-z_.]+\b/.test(text) && /welcome\./.test(text)) throw new Error("untranslated text in the card: " + text);
+        return { ...w, text };
+      });
+      await step("u.first-visit-own-terrain", async () => {
+        await clickId(page, "welcome-own");
+        const w = await welcome(page);
+        if (w.shown) throw new Error("the card stayed after \"my own terrain\"");
+        if (w.remembered !== "1") throw new Error("the answer was not remembered");
+        const open = await page.evaluate(() => {
+          const g = document.getElementById("load-dem-group");
+          return !!g && g.open === true;
+        });
+        if (!open) throw new Error("the terrain group did not open");
+        return w;
+      });
+      await step("u.first-visit-not-again", async () => {
+        await loadApp(page, port);
+        const w = await welcome(page);
+        if (w.shown) throw new Error("the card came back on the second visit");
+        return w;
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
+  {
+    const { ctx, page } = await freshPage(browser, port, "u.first-terrain", { firstVisit: true });
+    try {
+      await step("u.first-visit-terrain-dismisses", async () => {
+        await loadApp(page, port);
+        if (!(await welcome(page)).shown) throw new Error("no welcome card on a first visit");
+        await loadDem(page, F.dem);
+        await page.waitForFunction(() => document.getElementById("welcome-card").hidden, null, { timeout: STEP_TIMEOUT });
+        return await welcome(page);
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
+}
+
 async function main() {
   const t0 = Date.now();
   WORK = fs.mkdtempSync(path.join(HERE, "work-"));
@@ -1981,6 +2061,7 @@ async function main() {
     if (wantGroup("mask")) await runGroup("mask", () => groupMask(browser, port, F));
     if (wantGroup("osm")) await runGroup("osm", () => groupOsm(browser, port, F));
     if (wantGroup("water")) await runGroup("water", () => groupWater(browser, port, F));
+    if (wantGroup("first")) await runGroup("first", () => groupFirst(browser, port, F));
   } finally {
     await browser.close().catch(() => {});
     server.close();

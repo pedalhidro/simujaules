@@ -82,14 +82,15 @@
        part of the UX. Some devices add their own zoom controls when the
        app is "installed" — that's fine. -->
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <!-- IBM Plex Mono — the default UI font (display=swap; falls back to the
-       system monospace before it loads / offline). -->
+  <!-- IBM Plex Sans for sentences (labels, hints, status, help) and IBM Plex
+       Mono for numbers, codes and titles (display=swap; both fall back to the
+       system faces before they load / offline). -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <!-- Google serves this stylesheet's @font-face per-UA (a different src
        per browser), so a fixed SRI hash cannot apply here — a deliberate,
        accepted exception to this file's SRI convention, not an oversight. -->
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" />
   <!-- Replaced at runtime by applyTranslations() (PT/EN). This is just
        what crawlers and the OS task-bar see before JS runs. -->
   <title>Simulador bici-geo-energético</title>
@@ -175,9 +176,21 @@
       --accent: #ff8c42;
       --accent-2: #4cc9f0;
       --border: #2a2e36;
+      /* Two faces: sentences (labels, hints, status, help) are proportional;
+         numbers, codes and titles stay in the mono the app has always used. */
+      --font-text: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+      /* Type floor: nothing a person has to read goes below 13 px. */
+      --fs-s: 13px;
+      --fs-m: 14px;
+      --fs-l: 16px;
+      --ok: #3fb56a;
+      --warn: #ffb86b;
+      --bad: #ff6b6b;
     }
     * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; height: 100%; font-family: "IBM Plex Mono", ui-monospace, monospace; background: var(--bg); color: var(--text); }
+    html, body { margin: 0; padding: 0; height: 100%; font-family: var(--font-text); background: var(--bg); color: var(--text); }
+    button, input, select, textarea { font-family: inherit; }
     /* Use 100dvh (dynamic viewport) where supported so the layout doesn't
        jump under the iOS Safari URL bar. Falls back to 100vh elsewhere. */
     #app { display: grid; grid-template-columns: calc(var(--sidebar-cols, 1) * 320px) 1fr; height: 100vh; height: 100dvh; }
@@ -350,14 +363,14 @@
       border: 1px solid var(--border);
       border-radius: 7px;
       box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
-      font-size: 12px;
+      font-size: var(--fs-s);
     }
     .geo-search-panel[hidden] { display: none; }
     .geo-search-panel input[type="search"] {
       width: 100%; box-sizing: border-box; padding: 5px 8px;
       background: var(--bg); color: var(--text);
       border: 1px solid var(--border); border-radius: 4px;
-      font-size: 13px; font-family: inherit;
+      font-size: var(--fs-m); font-family: inherit;
     }
     #geo-search-results {
       list-style: none; margin: 4px 0 0; padding: 0;
@@ -370,9 +383,9 @@
     #geo-search-results li:hover,
     #geo-search-results li.is-active { background: rgba(76, 201, 240, 0.18); }
     .geo-search-label { font-weight: 600; }
-    .geo-search-detail { color: var(--muted); font-size: 11px; }
+    .geo-search-detail { color: var(--muted); font-size: var(--fs-s); }
     .geo-search-status { margin: 6px 2px 2px; color: var(--muted); }
-    .geo-search-attrib { margin: 6px 2px 0; font-size: 10px; color: var(--muted); }
+    .geo-search-attrib { margin: 6px 2px 0; font-size: var(--fs-s); color: var(--muted); }
     .geo-search-attrib a { color: inherit; }
     /* Desfazer/refazer das referências: barra estilo zoom (+/−) estacionada
        logo abaixo do 🔍 pela mesma regra — só ganha display dentro do
@@ -389,6 +402,633 @@
     .leaflet-control-container .ref-history-bar button:hover:not([disabled]) { background: #f4f4f4; }
     .leaflet-control-container .ref-history-bar button[disabled] { color: #bbb; cursor: default; }
 
+    h1 {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 600;
+      margin: 0 0 4px 0;
+      line-height: 1.2;
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0 0 8px 0;
+    }
+    /* Compact rhythm: tighter group padding + smaller margin between
+       groups. The card border still gives the eye a clear stop without
+       wasting 12 px of internal padding. */
+    .group { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
+    /* A loaded DEM / network lights up its whole group: accent border + a
+       left accent bar. Toggled from JS off state.dem / state.networkMask
+       (see syncLoadedHighlights). Style-only — never affects compute. */
+    .group.loaded { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+    /* Collapse/expand highlight — the SAME border + left-bar treatment as the
+       green/orange/yellow/red status colors, but neutral: collapsed = grey,
+       expanded = white. Scoped to groups WITHOUT a data-status so a real status
+       colour always wins (they'd otherwise fight over border-color + box-shadow). */
+    .group:not(.st-green):not(.st-orange):not(.st-yellow):not(.st-red):not([open]) {
+      box-shadow: inset 3px 0 0 rgba(255, 255, 255, 0.10);
+    }
+    .group:not(.st-green):not(.st-orange):not(.st-yellow):not(.st-red)[open] {
+      box-shadow: inset 3px 0 0 rgba(255, 255, 255, 0.32);
+    }
+    .group h2 { font-size: var(--fs-s); text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 0 0 5px 0; font-weight: 500; }
+    /* Title row: app name + lang/help actions on one line. */
+    /* padding-left clears the fixed top-left hamburger (collapse) toggle. */
+    .panel-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+    .panel-header h1 { margin: 0; }
+    /* Icon + title + tagline on one side; actions stay on the other (the
+       .brand wrapper keeps panel-header's space-between to exactly 2 items). */
+    .panel-header .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .panel-header .title-block { display: flex; flex-direction: column; min-width: 0; }
+    .panel-header .subtitle { font-size: var(--fs-s); font-weight: 400; color: var(--muted); margin-top: 1px; line-height: 1.25; }
+    /* App icon beside the title — decorative (the name sits right next to it),
+       so it's alt="" and not announced by screen readers. */
+    .panel-header .app-icon { width: 28px; height: 28px; border-radius: 6px; flex-shrink: 0; }
+    /* Two-column key/value table (label | input): the 1B network params and the
+       2A parameter block. Fixed value column so inputs/selects align. */
+    .kv-table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+    .kv-table td { padding: 3px 0; vertical-align: middle; }
+    .kv-table td.kv-key { font-size: var(--fs-s); color: var(--text); padding-right: 8px; line-height: 1.2; }
+    .kv-table td.kv-val { width: 110px; }
+    .kv-table td.kv-val > input, .kv-table td.kv-val > select { width: 100%; }
+    /* Derived read-only coefficients (α_r/α_a/β) — smaller + muted, below the inputs. */
+    .kv-table tr.kv-readout td { font-size: var(--fs-s); font-family: var(--font-mono); color: var(--muted); padding-top: 1px; padding-bottom: 1px; }
+    /* Grade 2-col label-sobre-input (1B rede / 2A parâmetros): pares
+       empilhados em duas colunas — mais compacto que a antiga kv-table de
+       uma linha por campo. Células condicionais (ex.: #e-max-mode-row)
+       ligam/desligam via display no <div> da célula, como a antiga <tr>. */
+    .grid-2col { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin-top: 6px; }
+    /* Fundo-alinhado: quando o rótulo do vizinho quebra em 2 linhas, os
+       campos da mesma linha continuam alinhados entre as colunas. */
+    .grid-2col > div { display: flex; flex-direction: column; justify-content: flex-end; }
+    .grid-2col label { margin-top: 0; margin-bottom: 2px; font-size: var(--fs-s); line-height: 1.2; }
+    /* Desktop sidebar collapse: hamburger toggles #app.panel-collapsed.
+       ONE column (not "0 1fr"): with #panel display:none the only remaining
+       in-flow child is #map, which would auto-place into the 0-width first
+       column and vanish. A single 1fr column makes #map fill it. */
+    #app.panel-collapsed { grid-template-columns: 1fr; }
+    #app.panel-collapsed > #panel { display: none; }
+    #app.panel-collapsed #sidebar-resizer { display: none; }
+    /* Collapsible groups (native <details>). The <summary> replaces the old
+       <h2> and carries a rotating caret + the status colour bar. */
+    details.group > summary {
+      font-family: var(--font-mono);
+      font-size: var(--fs-s); text-transform: uppercase; letter-spacing: 0.03em;
+      color: var(--muted); font-weight: 500; cursor: pointer; list-style: none;
+      display: flex; align-items: center; gap: 6px; user-select: none; margin: 0;
+      flex-wrap: wrap; min-height: 28px;
+    }
+    /* One-line state of a CLOSED group ("75 kg · 80 W no plano"), so an
+       optional group says what it holds without being opened. */
+    .group-sum {
+      flex: 1 1 100%; padding-left: 15px; margin-top: -2px;
+      font-family: var(--font-text); font-size: var(--fs-s); font-weight: 400;
+      text-transform: none; letter-spacing: 0; color: var(--text); opacity: 0.85;
+    }
+    .group-sum:empty, details[open] > summary > .group-sum { display: none; }
+    /* The title shares the caret's row and wraps inside itself (a long title
+       used to drop under the caret). */
+    details.group > summary > span:first-child { flex: 1 1 0; min-width: 0; }
+    details.group > summary::-webkit-details-marker { display: none; }
+    details.group > summary::before { content: "▸"; font-size: 11px; transition: transform 0.15s ease; opacity: 0.7; }
+    details.group[open] > summary::before { transform: rotate(90deg); }
+    details.group[open] > summary { margin-bottom: 6px; }
+    /* Parent group-of-groups: a thin section wrapper holding child groups. */
+    details.group-parent { border: none; padding: 0; margin-bottom: 8px; }
+    details.group-parent > summary { font-size: var(--fs-m); color: var(--text); font-weight: 600; padding: 4px 2px; }
+    details.group-parent[open] > summary { margin-bottom: 6px; }
+    details.group-parent > .group { margin-left: 8px; }
+    /* Per-group status accents (style-only; set from JS). Left bar + summary tint. */
+    .group.st-green,  .group-parent.st-green  { border-color: #3fb56a; box-shadow: inset 3px 0 0 #3fb56a; }
+    .group.st-orange, .group-parent.st-orange { border-color: #e08a2e; box-shadow: inset 3px 0 0 #e08a2e; }
+    .group.st-yellow, .group-parent.st-yellow { border-color: #d6c12e; box-shadow: inset 3px 0 0 #d6c12e; }
+    .group.st-red,    .group-parent.st-red    { border-color: #d6493e; box-shadow: inset 3px 0 0 #d6493e; }
+    /* group-parent has no padding, so pad the status bar away from the text. */
+    .group-parent.st-green, .group-parent.st-orange,
+    .group-parent.st-yellow, .group-parent.st-red { padding-left: 7px; }
+    /* Keyboard focus ring. There was none before — custom-styled controls on
+       the near-black theme relied on the faint UA outline. accent-2 (#4cc9f0)
+       reads ~8.8:1 on the panel. :focus-visible keeps it off mouse clicks. */
+    :focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+    label { display: block; font-size: var(--fs-s); color: var(--muted); margin-bottom: 3px; margin-top: 6px; }
+    label:first-child { margin-top: 0; }
+    /* A checkbox or radio with its text: the whole row is the target. */
+    label.check-row {
+      display: flex; align-items: center; gap: 8px;
+      margin: 5px 0; color: var(--text); font-size: var(--fs-s); line-height: 1.3; cursor: pointer;
+    }
+    label.check-row > input { flex: none; margin: 0; }
+    input[type="number"], input[type="text"], input[type="password"], select {
+      width: 100%; padding: 6px 8px;
+      background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: 4px;
+      font-size: var(--fs-m); font-family: var(--font-mono);
+    }
+    select { font-family: var(--font-text); }
+    input[type="file"] { font-size: var(--fs-s); max-width: 100%; color: var(--muted); }
+    button {
+      width: 100%; padding: 8px;
+      background: var(--accent); color: var(--bg);
+      border: none; border-radius: 4px;
+      font-weight: 600; cursor: pointer;
+      font-size: var(--fs-m);
+    }
+    button:disabled { background: #555; cursor: not-allowed; }
+    button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); font-weight: 500; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    /* SRC and DST share one line, two equal cells side by side. The
+       label is a 22 px monospaced tag and the value takes the rest of
+       its cell — a four-line stack compressed to one line. */
+    .point-row-inline {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .point-cell {
+      display: flex;
+      align-items: baseline;
+      gap: 5px;
+      min-width: 0; /* let the value truncate inside its cell */
+    }
+    .point-label {
+      flex: 0 0 auto;
+      font-size: var(--fs-s);
+      color: var(--muted);
+    }
+    .point-display {
+      font-family: var(--font-mono);
+      font-size: var(--fs-s);
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .point-display.set { color: var(--accent-2); }
+    #status { font-size: var(--fs-m); line-height: 1.35; color: var(--muted); margin-top: 5px; min-height: 1.3em; }
+    /* Floating compute-feedback pill (progress + status) over the map. */
+    #status-float {
+      position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+      z-index: 906; max-width: min(620px, 92vw); width: max-content; min-width: 160px;
+      background: var(--panel); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45); padding: 7px 8px 7px 14px;
+      display: flex; align-items: center; gap: 8px;
+      pointer-events: none; opacity: 0; visibility: hidden; transition: opacity 0.15s ease;
+    }
+    #status-float.show { opacity: 1; visibility: visible; }
+    #status-float .sf-body { flex: 1 1 auto; min-width: 0; text-align: center; }
+    #status-float #status { margin: 0; min-height: 0; color: var(--text); }
+    #status-float .progress { margin: 0 0 5px; }
+    .status-float-close {
+      flex: none; pointer-events: auto; width: 28px; height: 28px; padding: 0;
+      display: flex; align-items: center; justify-content: center;
+      background: transparent; border: none; color: var(--muted);
+      font-size: 18px; line-height: 1; cursor: pointer; border-radius: 4px;
+    }
+    .status-float-close:hover { color: var(--text); background: var(--border); }
+    .legend { margin-top: 5px; }
+    .swatch {
+      display: block;
+      width: 100%;
+      height: 9px;
+      border-radius: 2px;
+      background: linear-gradient(to right, #440154, #3b528b, #21918c, #5ec962, #fde725);
+    }
+    .legend-ticks {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 2px;
+      font-size: var(--fs-s);
+      font-family: var(--font-mono);
+      color: var(--muted);
+    }
+    .legend-ticks .v { color: var(--text); }
+    .progress { width: 100%; height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; margin-top: 5px; display: none; }
+    .progress.active { display: block; }
+    .progress > .bar { height: 100%; background: var(--accent-2); width: 0; transition: width 0.1s; }
+    .meta { font-size: var(--fs-s); color: var(--muted); margin-top: 5px; line-height: 1.45; }
+    .meta .v { color: var(--text); font-family: var(--font-mono); }
+    .leaflet-container { background: #0a0c10; }
+    .credit {
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+      font-size: var(--fs-s);
+      color: var(--muted);
+      text-align: center;
+      font-style: italic;
+      line-height: 1.4;
+    }
+    .examples {
+      margin-top: 5px;
+    }
+    /* .ex-link is now a <button> (these are actions, not navigation). The
+       universal `button` rule would make them full-orange and bold; the
+       class overrides keep the original flat, transparent, normal-weight
+       look. width:100% matches the old full-width anchors. */
+    .ex-link {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 100%;
+      padding: 6px 8px;
+      margin-top: 4px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--text);
+      text-decoration: none;
+      font-size: var(--fs-s);
+      font-weight: normal;
+      text-align: left;
+      gap: 8px;
+      background: transparent;
+      cursor: pointer;
+    }
+    .ex-link:hover {
+      border-color: var(--accent-2);
+      color: var(--accent-2);
+    }
+    .ex-tag {
+      flex: none;
+      font-size: var(--fs-s);
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+    .ex-link:hover .ex-tag { color: var(--accent-2); }
+    .layer-block {
+      border-top: 1px solid var(--border);
+      padding-top: 5px;
+      margin-top: 5px;
+    }
+    .layer-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 3px;
+    }
+    .layer-head input[type="range"] {
+      /* min-width: 0 lets the slider shrink below its UA min-content
+         width — without it long labels (e.g. "rmsampa-v2 tiles") push
+         the row past the 320 px panel edge and clip downstream UI. */
+      flex: 1 1 0;
+      min-width: 0;
+      width: 100%;
+    }
+    .layer-toggle {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin: 0;
+      color: var(--text);
+      font-size: var(--fs-s);
+      white-space: nowrap;
+    }
+    .layer-toggle input { margin: 0; }
+    .hint {
+      font-size: var(--fs-s);
+      color: var(--muted);
+      margin-top: 3px;
+      line-height: 1.4;
+    }
+    .engine-tag {
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      /* override the universal `button { width: 100% }` rule */
+      width: auto;
+      height: 26px;
+      min-width: 34px;
+      padding: 0 8px;
+      font-size: var(--fs-s);
+      font-family: var(--font-mono);
+      letter-spacing: 0.05em;
+      line-height: 1;
+      color: var(--muted);
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 13px; /* full pill */
+      cursor: pointer;
+      text-transform: uppercase;
+    }
+    .engine-tag:hover:not(:disabled) {
+      color: var(--accent-2);
+      border-color: var(--accent-2);
+    }
+    .engine-tag:disabled {
+      cursor: not-allowed;
+      opacity: 0.5;
+    }
+    .help-button {
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      width: 26px !important; /* override the universal button:width:100% */
+      height: 26px;
+      font-size: var(--fs-m);
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: var(--muted);
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 50%;
+      padding: 0;
+      cursor: pointer;
+      vertical-align: middle;
+      line-height: 1;
+    }
+    .help-button:hover {
+      border-color: var(--accent-2);
+      color: var(--accent-2);
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.7);
+      z-index: 1000;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .modal-backdrop.active { display: flex; }
+    /* The layer-control modal is a NON-BLOCKING floating panel anchored top-
+       right (dropdown from the on-map layer button): the map and sidebar stay
+       interactive while it's open. pointer-events:none on the container (auto
+       on the panel) lets clicks pass through everywhere except the panel. */
+    #layer-order-modal {
+      /* Opens BELOW the layer-control button (top-right stack ends at ~144px),
+         so it doesn't cover the button that opens it. */
+      inset: auto; top: 152px; right: 8px; left: auto; bottom: auto;
+      background: transparent; padding: 0; display: none; pointer-events: none;
+    }
+    #layer-order-modal.active { display: block; }
+    #layer-order-modal > .modal {
+      pointer-events: auto;
+      width: min(calc(var(--layer-modal-cols, 1) * 320px), calc(100vw - 16px));
+      max-height: calc(100vh - 164px); padding: 14px 16px; margin: 0;
+      overflow-x: hidden; /* scroll VERTICALLY only — never sideways */
+    }
+    /* Same idea as the sidebar: widen via the left-edge resizer to flow content
+       into up to 2 columns. The multicol lives in this height:auto CHILD (not on
+       .modal, which has max-height) so overflow scrolls the modal VERTICALLY
+       instead of spilling into extra columns sideways. The title stays outside it
+       (full width); groups never split across columns. */
+    #layer-modal-cols { column-count: var(--layer-modal-cols, 1); column-gap: 16px; }
+    #layer-modal-cols > * { break-inside: avoid; }
+    #layer-modal-resizer {
+      position: absolute; top: 0; bottom: 0; left: -3px; width: 6px;
+      cursor: col-resize; z-index: 3; background: transparent;
+      transition: background 0.12s ease; touch-action: none;
+    }
+    #layer-modal-resizer:hover, #layer-modal-resizer.dragging { background: var(--accent-2); opacity: 0.45; }
+    @media (max-width: 860px) {
+      #layer-modal-resizer { display: none; }
+      #layer-order-modal > .modal { width: min(320px, calc(100vw - 16px)); }
+      #layer-modal-cols { column-count: 1; }
+    }
+    .modal {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      width: min(960px, 100%);
+      max-height: 86vh;
+      overflow-y: auto;
+      padding: 24px 28px;
+      position: relative;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
+    }
+    .modal-close {
+      position: absolute;
+      top: 8px;
+      right: 12px;
+      /* The base `button` rule sets width:100% — without this the × stretched
+         across the dialog and sat over the title. */
+      width: auto;
+      min-width: 36px; min-height: 36px;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-size: 20px;
+      line-height: 1;
+      cursor: pointer;
+      padding: 4px 8px;
+      border-radius: 4px;
+    }
+    .modal-close:hover { color: var(--text); background: var(--border); }
+    .modal-pages {
+      display: grid;
+      /* minmax(0, …): a plain 1fr track cannot shrink below its content's
+         min-content width, so one long word or formula made the column wider
+         than the dialog (434 px in a 284 px box on a phone). */
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 28px;
+    }
+    @media (max-width: 720px) {
+      .modal-pages { grid-template-columns: minmax(0, 1fr); }
+    }
+    .modal-page { overflow-wrap: anywhere; }
+    /* Help: three sentences, a picture and one button first; the reference
+       below folds by topic. */
+    .help-intro { display: grid; grid-template-columns: minmax(0, 260px) minmax(0, 1fr); gap: 16px; align-items: center; margin-bottom: 6px; }
+    .help-pic { display: block; width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); }
+    .help-intro-text p { margin: 0 0 8px; font-size: var(--fs-l); line-height: 1.45; color: var(--text); }
+    .help-intro-text button { width: auto; margin-top: 4px; padding-left: 16px; padding-right: 16px; }
+    .help-ref-lead { margin: 14px 0 10px; font-size: var(--fs-s); color: var(--muted); }
+    @media (max-width: 720px) { .help-intro { grid-template-columns: minmax(0, 1fr); } }
+    details.help-topic { border-top: 1px solid var(--border); }
+    details.help-topic > summary {
+      cursor: pointer; padding: 10px 2px; min-height: 44px; display: flex; align-items: center; gap: 8px;
+      font-size: var(--fs-m); font-weight: 600; color: var(--text); list-style: none;
+    }
+    details.help-topic > summary::-webkit-details-marker { display: none; }
+    details.help-topic > summary::before { content: "+"; font-family: var(--font-mono); color: var(--accent-2); width: 1ch; flex: none; }
+    details.help-topic[open] > summary::before { content: "–"; }
+    details.help-topic > summary:hover { color: var(--accent-2); }
+    details.help-topic > :last-child { margin-bottom: 12px; }
+    .modal-page h3 {
+      margin: 0 0 8px;
+      font-family: var(--font-mono);
+      font-size: var(--fs-l);
+      color: var(--accent-2);
+      letter-spacing: 0.02em;
+    }
+    .modal-page h4 {
+      font-family: var(--font-mono);
+      font-size: var(--fs-s);
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin: 14px 0 4px;
+    }
+    .modal-page p, .modal-page li {
+      font-size: var(--fs-m);
+      line-height: 1.55;
+      color: var(--text);
+      margin: 6px 0;
+    }
+    .modal-page ol, .modal-page ul {
+      padding-left: 20px;
+      margin: 4px 0;
+    }
+    .modal-page code {
+      font-family: var(--font-mono);
+      font-size: var(--fs-s);
+      background: var(--bg);
+      padding: 1px 4px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+    }
+    .modal-page .formula {
+      font-family: var(--font-mono);
+      font-size: var(--fs-s);
+      background: var(--bg);
+      padding: 6px 8px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      margin: 6px 0;
+      white-space: pre;
+      overflow-x: auto;
+    }
+    /* Armed draw button (a draw mode is active) — cyan, matching the active accent. */
+    #draw-barrier.armed, #draw-corridor.armed, #draw-portal.armed {
+      border-color: var(--accent-2); color: var(--accent-2);
+      box-shadow: inset 0 0 0 1px var(--accent-2);
+    }
+    /* Make checked/active native controls legible on the dark panel. */
+    input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--accent-2); }
+    /* (The layer panel used to lift to top:96 on short screens for legend
+       visibility, but the top-right button stack now occupies that area — so the
+       panel stays BELOW it at its base top:152 and scrolls vertically instead.) */
+    /* ==== v92: first-run path, results, legend ==========================
+       Base rules — the phone overrides are in the blocks further down. */
+    /* Calcular pinned to the foot of the sidebar, with the line that says why
+       it is locked (or how long the run should take). */
+    #run-slot {
+      position: sticky; bottom: -10px; z-index: 6;
+      margin: 8px -12px -10px; padding: 8px 12px 10px;
+      background: var(--panel); border-top: 1px solid var(--border);
+    }
+    #run-slot #run { max-width: 296px; }
+    .run-note {
+      margin-top: 4px; min-height: 18px; line-height: 1.35;
+      font-family: var(--font-text); font-size: var(--fs-s); color: var(--muted);
+    }
+    .run-note.is-blocked { color: var(--warn); }
+    /* The whole job in three steps. */
+    .steps { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 0 0 10px; padding: 0; }
+    .step {
+      display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 6px;
+      background: transparent; color: var(--muted); text-align: left;
+      border: 1px solid var(--border); border-radius: 6px;
+      font-size: var(--fs-s); font-weight: 500; line-height: 1.2;
+    }
+    .step-n {
+      flex: none; width: 22px; height: 22px; border-radius: 50%;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-family: var(--font-mono); font-size: var(--fs-s); font-weight: 600;
+      background: var(--border); color: var(--text);
+    }
+    .step.is-done { color: var(--text); }
+    .step.is-done .step-n { background: var(--ok); color: var(--bg); }
+    .step.is-next { color: var(--text); border-color: var(--accent); }
+    .step.is-next .step-n { background: var(--accent); color: var(--bg); }
+    /* Start / end as two labelled lines. */
+    .point-rows { display: grid; gap: 4px; }
+    .point-rows .point-cell { justify-content: space-between; gap: 10px; }
+    .point-rows .point-label { color: var(--text); font-weight: 500; }
+    /* The answer, large; the rest of the summary under it. */
+    .result-lead { margin: 2px 0 6px; }
+    .result-lead[hidden] { display: none; }
+    .result-lead-num { display: block; font-family: var(--font-mono); font-size: 22px; font-weight: 600; line-height: 1.2; color: var(--text); }
+    .result-lead-cap { display: block; font-size: var(--fs-s); color: var(--muted); }
+    /* A result written as a sentence, its numbers editable in place (3B, 3C.c). */
+    .kpi-sentence { margin: 8px 0 2px; font-size: var(--fs-m); line-height: 2.1; color: var(--text); }
+    .kpi-sentence input[type="number"] {
+      display: inline-block; width: 5.2em; margin: 0 2px; padding: 3px 6px; vertical-align: baseline;
+      font-size: var(--fs-m); text-align: right;
+    }
+    .kpi-sentence input.kpi-wide { width: 7.6em; }
+    .kpi-out .v { font-family: var(--font-mono); font-size: var(--fs-l); font-weight: 700; color: var(--accent-2); }
+    .kpi-note { color: var(--warn); margin: 0 0 4px; }
+    .kpi-note button { display: inline-block; width: auto; margin: 4px 0 0; padding: 4px 10px; }
+    .kpi-pop-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+    .kpi-pop-row > label { flex: 1 1 auto; margin: 0; }
+    .kpi-pop-row > input { flex: 0 0 7.6em; width: 7.6em; }
+    details.tech { margin-top: 6px; }
+    details.tech > summary { font-size: var(--fs-s); color: var(--muted); cursor: pointer; }
+    .sheet-result { display: none; }
+    /* "?" beside a control whose explanation used to live only in a hover
+       title — unreachable by touch. Opens the text in place. */
+    .has-tip { display: inline-block; margin-right: 4px; }
+    .tip-btn {
+      display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;
+      width: 20px; height: 20px; padding: 0; margin: 0 0 0 2px; flex: none;
+      border-radius: 50%; border: 1px solid var(--border); background: transparent;
+      color: var(--muted); font-family: var(--font-mono); font-size: var(--fs-s); font-weight: 600;
+      position: relative;
+    }
+    .tip-btn[aria-expanded="true"] { color: var(--bg); background: var(--accent-2); border-color: var(--accent-2); }
+    .tip-text {
+      margin: 4px 0 6px; padding: 6px 8px; border-left: 2px solid var(--accent-2);
+      background: var(--bg); border-radius: 0 4px 4px 0;
+      font-size: var(--fs-s); line-height: 1.45; color: var(--text);
+    }
+    .tip-text[hidden] { display: none; }
+    /* First-visit card, over the map. */
+    .welcome-card {
+      position: fixed; z-index: 1200;
+      left: calc(var(--sidebar-cols, 1) * 320px + (100vw - var(--sidebar-cols, 1) * 320px) / 2);
+      top: 50%; transform: translate(-50%, -50%);
+      width: min(400px, calc(100vw - var(--sidebar-cols, 1) * 320px - 32px));
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6); padding: 18px 18px 14px;
+    }
+    .welcome-card[hidden] { display: none; }
+    .welcome-card h2 { margin: 0 0 8px; font-family: var(--font-text); font-size: 20px; font-weight: 600; line-height: 1.25; }
+    .welcome-card p { margin: 0 0 12px; font-size: var(--fs-m); line-height: 1.45; color: var(--text); }
+    .welcome-primary {
+      display: flex; align-items: center; justify-content: center; gap: 4px 8px; flex-wrap: wrap;
+      min-height: 48px; margin-bottom: 8px; font-size: var(--fs-l);
+    }
+    .welcome-primary .ex-tag { color: inherit; opacity: 0.8; font-weight: 400; }
+    .welcome-card .welcome-foot { margin: 10px 0 0; font-size: var(--fs-s); color: var(--muted); }
+    /* What the colours mean, on the map itself. */
+    .map-legend {
+      position: fixed; z-index: 904; right: 12px; bottom: 26px; width: 220px;
+      padding: 8px 10px; border-radius: 8px;
+      background: rgba(26, 29, 35, 0.93); border: 1px solid var(--border);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+      font-size: var(--fs-s); line-height: 1.3; color: var(--text); pointer-events: none;
+    }
+    .map-legend[hidden] { display: none; }
+    .map-legend-cap { margin-bottom: 5px; }
+    .map-legend-bar { height: 10px; border-radius: 3px; }
+    .map-legend-ticks { display: flex; justify-content: space-between; margin-top: 3px; font-family: var(--font-mono); }
+    .map-legend-read { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--border); font-family: var(--font-mono); }
+    .map-legend-read:empty { display: none; }
+    .map-legend-tip { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--text); }
+    .legend-cap { margin-top: 3px; }
+    /* Help: the short version first, the reference folded by topic. */
+    .help-intro { margin: 0 0 14px; }
+    .help-intro p { font-size: var(--fs-l); line-height: 1.5; margin: 0 0 8px; }
+    .help-intro .help-fig { display: block; width: 100%; max-width: 420px; height: auto; margin: 10px 0; border: 1px solid var(--border); border-radius: 6px; }
+    .help-intro button { width: auto; padding: 10px 16px; }
+    details.help-topic { border-top: 1px solid var(--border); }
+    details.help-topic > summary { cursor: pointer; padding: 9px 0; font-weight: 600; font-size: var(--fs-m); color: var(--text); }
+    details.help-topic > :not(summary):last-child { margin-bottom: 10px; }
+    /* Share sheet (image + link). */
+    .share-preview { display: block; max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; }
+    /* ==== Phone rules ====================================================
+       These two blocks sit AFTER the base rules on purpose: they have the
+       same specificity as the rules they override, so source order decides.
+       (Until v91 they came first and every size below lost to the base
+       rule that followed — inputs rendered at 12 px, labels at 11.) */
     @media (max-width: 860px) {
       /* Single-column grid on mobile. CRITICAL: position:fixed removes
          #panel from grid auto-placement, so if we kept two columns the
@@ -472,30 +1112,68 @@
          natural gesture; 🔍 and ↶↷ keep the top-left column. */
       .leaflet-control-zoom { display: none; }
 
-      /* ---- Touch targets ------------------------------------------------
-         ≥ 40 px controls, 16 px inputs (below that iOS Safari auto-zooms
-         the page on focus), roomier collapsible headers. */
-      button { padding: 9px 10px; font-size: 14px; min-height: 40px; }
-      .ex-link { padding: 9px 10px; font-size: 13px; min-height: 40px; }
-      input[type="number"], input[type="text"], input[type="search"], select {
-        padding: 8px 10px; font-size: 16px; min-height: 40px;
+      /* ---- Touch targets and type on touch -------------------------------
+         44 px controls; 16 px inputs (below that iOS Safari zooms the page on
+         focus) and 16 px for anything written as a sentence; labels and hints
+         never under 14 px. */
+      button { padding: 10px 12px; font-size: var(--fs-l); min-height: 44px; }
+      .ex-link { padding: 10px 12px; font-size: 15px; min-height: 44px; }
+      .ex-tag { font-size: var(--fs-s); }
+      input[type="number"], input[type="text"], input[type="password"], input[type="search"], select {
+        padding: 9px 10px; font-size: var(--fs-l); min-height: 44px;
       }
-      input[type="file"] { font-size: 14px; }
-      input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; }
-      details.group > summary { min-height: 40px; padding: 4px 0; font-size: 12px; }
-      details.group-parent > summary { min-height: 40px; padding: 8px 2px; font-size: 13px; }
-      label { font-size: 12px; }
-      .hint, .meta { font-size: 11px; }
-      /* Keep the small inline buttons (lang tag, help) compact — not primary
-         actions, and they share the brand row. */
-      .engine-tag, .help-button { padding: 0; min-height: 0; }
-      .help-button { width: 28px !important; height: 28px; font-size: 14px; }
-      .engine-tag { height: 28px; min-width: 34px; font-size: 12px; }
-      /* Leaflet marker popups (reference delete etc.) get a thumb-sized button. */
-      .leaflet-popup-content button { min-height: 40px; font-size: 14px; }
+      input[type="file"] { font-size: var(--fs-m); min-height: 44px; }
+      input[type="file"]::file-selector-button { min-height: 40px; padding: 0 12px; margin-right: 10px; font: inherit; }
+      input[type="checkbox"], input[type="radio"] { width: 22px; height: 22px; }
+      input[type="range"] { min-height: 44px; }
+      label.check-row { min-height: 44px; margin: 0; font-size: var(--fs-l); }
+      details.group > summary { min-height: 44px; padding: 4px 0; font-size: var(--fs-s); }
+      details.group-parent > summary { min-height: 44px; padding: 8px 2px; font-size: 15px; }
+      label { font-size: var(--fs-m); }
+      .grid-2col label, .kv-table td.kv-key { font-size: var(--fs-m); }
+      .hint, .meta, .group-sum { font-size: var(--fs-m); }
+      #status { font-size: 15px; }
+      .point-label, .point-display { font-size: var(--fs-m); }
+      /* The brand-row buttons keep their small look but get a 44 px target. */
+      .engine-tag, .help-button { padding: 0; min-height: 0; position: relative; }
+      .help-button { width: 32px !important; height: 32px; font-size: var(--fs-l); }
+      .engine-tag { height: 32px; min-width: 40px; font-size: var(--fs-s); }
+      .engine-tag::after, .help-button::after, .status-float-close::after, .tip-btn::after {
+        content: ""; position: absolute; inset: -6px;
+      }
+      .status-float-close { position: relative; width: 32px; height: 32px; }
+      /* Leaflet's own column (search, undo/redo) and its popups. */
+      .leaflet-control-container .geo-search-btn,
+      .leaflet-control-container .ref-history-bar button { width: 44px; height: 44px; font-size: 20px; }
+      .leaflet-popup-content button { min-height: 44px; font-size: var(--fs-l); }
+      #geo-search-results li { padding: 10px 8px; }
+      .modal-close { min-width: 44px; min-height: 44px; }
+      .modal-page p, .modal-page li { font-size: var(--fs-l); }
+      .modal-page h4 { font-size: var(--fs-m); }
 
-      h1 { font-size: 14px; }
+      h1 { font-size: 15px; }
       .group { padding: 8px 10px; }
+
+      /* ---- v92 on the phone ------------------------------------------------ */
+      #run-slot { display: none; } /* Calcular lives in the sheet head here */
+      .sheet-result {
+        display: block; margin-top: 6px; text-align: center;
+        font-family: var(--font-mono); font-size: 15px; font-weight: 600; color: var(--text);
+      }
+      .sheet-result[hidden] { display: none; }
+      .step { min-height: 44px; font-size: 14px; }
+      .tip-btn { width: 28px; height: 28px; }
+      .tip-btn::after { inset: -8px; } /* 28 + 16 = a 44 px target */
+      details.tech > summary { padding-block: 14px; }
+      .welcome-card {
+        left: 50%; top: 10px; transform: translateX(-50%);
+        width: calc(100vw - 20px);
+        max-height: calc(100vh - var(--sheet-h, 52vh) - 20px);
+        max-height: calc(100dvh - var(--sheet-h, 52vh) - 20px);
+        overflow-y: auto;
+      }
+      .map-legend { right: 8px; bottom: calc(var(--sheet-h, 52vh) + 8px); width: 172px; }
+      body.sheet-full .map-legend, body.sheet-full .welcome-card { display: none; }
     }
     /* Phones in portrait: help modal uses the whole viewport (its two-column
        layout already collapses below 720 px). */
@@ -503,461 +1181,6 @@
       .modal { padding: 16px; max-height: 92vh; }
       .panel-header .subtitle { display: none; } /* brand row fits on one line */
     }
-    h1 {
-      font-size: 14px;
-      font-weight: 600;
-      margin: 0 0 4px 0;
-      line-height: 1.2;
-    }
-    .header-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin: 0 0 8px 0;
-    }
-    /* Compact rhythm: tighter group padding + smaller margin between
-       groups. The card border still gives the eye a clear stop without
-       wasting 12 px of internal padding. */
-    .group { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
-    /* A loaded DEM / network lights up its whole group: accent border + a
-       left accent bar. Toggled from JS off state.dem / state.networkMask
-       (see syncLoadedHighlights). Style-only — never affects compute. */
-    .group.loaded { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
-    /* Collapse/expand highlight — the SAME border + left-bar treatment as the
-       green/orange/yellow/red status colors, but neutral: collapsed = grey,
-       expanded = white. Scoped to groups WITHOUT a data-status so a real status
-       colour always wins (they'd otherwise fight over border-color + box-shadow). */
-    .group:not(.st-green):not(.st-orange):not(.st-yellow):not(.st-red):not([open]) {
-      box-shadow: inset 3px 0 0 rgba(255, 255, 255, 0.10);
-    }
-    .group:not(.st-green):not(.st-orange):not(.st-yellow):not(.st-red)[open] {
-      box-shadow: inset 3px 0 0 rgba(255, 255, 255, 0.32);
-    }
-    .group h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 0 0 5px 0; font-weight: 500; }
-    /* Title row: app name + lang/help actions on one line. */
-    /* padding-left clears the fixed top-left hamburger (collapse) toggle. */
-    .panel-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-    .panel-header h1 { margin: 0; }
-    /* Icon + title + tagline on one side; actions stay on the other (the
-       .brand wrapper keeps panel-header's space-between to exactly 2 items). */
-    .panel-header .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .panel-header .title-block { display: flex; flex-direction: column; min-width: 0; }
-    .panel-header .subtitle { font-size: 11px; font-weight: 400; color: var(--muted); margin-top: 1px; line-height: 1.25; }
-    /* App icon beside the title — decorative (the name sits right next to it),
-       so it's alt="" and not announced by screen readers. */
-    .panel-header .app-icon { width: 28px; height: 28px; border-radius: 6px; flex-shrink: 0; }
-    /* Two-column key/value table (label | input): the 1B network params and the
-       2A parameter block. Fixed value column so inputs/selects align. */
-    .kv-table { width: 100%; border-collapse: collapse; margin-top: 4px; }
-    .kv-table td { padding: 3px 0; vertical-align: middle; }
-    .kv-table td.kv-key { font-size: 11px; color: var(--text); padding-right: 8px; line-height: 1.2; }
-    .kv-table td.kv-val { width: 110px; }
-    .kv-table td.kv-val > input, .kv-table td.kv-val > select { width: 100%; }
-    /* Derived read-only coefficients (α_r/α_a/β) — smaller + muted, below the inputs. */
-    .kv-table tr.kv-readout td { font-size: 9px; color: var(--muted); padding-top: 1px; padding-bottom: 1px; }
-    /* Grade 2-col label-sobre-input (1B rede / 2A parâmetros): pares
-       empilhados em duas colunas — mais compacto que a antiga kv-table de
-       uma linha por campo. Células condicionais (ex.: #e-max-mode-row)
-       ligam/desligam via display no <div> da célula, como a antiga <tr>. */
-    .grid-2col { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin-top: 6px; }
-    /* Fundo-alinhado: quando o rótulo do vizinho quebra em 2 linhas, os
-       campos da mesma linha continuam alinhados entre as colunas. */
-    .grid-2col > div { display: flex; flex-direction: column; justify-content: flex-end; }
-    .grid-2col label { margin-top: 0; margin-bottom: 2px; font-size: 10px; line-height: 1.2; }
-    /* Desktop sidebar collapse: hamburger toggles #app.panel-collapsed.
-       ONE column (not "0 1fr"): with #panel display:none the only remaining
-       in-flow child is #map, which would auto-place into the 0-width first
-       column and vanish. A single 1fr column makes #map fill it. */
-    #app.panel-collapsed { grid-template-columns: 1fr; }
-    #app.panel-collapsed > #panel { display: none; }
-    #app.panel-collapsed #sidebar-resizer { display: none; }
-    /* Collapsible groups (native <details>). The <summary> replaces the old
-       <h2> and carries a rotating caret + the status colour bar. */
-    details.group > summary {
-      font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em;
-      color: var(--muted); font-weight: 500; cursor: pointer; list-style: none;
-      display: flex; align-items: center; gap: 6px; user-select: none; margin: 0;
-    }
-    details.group > summary::-webkit-details-marker { display: none; }
-    details.group > summary::before { content: "▸"; font-size: 9px; transition: transform 0.15s ease; opacity: 0.7; }
-    details.group[open] > summary::before { transform: rotate(90deg); }
-    details.group[open] > summary { margin-bottom: 6px; }
-    /* Parent group-of-groups: a thin section wrapper holding child groups. */
-    details.group-parent { border: none; padding: 0; margin-bottom: 8px; }
-    details.group-parent > summary { font-size: 12px; color: var(--text); font-weight: 600; padding: 4px 2px; }
-    details.group-parent[open] > summary { margin-bottom: 6px; }
-    details.group-parent > .group { margin-left: 8px; }
-    /* Per-group status accents (style-only; set from JS). Left bar + summary tint. */
-    .group.st-green,  .group-parent.st-green  { border-color: #3fb56a; box-shadow: inset 3px 0 0 #3fb56a; }
-    .group.st-orange, .group-parent.st-orange { border-color: #e08a2e; box-shadow: inset 3px 0 0 #e08a2e; }
-    .group.st-yellow, .group-parent.st-yellow { border-color: #d6c12e; box-shadow: inset 3px 0 0 #d6c12e; }
-    .group.st-red,    .group-parent.st-red    { border-color: #d6493e; box-shadow: inset 3px 0 0 #d6493e; }
-    /* group-parent has no padding, so pad the status bar away from the text. */
-    .group-parent.st-green, .group-parent.st-orange,
-    .group-parent.st-yellow, .group-parent.st-red { padding-left: 7px; }
-    /* Keyboard focus ring. There was none before — custom-styled controls on
-       the near-black theme relied on the faint UA outline. accent-2 (#4cc9f0)
-       reads ~8.8:1 on the panel. :focus-visible keeps it off mouse clicks. */
-    :focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
-    label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; margin-top: 5px; }
-    label:first-child { margin-top: 0; }
-    input[type="number"], select {
-      width: 100%; padding: 5px 7px;
-      background: var(--bg); color: var(--text);
-      border: 1px solid var(--border); border-radius: 4px;
-      font-size: 12px; font-family: inherit;
-    }
-    input[type="file"] { font-size: 11px; }
-    button {
-      width: 100%; padding: 7px;
-      background: var(--accent); color: var(--bg);
-      border: none; border-radius: 4px;
-      font-weight: 600; cursor: pointer;
-      font-size: 12px;
-    }
-    button:disabled { background: #555; cursor: not-allowed; }
-    button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); font-weight: 500; }
-    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-    /* SRC and DST share one line, two equal cells side by side. The
-       label is a 22 px monospaced tag and the value takes the rest of
-       its cell — a four-line stack compressed to one line. */
-    .point-row-inline {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-    }
-    .point-cell {
-      display: flex;
-      align-items: baseline;
-      gap: 5px;
-      min-width: 0; /* let the value truncate inside its cell */
-    }
-    .point-label {
-      flex: 0 0 auto;
-      font-size: 10px;
-      color: var(--muted);
-      font-family: "IBM Plex Mono", ui-monospace, monospace;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-    .point-display {
-      font-family: "IBM Plex Mono", ui-monospace, monospace;
-      font-size: 11px;
-      color: var(--muted);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .point-display.set { color: var(--accent-2); }
-    #status { font-size: 11px; color: var(--muted); margin-top: 5px; min-height: 1.3em; }
-    /* Floating compute-feedback pill (progress + status) over the map. */
-    #status-float {
-      position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
-      z-index: 906; max-width: min(620px, 92vw); width: max-content; min-width: 160px;
-      background: var(--panel); color: var(--text);
-      border: 1px solid var(--border); border-radius: 8px;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45); padding: 7px 8px 7px 14px;
-      display: flex; align-items: center; gap: 8px;
-      pointer-events: none; opacity: 0; visibility: hidden; transition: opacity 0.15s ease;
-    }
-    #status-float.show { opacity: 1; visibility: visible; }
-    #status-float .sf-body { flex: 1 1 auto; min-width: 0; text-align: center; }
-    #status-float #status { margin: 0; min-height: 0; color: var(--text); }
-    #status-float .progress { margin: 0 0 5px; }
-    .status-float-close {
-      flex: none; pointer-events: auto; width: 18px; height: 18px; padding: 0;
-      display: flex; align-items: center; justify-content: center;
-      background: transparent; border: none; color: var(--muted);
-      font-size: 14px; line-height: 1; cursor: pointer; border-radius: 4px;
-    }
-    .status-float-close:hover { color: var(--text); background: var(--border); }
-    .legend { margin-top: 5px; }
-    .swatch {
-      display: block;
-      width: 100%;
-      height: 9px;
-      border-radius: 2px;
-      background: linear-gradient(to right, #440154, #3b528b, #21918c, #5ec962, #fde725);
-    }
-    .legend-ticks {
-      display: flex;
-      justify-content: space-between;
-      margin-top: 2px;
-      font-size: 10px;
-      font-family: "IBM Plex Mono", ui-monospace, monospace;
-      color: var(--muted);
-    }
-    .legend-ticks .v { color: var(--text); }
-    .progress { width: 100%; height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; margin-top: 5px; display: none; }
-    .progress.active { display: block; }
-    .progress > .bar { height: 100%; background: var(--accent-2); width: 0; transition: width 0.1s; }
-    .meta { font-size: 11px; color: var(--muted); margin-top: 5px; line-height: 1.45; font-family: "IBM Plex Mono", ui-monospace, monospace; }
-    .meta .v { color: var(--text); }
-    .leaflet-container { background: #0a0c10; }
-    .credit {
-      margin-top: 8px;
-      padding-top: 6px;
-      border-top: 1px solid var(--border);
-      font-size: 10px;
-      color: var(--muted);
-      text-align: center;
-      font-style: italic;
-      line-height: 1.4;
-    }
-    .examples {
-      margin-top: 5px;
-    }
-    /* .ex-link is now a <button> (these are actions, not navigation). The
-       universal `button` rule would make them full-orange and bold; the
-       class overrides keep the original flat, transparent, normal-weight
-       look. width:100% matches the old full-width anchors. */
-    .ex-link {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      width: 100%;
-      padding: 3px 6px;
-      margin-top: 2px;
-      border: 1px solid var(--border);
-      border-radius: 3px;
-      color: var(--text);
-      text-decoration: none;
-      font-size: 11px;
-      font-weight: normal;
-      text-align: left;
-      background: transparent;
-      cursor: pointer;
-    }
-    .ex-link:hover {
-      border-color: var(--accent-2);
-      color: var(--accent-2);
-    }
-    .ex-tag {
-      font-size: 10px;
-      color: var(--muted);
-      font-family: "IBM Plex Mono", ui-monospace, monospace;
-    }
-    .ex-link:hover .ex-tag { color: var(--accent-2); }
-    .layer-block {
-      border-top: 1px solid var(--border);
-      padding-top: 5px;
-      margin-top: 5px;
-    }
-    .layer-head {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin-bottom: 3px;
-    }
-    .layer-head input[type="range"] {
-      /* min-width: 0 lets the slider shrink below its UA min-content
-         width — without it long labels (e.g. "rmsampa-v2 tiles") push
-         the row past the 320 px panel edge and clip downstream UI. */
-      flex: 1 1 0;
-      min-width: 0;
-      width: 100%;
-    }
-    .layer-toggle {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      margin: 0;
-      color: var(--text);
-      font-size: 12px;
-      white-space: nowrap;
-    }
-    .layer-toggle input { margin: 0; }
-    .hint {
-      font-size: 10px;
-      color: var(--muted);
-      margin-top: 3px;
-      line-height: 1.35;
-    }
-    .engine-tag {
-      flex: 0 0 auto;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      box-sizing: border-box;
-      /* override the universal `button { width: 100% }` rule */
-      width: auto;
-      height: 18px;
-      min-width: 26px; /* slightly wider than the 18 px ? button */
-      padding: 0 6px;
-      font-size: 10px;
-      font-family: "IBM Plex Mono", ui-monospace, monospace;
-      letter-spacing: 0.05em;
-      line-height: 1;
-      color: var(--muted);
-      background: transparent;
-      border: 1px solid var(--border);
-      border-radius: 9px; /* full pill */
-      cursor: pointer;
-      text-transform: uppercase;
-    }
-    .engine-tag:hover:not(:disabled) {
-      color: var(--accent-2);
-      border-color: var(--accent-2);
-    }
-    .engine-tag:disabled {
-      cursor: not-allowed;
-      opacity: 0.5;
-    }
-    .help-button {
-      flex: 0 0 auto;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      box-sizing: border-box;
-      width: 18px !important; /* override the universal button:width:100% */
-      height: 18px;
-      font-size: 12px;
-      font-family: "IBM Plex Mono", ui-monospace, monospace;
-      font-weight: 700;
-      color: var(--muted);
-      background: transparent;
-      border: 1px solid var(--border);
-      border-radius: 50%;
-      padding: 0;
-      cursor: pointer;
-      vertical-align: middle;
-      line-height: 1;
-    }
-    .help-button:hover {
-      border-color: var(--accent-2);
-      color: var(--accent-2);
-    }
-    .modal-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(0, 0, 0, 0.7);
-      z-index: 1000;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-    }
-    .modal-backdrop.active { display: flex; }
-    /* The layer-control modal is a NON-BLOCKING floating panel anchored top-
-       right (dropdown from the on-map layer button): the map and sidebar stay
-       interactive while it's open. pointer-events:none on the container (auto
-       on the panel) lets clicks pass through everywhere except the panel. */
-    #layer-order-modal {
-      /* Opens BELOW the layer-control button (top-right stack ends at ~144px),
-         so it doesn't cover the button that opens it. */
-      inset: auto; top: 152px; right: 8px; left: auto; bottom: auto;
-      background: transparent; padding: 0; display: none; pointer-events: none;
-    }
-    #layer-order-modal.active { display: block; }
-    #layer-order-modal > .modal {
-      pointer-events: auto;
-      width: min(calc(var(--layer-modal-cols, 1) * 320px), calc(100vw - 16px));
-      max-height: calc(100vh - 164px); padding: 14px 16px; margin: 0;
-      overflow-x: hidden; /* scroll VERTICALLY only — never sideways */
-    }
-    /* Same idea as the sidebar: widen via the left-edge resizer to flow content
-       into up to 2 columns. The multicol lives in this height:auto CHILD (not on
-       .modal, which has max-height) so overflow scrolls the modal VERTICALLY
-       instead of spilling into extra columns sideways. The title stays outside it
-       (full width); groups never split across columns. */
-    #layer-modal-cols { column-count: var(--layer-modal-cols, 1); column-gap: 16px; }
-    #layer-modal-cols > * { break-inside: avoid; }
-    #layer-modal-resizer {
-      position: absolute; top: 0; bottom: 0; left: -3px; width: 6px;
-      cursor: col-resize; z-index: 3; background: transparent;
-      transition: background 0.12s ease; touch-action: none;
-    }
-    #layer-modal-resizer:hover, #layer-modal-resizer.dragging { background: var(--accent-2); opacity: 0.45; }
-    @media (max-width: 860px) {
-      #layer-modal-resizer { display: none; }
-      #layer-order-modal > .modal { width: min(320px, calc(100vw - 16px)); }
-      #layer-modal-cols { column-count: 1; }
-    }
-    .modal {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      width: min(960px, 100%);
-      max-height: 86vh;
-      overflow-y: auto;
-      padding: 24px 28px;
-      position: relative;
-      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
-    }
-    .modal-close {
-      position: absolute;
-      top: 8px;
-      right: 12px;
-      background: transparent;
-      border: none;
-      color: var(--muted);
-      font-size: 20px;
-      line-height: 1;
-      cursor: pointer;
-      padding: 4px 8px;
-      border-radius: 4px;
-    }
-    .modal-close:hover { color: var(--text); background: var(--border); }
-    .modal-pages {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 28px;
-    }
-    @media (max-width: 720px) {
-      .modal-pages { grid-template-columns: 1fr; }
-    }
-    .modal-page h3 {
-      margin: 0 0 8px;
-      font-size: 14px;
-      color: var(--accent-2);
-      letter-spacing: 0.02em;
-    }
-    .modal-page h4 {
-      font-size: 12px;
-      color: var(--muted);
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      margin: 14px 0 4px;
-    }
-    .modal-page p, .modal-page li {
-      font-size: 12px;
-      line-height: 1.55;
-      color: var(--text);
-      margin: 6px 0;
-    }
-    .modal-page ol, .modal-page ul {
-      padding-left: 20px;
-      margin: 4px 0;
-    }
-    .modal-page code {
-      font-family: "IBM Plex Mono", ui-monospace, monospace;
-      font-size: 11px;
-      background: var(--bg);
-      padding: 1px 4px;
-      border-radius: 3px;
-      border: 1px solid var(--border);
-    }
-    .modal-page .formula {
-      font-family: "IBM Plex Mono", ui-monospace, monospace;
-      font-size: 11px;
-      background: var(--bg);
-      padding: 6px 8px;
-      border-radius: 4px;
-      border: 1px solid var(--border);
-      margin: 6px 0;
-      white-space: pre;
-      overflow-x: auto;
-    }
-    /* Armed draw button (a draw mode is active) — cyan, matching the active accent. */
-    #draw-barrier.armed, #draw-corridor.armed, #draw-portal.armed {
-      border-color: var(--accent-2); color: var(--accent-2);
-      box-shadow: inset 0 0 0 1px var(--accent-2);
-    }
-    /* Make checked/active native controls legible on the dark panel. */
-    input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--accent-2); }
-    /* (The layer panel used to lift to top:96 on short screens for legend
-       visibility, but the top-right button stack now occupies that area — so the
-       panel stays BELOW it at its base top:152 and scrolls vertically instead.) */
     /* Respect reduced-motion preferences. */
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
@@ -974,7 +1197,7 @@
        SVG inline so it inherits currentColor and renders consistently
        across browsers without an emoji-font dependency. -->
   <button type="button" class="locate-button" id="locate-btn"
-          data-i18n-title="locate.title" title="Center on my location"
+          data-i18n-title="locate.title" title="Centralizar na minha localização"
           data-i18n-aria="locate.title">
     <svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <circle cx="10" cy="10" r="2.5"/>
@@ -988,7 +1211,7 @@
 
   <!-- On-map layer-control button (opens the #layer-order-modal). -->
   <button type="button" class="layer-ctrl-button" id="layer-ctrl-btn"
-          data-i18n-title="layer.ctrl_open" title="Layer control" data-i18n-aria="layer.ctrl_open">
+          data-i18n-title="layer.ctrl_open" title="Camadas do mapa" data-i18n-aria="layer.ctrl_open">
     <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <path d="M10 2 18 6 10 10 2 6 Z"/>
       <path d="M2 10 10 14 18 10"/>
@@ -1005,11 +1228,11 @@
           data-i18n-aria="geosearch.title" aria-pressed="false">🔍</button>
   <div id="ref-history-bar" class="ref-history-bar leaflet-bar leaflet-control">
     <button id="ref-undo-btn" type="button" disabled
-            data-i18n-title="ref.undo.title" title="Desfazer (referências) — Ctrl+Z"
-            data-i18n-aria="ref.undo.title" aria-label="Desfazer (referências) — Ctrl+Z">↶</button>
+            data-i18n-title="ref.undo.title" title="Desfazer (pontos) — Ctrl+Z"
+            data-i18n-aria="ref.undo.title" aria-label="Desfazer (pontos) — Ctrl+Z">↶</button>
     <button id="ref-redo-btn" type="button" disabled
-            data-i18n-title="ref.redo.title" title="Refazer (referências) — Ctrl+Shift+Z"
-            data-i18n-aria="ref.redo.title" aria-label="Refazer (referências) — Ctrl+Shift+Z">↷</button>
+            data-i18n-title="ref.redo.title" title="Refazer (pontos) — Ctrl+Shift+Z"
+            data-i18n-aria="ref.redo.title" aria-label="Refazer (pontos) — Ctrl+Shift+Z">↷</button>
   </div>
   <div id="geo-search-panel" class="geo-search-panel" hidden>
     <input type="search" id="geo-search-input" autocomplete="off" enterkeyhint="search"
@@ -1031,6 +1254,7 @@
       <div class="sheet-head" id="sheet-head">
         <div class="sheet-handle" role="button" tabindex="0" data-i18n-aria="sheet.handle" aria-label="Expandir/recolher painel"></div>
         <div id="sheet-actions"></div>
+        <div id="sheet-result" class="sheet-result" aria-live="polite" hidden></div>
       </div>
       <div class="panel-body" id="panel-body">
       <div class="panel-header">
@@ -1042,8 +1266,8 @@
           </div>
         </div>
         <div class="header-actions">
-          <button type="button" class="engine-tag" id="lang-tag" data-i18n-aria="lang.toggle.aria" data-i18n-title="lang.toggle.title" title="Language — click to switch">EN</button>
-          <button type="button" class="help-button" id="help-btn" data-i18n-aria="help.title" data-i18n-title="help.title" title="How it works">?</button>
+          <button type="button" class="engine-tag" id="lang-tag" data-i18n-aria="lang.toggle.aria" data-i18n-title="lang.toggle.title" title="Idioma — clique para alternar PT/EN">EN</button>
+          <button type="button" class="help-button" id="help-btn" data-i18n-aria="help.title" data-i18n-title="help.title" title="Como funciona">?</button>
         </div>
       </div>
       <noscript>
@@ -1059,52 +1283,23 @@
       </noscript>
 
       <div class="panel-cols">
-      <details class="group" id="io-group">
-        <summary data-i18n="group.io">0. Importar / Exportar dados</summary>
-        <div class="hint" data-i18n="bundle.reload_hint" style="margin-bottom: 3px;">Reload a saved bundle (.zip) or .jsonld:</div>
-        <input type="file" id="bundle-file" accept=".zip,.jsonld,.json" data-i18n-aria="aria.bundle_file" />
-        <button type="button" class="secondary" id="download-bundle" data-i18n="btn.download_bundle" style="margin-top: 5px;">Download bundle (.zip)</button>
-        <button type="button" class="secondary" id="export-rendered" data-i18n="btn.export_rendered" style="margin-top: 4px;">Export rendered images (.zip)</button>
-        <div class="hint" data-i18n="config.hint" style="margin-top: 8px;">Settings (all toggles &amp; values):</div>
-        <div class="row" style="margin-top: 3px;">
-          <button type="button" class="secondary" id="config-export" data-i18n="config.export">Export config</button>
-          <button type="button" class="secondary" id="config-import-btn" data-i18n="config.import">Import config</button>
-        </div>
-        <input type="file" id="config-file" accept=".json,.jsonld" style="display: none;" />
-        <button type="button" class="secondary" id="config-reset" data-i18n="config.reset" style="margin-top: 4px;">Reset to defaults</button>
-        <div class="hint" data-i18n="io.inputs_hint" style="margin-top: 8px;">Input datasets (1A–1D), same format both ways:</div>
-        <div class="row" style="margin-top: 3px;">
-          <button type="button" class="secondary" id="export-dem" data-i18n="io.export_dem">Export DEM (.tif)</button>
-          <button type="button" class="secondary" id="import-dem" data-i18n="io.import_dem">Import DEM (.tif)</button>
-        </div>
-        <div class="row" style="margin-top: 3px;">
-          <button type="button" class="secondary" id="export-network" data-i18n="io.export_network">Export network (.gpkg)</button>
-          <button type="button" class="secondary" id="import-network" data-i18n="io.import_network">Import network (.gpkg)</button>
-        </div>
-        <div class="row" style="margin-top: 3px;">
-          <button type="button" class="secondary" id="export-mask" data-i18n="io.export_mask">Export mask (.tif)</button>
-          <button type="button" class="secondary" id="import-mask" data-i18n="io.import_mask">Import mask (.tif)</button>
-        </div>
-        <div class="row" style="margin-top: 3px;">
-          <button type="button" class="secondary" id="export-bridges" data-i18n="io.export_bridges">Export bridges (.gpkg)</button>
-          <button type="button" class="secondary" id="import-bridges" data-i18n="io.import_bridges">Import bridges (.gpkg)</button>
-        </div>
-        <input type="file" id="io-dem-file" accept=".tif,.tiff" style="display: none;" />
-        <input type="file" id="io-network-file" accept=".gpkg" style="display: none;" />
-        <input type="file" id="io-mask-file" accept=".tif,.tiff" style="display: none;" />
-        <input type="file" id="io-bridges-file" accept=".gpkg" style="display: none;" />
-      </details>
+      <!-- The whole job in three steps; each one opens its group. State
+           (done / next) is painted by app/guide.js from what is loaded. -->
+      <ol class="steps" id="steps" data-i18n-aria="steps.aria" aria-label="Passos">
+        <li><button type="button" class="step" data-step="terrain" data-open="load-dem-group"><span class="step-n" aria-hidden="true">1</span><span data-i18n="step.terrain">Terreno</span></button></li>
+        <li><button type="button" class="step" data-step="points" data-open="pick-points-group"><span class="step-n" aria-hidden="true">2</span><span data-i18n="step.points">Partida</span></button></li>
+        <li><button type="button" class="step" data-step="run" data-open=""><span class="step-n" aria-hidden="true">3</span><span data-i18n="step.run">Calcular</span></button></li>
+      </ol>
 
       <details class="group-parent" id="group-1" open>
-        <summary data-i18n="group.inputs">1. Dados de entrada</summary>
+        <summary><span data-i18n="group.inputs">1. Terreno e mapa</span></summary>
 
       <details class="group" id="load-dem-group" open>
-        <summary data-i18n="group.load_dem">1A. Carregar DEM</summary>
-        <input type="file" id="dem-file" accept=".tif,.tiff" data-i18n-aria="aria.dem_file" />
+        <summary><span data-i18n="group.load_dem">1A. Terreno</span><span class="group-sum" id="sum-terrain"></span></summary>
         <div class="examples">
-          <div class="hint" data-i18n="examples.heading" style="margin-bottom: 4px;">or download (locally) an example:</div>
+          <div class="hint" data-i18n="examples.heading" style="margin-bottom: 4px;">Comece por um exemplo pronto:</div>
           <button type="button" class="ex-link" id="ex-aguapreta">
-            <span data-i18n="ex.aguapreta">Entorno da Água Preta</span> <span class="ex-tag" data-i18n="ex.tag.aguapreta">~2 MB · imediato</span>
+            <span data-i18n="ex.aguapreta">Entorno da Água Preta</span> <span class="ex-tag" data-i18n="ex.tag.aguapreta">~2 MB · na hora</span>
           </button>
           <button type="button" class="ex-link" id="ex-centro">
             <span data-i18n="ex.centro">Sampa Centro Expandido</span> <span class="ex-tag" data-i18n="ex.tag.centro">~34 MB · rápido</span>
@@ -1113,10 +1308,12 @@
             <span data-i18n="ex.geral">Sampa Sítio Urbano</span> <span class="ex-tag" data-i18n="ex.tag.geral">~540 MB · lento</span>
           </button>
           <button type="button" class="ex-link" id="ex-fabdem-view">
-            <span data-i18n="ex.fabdem">Carregar FABDEM para a janela atual</span> <span class="ex-tag" data-i18n="ex.tag.fabdem">≤ 50 MB</span>
+            <span data-i18n="ex.fabdem">Usar o relevo desta parte do mapa (FABDEM, ~30 m)</span> <span class="ex-tag" data-i18n="ex.tag.fabdem">≤ ~500 MB</span>
           </button>
         </div>
-        <button type="button" class="secondary" id="crop-dem" data-i18n="dem.crop" style="margin-top: 6px;">Recortar DEM à janela atual</button>
+        <div class="hint" data-i18n="dem.own_file" style="margin: 8px 0 3px;">ou abra um arquivo de relevo seu (GeoTIFF):</div>
+        <input type="file" id="dem-file" accept=".tif,.tiff" data-i18n-aria="aria.dem_file" />
+        <button type="button" class="secondary" id="crop-dem" data-i18n="dem.crop" style="margin-top: 6px;">Recortar o terreno na área visível do mapa</button>
         <div style="margin-top: 6px; display: flex; gap: 6px; align-items: center;">
           <button type="button" class="secondary" id="downsample-dem" data-i18n="dem.downsample">Reduzir resolução</button>
           <select id="dem-downsample-factor" data-i18n-aria="aria.downsample_factor">
@@ -1127,171 +1324,173 @@
           </select>
         </div>
         <div style="margin-top: 6px;">
-          <label for="dem-smooth" data-i18n="param.dem_smooth">Suavização do MDT</label>
+          <label for="dem-smooth" data-i18n="param.dem_smooth">Suavização do terreno</label>
           <select id="dem-smooth">
-            <option value="auto" data-i18n="demsmooth.auto">auto (σ = 10 m em MDTs finos)</option>
+            <option value="auto" data-i18n="demsmooth.auto">auto (σ = 30 m em todas as fontes)</option>
             <option value="0" data-i18n="demsmooth.off">desligada</option>
             <option value="10">σ = 10 m</option>
             <option value="20">σ = 20 m</option>
             <option value="30">σ = 30 m</option>
           </select>
         </div>
-        <div class="meta" id="dem-meta" data-i18n="dem.no_dem">No DEM loaded.</div>
+        <div class="meta" id="dem-meta" data-i18n="dem.no_dem">Nenhum terreno carregado.</div>
       </details>
 
       <details class="group" id="network-group">
-        <summary data-i18n="group.network">1B. Rede vetorial opcional (.gpkg)</summary>
-        <label style="display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 11px; color: var(--text);">
-          <input type="checkbox" id="vec-constrain" checked />
-          <span data-i18n="net.constrain">Constrain compute to network</span>
-        </label>
-        <label style="display: flex; align-items: center; gap: 6px; margin: 5px 0; font-size: 11px; color: var(--text);">
-          <input type="checkbox" id="vec-compare" />
-          <span data-i18n="net.compare">Compare with unconstrained</span>
-        </label>
-        <input type="file" id="vector-file" accept=".gpkg" data-i18n-aria="aria.vector_file" />
-        <button type="button" class="ex-link" id="ex-viario" style="margin-top: 4px;">
-          <span data-i18n="net.example_viario">Viário RMSampa</span> <span class="ex-tag" data-i18n="net.example_viario_tag">~145 MB · nuvem</span>
-        </button>
-        <button type="button" class="secondary" id="vec-osm" data-i18n="net.osm" style="margin-top: 4px;">Pull streets from OSM (highway=*)</button>
+        <summary><span data-i18n="group.network">1B. Ruas (opcional)</span><span class="group-sum" id="sum-streets"></span></summary>
         <!-- Mesma malha highway=* do Overpass, mas servida do FlatGeobuf da
              América do Sul (gerado pelo build-viario.py do amora, hospedado no
              gs://telhas): o índice Hilbert R-tree do FGB permite baixar SÓ os
              bytes da janela via HTTP Range — sem depender do servidor do OSM,
              e com bridge/tunnel/layer já em colunas. Usa o flatgeobuf 3.36.0
              que a amostragem censitária já carrega. -->
-        <button type="button" class="secondary" id="vec-fgb" data-i18n="net.fgb" style="margin-top: 4px;">Puxar viário do FGB (América do Sul · nuvem)</button>
-        <button type="button" class="secondary" id="vec-clear" data-i18n="net.clear" style="margin-top: 4px;">Clear network</button>
-        <label style="display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 11px; color: var(--text);">
-          <input type="checkbox" id="vec-graph-mode" />
-          <span data-i18n="net.graph_mode">Use road graph instead of rasterized</span>
+        <button type="button" id="vec-fgb" data-i18n="net.fgb">Buscar as ruas desta área</button>
+        <div class="hint" data-i18n="net.own_file" style="margin: 8px 0 3px;">ou um arquivo de linhas seu (.gpkg):</div>
+        <label class="check-row">
+          <input type="checkbox" id="vec-constrain" checked />
+          <span data-i18n="net.constrain">Calcular só pelas ruas</span>
         </label>
-        <label style="display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 11px; color: var(--text);">
+        <label class="check-row">
+          <input type="checkbox" id="vec-compare" />
+          <span data-i18n="net.compare">Comparar com o terreno livre (sem as ruas)</span>
+        </label>
+        <input type="file" id="vector-file" accept=".gpkg" data-i18n-aria="aria.vector_file" />
+        <button type="button" class="ex-link" id="ex-viario" style="margin-top: 4px;">
+          <span data-i18n="net.example_viario">Viário RMSampa</span> <span class="ex-tag" data-i18n="net.example_viario_tag">~145 MB · nuvem · dados © OpenStreetMap, ODbL</span>
+        </button>
+        <button type="button" class="secondary" id="vec-osm" data-i18n="net.osm" style="margin-top: 4px;">Buscar as ruas no OpenStreetMap (Overpass)</button>
+        <button type="button" class="secondary" id="vec-clear" data-i18n="net.clear" style="margin-top: 4px;">Remover as ruas</button>
+        <label class="check-row">
+          <input type="checkbox" id="vec-graph-mode" />
+          <span data-i18n="net.graph_mode">Seguir o traçado exato das ruas (grafo)</span>
+        </label>
+        <label class="check-row">
           <input type="checkbox" id="net-interp" checked />
-          <span data-i18n="net.interp">Interpolate energy field</span>
+          <span data-i18n="net.interp">Interpolar campo de energia</span>
         </label>
         <!-- Network numeric params (line width / snap / junctions / render width /
              IDW max distance / smoothing) as a 2×3 stacked label-over-input
              grid. Network layer visibility + opacity live in the on-map
              layer-control panel. -->
         <div class="grid-2col">
-          <div><label for="vec-width" data-i18n="net.line_width">line width (cells)</label>
+          <div><label for="vec-width" data-i18n="net.line_width">largura da linha (células)</label>
                <input type="number" id="vec-width" value="1" min="1" max="10" step="1" /></div>
-          <div><label for="vec-snap" data-i18n="net.snap_radius">snap radius (cells)</label>
+          <div><label for="vec-snap" data-i18n="net.snap_radius">raio para levar o ponto até a rua (células)</label>
                <input type="number" id="vec-snap" value="10" min="0" max="200" step="1" /></div>
-          <div><label for="vec-junction-mode" data-i18n="net.junctions">junctions</label>
+          <div><label for="vec-junction-mode" data-i18n="net.junctions">junções</label>
                <select id="vec-junction-mode">
-                 <option value="crossings" data-i18n="net.junctions_crossings">also at crossings</option>
-                 <option value="shared" data-i18n="net.junctions_shared">only shared endpoints</option>
+                 <option value="crossings" data-i18n="net.junctions_crossings">nos cruzamentos</option>
+                 <option value="shared" data-i18n="net.junctions_shared">extremos comuns</option>
                </select></div>
-          <div><label for="vec-render-width" data-i18n="net.render_width">line width (m)</label>
+          <div><label for="vec-render-width" data-i18n="net.render_width">largura da linha (m)</label>
                <input type="number" id="vec-render-width" value="4" min="0.5" max="100" step="0.5" /></div>
-          <div><label for="net-interp-max-dist" data-i18n="net.max_distance">max distance (cells)</label>
+          <div><label for="net-interp-max-dist" data-i18n="net.max_distance">distância máx (células)</label>
                <input type="number" id="net-interp-max-dist" value="50" min="1" max="500" step="1" /></div>
-          <div><label for="net-interp-smoothing" data-i18n="net.smoothing">smoothing iters</label>
+          <div><label for="net-interp-smoothing" data-i18n="net.smoothing">suavizações</label>
                <input type="number" id="net-interp-smoothing" value="0" min="0" max="20" step="1" /></div>
         </div>
-        <div class="meta" id="vec-meta" data-i18n="net.no_network">No network loaded.</div>
+        <div class="meta" id="vec-meta" data-i18n="net.no_network">Nenhuma rua carregada.</div>
       </details>
 
       <details class="group" id="impassable-group">
-        <summary data-i18n="group.impassable">1C. Máscara de barreira opcional (água)</summary>
-        <label style="display: flex; align-items: center; gap: 6px; margin-bottom: 5px; font-size: 11px; color: var(--text);">
-          <input type="checkbox" id="imp-enabled" checked />
-          <span data-i18n="imp.enabled">Apply to compute</span>
-        </label>
-        <input type="file" id="impassable-file" accept=".tif,.tiff" data-i18n-aria="aria.mask_file" />
-        <button type="button" class="ex-link" id="ex-water" style="margin-top: 4px;">
-          <span data-i18n="imp.example_water">Águas RMSampa</span> <span class="ex-tag" data-i18n="imp.example_water_tag">~2,4 MB · nuvem</span>
-        </button>
-        <button type="button" class="secondary" id="impassable-osm" data-i18n="imp.osm" style="margin-top: 4px;">Pull water from OSM</button>
+        <summary><span data-i18n="group.impassable">1C. Água e barreiras (opcional)</span><span class="group-sum" id="sum-water"></span></summary>
         <!-- Mesmas classes d'água do pull OSM, servidas dos FGBs de água do
              projeto (build-viario.py --water --sea do amora) via HTTP Range —
              sem Overpass. O mar é um terceiro FGB (polígonos de oceano, mundial),
              lido só se o DEM desce perto do nível do mar; sem filtro de rios em
              túnel — ver o title/i18n. -->
-        <button type="button" class="secondary" id="impassable-fgb" data-i18n="imp.fgb" data-i18n-title="imp.fgb.title" style="margin-top: 4px;">Puxar água do FGB (América do Sul · nuvem)</button>
-        <label id="imp-corridor-row" style="display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 11px; color: var(--text); opacity: 0.55;">
+        <button type="button" id="impassable-fgb" data-i18n="imp.fgb" data-i18n-title="imp.fgb.title">Buscar rios, lagos e mar desta área</button>
+        <div class="hint" data-i18n="imp.own_file" style="margin: 8px 0 3px;">ou uma máscara sua (GeoTIFF):</div>
+        <label class="check-row">
+          <input type="checkbox" id="imp-enabled" checked />
+          <span data-i18n="imp.enabled">Aplicar ao cálculo</span>
+        </label>
+        <input type="file" id="impassable-file" accept=".tif,.tiff" data-i18n-aria="aria.mask_file" />
+        <button type="button" class="ex-link" id="ex-water" style="margin-top: 4px;">
+          <span data-i18n="imp.example_water">Águas RMSampa</span> <span class="ex-tag" data-i18n="imp.example_water_tag">~2,4 MB · nuvem</span>
+        </button>
+        <button type="button" class="secondary" id="impassable-osm" data-i18n="imp.osm" style="margin-top: 4px;">Buscar a água no OpenStreetMap (Overpass)</button>
+        <label id="imp-corridor-row" class="check-row" style="opacity: 0.55;">
           <input type="checkbox" id="imp-corridor" checked disabled />
-          <span data-i18n="imp.corridor">Network carves passable corridors across the mask</span>
+          <span data-i18n="imp.corridor">As ruas abrem passagens sobre a água e as barreiras</span>
         </label>
         <div class="row" id="imp-offset-row" style="margin-top: 3px; display: none;">
           <div>
-            <label data-i18n="imp.offset">bridge centre offset (m, −5…+15)</label>
+            <label data-i18n="imp.offset">deslocamento no centro da ponte (m, −5…+15)</label>
             <input type="number" id="imp-offset" value="0" min="-5" max="15" step="0.5" />
           </div>
         </div>
-        <label style="display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 11px; color: var(--text);">
+        <label class="check-row">
           <input type="checkbox" id="imp-rivers" checked />
-          <span data-i18n="imp.rivers">Rivers (lines) impassable</span>
+          <span data-i18n="imp.rivers">Rios (linhas) intransponíveis</span>
         </label>
-        <label style="display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 11px; color: var(--text);">
+        <label class="check-row">
           <input type="checkbox" id="impassable-invert" />
-          <span data-i18n="imp.invert">Invert (raster marks passable cells)</span>
+          <span data-i18n="imp.invert">Inverter (o arquivo marca as células por onde se passa)</span>
         </label>
         <!-- On-map drawing: barrier polygons (block) + passable corridors (open). -->
         <div class="row" style="margin-top: 4px;">
-          <button type="button" class="secondary" id="draw-barrier" data-i18n="draw.barrier">Draw barrier</button>
-          <button type="button" class="secondary" id="draw-corridor" data-i18n="draw.corridor">Draw corridor</button>
+          <button type="button" class="secondary" id="draw-barrier" data-i18n="draw.barrier">Desenhar barreira</button>
+          <button type="button" class="secondary" id="draw-corridor" data-i18n="draw.corridor">Desenhar corredor</button>
         </div>
-        <button type="button" class="secondary" id="draw-impassable-clear" data-i18n="imp.erase_all" style="margin-top: 4px;">Erase mask &amp; drawings</button>
+        <button type="button" class="secondary" id="draw-impassable-clear" data-i18n="imp.erase_all" style="margin-top: 4px;">Apagar máscara e desenhos</button>
         <div class="meta" id="draw-impassable-meta" style="margin-top: 2px;"></div>
         <!-- Mask visibility + opacity now live in the on-map layer-control panel
              (impassable row); the inputs are in #layer-inputs-store. -->
-        <div class="meta" id="imp-meta" data-i18n="imp.none">No impassable mask loaded.</div>
+        <div class="meta" id="imp-meta" data-i18n="imp.none">Nenhuma água ou barreira carregada.</div>
       </details>
 
       <details class="group" id="bridges-group">
-        <summary data-i18n="group.bridges">1D. Pontes e túneis opcionais (OSM)</summary>
-        <label style="display: flex; align-items: center; gap: 6px; margin-bottom: 5px; font-size: 11px; color: var(--text);">
+        <summary><span data-i18n="group.bridges">1D. Pontes e túneis (opcional)</span><span class="group-sum" id="sum-bridges"></span></summary>
+        <label class="check-row">
           <input type="checkbox" id="bridge-enabled" checked />
-          <span data-i18n="bridge.enabled">Apply to compute</span>
+          <span data-i18n="bridge.enabled">Aplicar ao cálculo</span>
         </label>
-        <label style="display: flex; align-items: center; gap: 6px; margin-bottom: 5px; font-size: 11px; color: var(--text);">
+        <label class="check-row">
           <input type="checkbox" id="bridge-tunnels" checked />
-          <span data-i18n="bridge.tunnels">Include tunnels (tunnel=yes)</span>
+          <span data-i18n="bridge.tunnels">Incluir túneis (tunnel=yes)</span>
         </label>
-        <button type="button" class="secondary" id="bridge-osm" data-i18n="bridge.osm">Pull bridges &amp; tunnels from OSM</button>
         <!-- Mesmas pontes/túneis de vias, servidas do FGB do viário via HTTP
              Range — sem Overpass. Sem `ele` mapeado (apoios caem no DEM) e
              sem estruturas ferroviárias — ver o title/i18n. -->
-        <button type="button" class="secondary" id="bridge-fgb" data-i18n="bridge.fgb" data-i18n-title="bridge.fgb.title" style="margin-top: 4px;">Puxar do FGB (América do Sul · nuvem)</button>
-        <button type="button" class="secondary" id="bridge-from-network" data-i18n="bridge.from_network" style="margin-top: 4px;" disabled>Extract from loaded network</button>
-        <button type="button" class="secondary" id="bridge-clear" data-i18n="bridge.clear" style="margin-top: 4px;">Clear bridges</button>
+        <button type="button" id="bridge-fgb" data-i18n="bridge.fgb" data-i18n-title="bridge.fgb.title">Buscar pontes e túneis desta área</button>
+        <button type="button" class="secondary" id="bridge-osm" data-i18n="bridge.osm" style="margin-top: 4px;">Buscar pontes e túneis no OpenStreetMap (Overpass)</button>
+        <button type="button" class="secondary" id="bridge-from-network" data-i18n="bridge.from_network" style="margin-top: 4px;" disabled>Extrair das ruas carregadas</button>
+        <button type="button" class="secondary" id="bridge-clear" data-i18n="bridge.clear" style="margin-top: 4px;">Limpar portais</button>
         <!-- On-map drawing: portal lines (a shortcut between the two endpoints). -->
         <div class="row" style="margin-top: 4px;">
-          <button type="button" class="secondary" id="draw-portal" data-i18n="draw.portal">Draw portal</button>
-          <button type="button" class="secondary" id="draw-portal-clear" data-i18n="draw.erase_portal">Erase drawn portals</button>
+          <button type="button" class="secondary" id="draw-portal" data-i18n="draw.portal">Desenhar portal</button>
+          <button type="button" class="secondary" id="draw-portal-clear" data-i18n="draw.erase_portal">Apagar portais desenhados</button>
         </div>
         <div class="meta" id="draw-portal-meta" style="margin-top: 2px;"></div>
         <!-- Deck visibility + opacity now live in the on-map layer-control panel
              (bridges row); the inputs are in #layer-inputs-store. -->
-        <div class="meta" id="bridge-meta" data-i18n="bridge.none">No bridges loaded.</div>
+        <div class="meta" id="bridge-meta" data-i18n="bridge.none">Nenhuma ponte carregada.</div>
       </details>
       </details>
 
       <details class="group-parent" id="group-3">
-        <summary data-i18n="group.compute">2. Configuração do cálculo</summary>
+        <summary><span data-i18n="group.compute">2. Pontos e opções</span></summary>
 
       <details class="group" id="params-group">
-        <summary data-i18n="group.parameters">2A. Parâmetros</summary>
+        <summary><span data-i18n="group.parameters">2A. Ciclista e cálculo</span><span class="group-sum" id="sum-params"></span></summary>
         <!-- v68: o checkbox "Calcular contagem de passagens" foi removido —
              a contagem agora é SEMPRE calculada (equivale a sempre marcado). -->
-        <label style="display: flex; align-items: center; gap: 6px;">
+        <label class="check-row">
           <input type="checkbox" id="want-topn" />
-          <span data-i18n="param.want_topn">Compute top-N routes</span>
+          <span data-i18n="param.want_topn">Comparar rotas alternativas (top-N)</span>
         </label>
-        <label style="display: flex; align-items: center; gap: 6px; margin-top: 3px;">
+        <label class="check-row">
           <input type="checkbox" id="want-density" />
-          <span data-i18n="param.want_density">Compute multi-reference density</span>
+          <span data-i18n="param.want_density">Densidade: sair de vários pontos de referência</span>
         </label>
         <!-- String pulling: post-hoc shortcutting of the displayed route(s)
              (single best path + top-N). Browser-side path polish only — the
              energy shown for a pulled line is its own profile-integrated sum,
              so viewing ≡ routing still holds. Round trips are excluded. -->
-        <label style="display: flex; align-items: center; gap: 6px; margin-top: 3px; margin-bottom: 8px;">
+        <label class="check-row">
           <input type="checkbox" id="string-pull" />
-          <span data-i18n="param.string_pull" data-i18n-title="param.string_pull.title">Suavizar rotas exibidas (string pulling)</span>
+          <span data-i18n="param.string_pull" data-i18n-title="param.string_pull.title">Suavizar o desenho das rotas</span>
         </label>
         <!-- Mode + cost coefficients + budget as a 2-col stacked
              label-over-input grid (v68 — tighter than the old one-field-
@@ -1300,11 +1499,11 @@
              table row. The derived read-only coefficients stay in a small
              kv-table below the grid. -->
         <div class="grid-2col">
-          <div><label for="mode" data-i18n="param.mode">Mode</label>
+          <div><label for="mode" data-i18n="param.mode">Sentido</label>
                <select id="mode">
-                 <option value="from"  data-i18n="mode.from">From source</option>
-                 <option value="to"    data-i18n="mode.to">To source point</option>
-                 <option value="round" data-i18n="mode.round">Round trip</option>
+                 <option value="from"  data-i18n="mode.from">Saindo da partida</option>
+                 <option value="to"    data-i18n="mode.to">Chegando à partida</option>
+                 <option value="round" data-i18n="mode.round">Ida e volta</option>
                </select></div>
           <!-- Move directions (grid neighborhood). 8 = the classic engine
                (the fast choice and the Rust-parity anchor; the backend also
@@ -1324,39 +1523,39 @@
                  <option value="64">64</option>
                  <option value="128">128</option>
                </select></div>
-          <div><label for="mass" data-i18n="param.mass">Mass (kg)</label>
+          <div><label for="mass" data-i18n="param.mass">Massa (kg)</label>
                <input type="number" id="mass" value="75" step="1" min="1" /></div>
-          <div><label for="crr" data-i18n="param.crr">Rolling resistance (Crr)</label>
+          <div><label for="crr" data-i18n="param.crr">Resistência ao rolamento (Crr)</label>
                <input type="number" id="crr" value="0.008" step="0.001" min="0" /></div>
-          <div><label for="cda" data-i18n="param.cda">Drag area (CdA, m²)</label>
+          <div><label for="cda" data-i18n="param.cda">Área de arrasto (CdA, m²)</label>
                <input type="number" id="cda" value="0.45" step="0.05" min="0" /></div>
-          <div><label for="rho" data-i18n="param.rho">Air density (ρ, kg/m³)</label>
+          <div><label for="rho" data-i18n="param.rho">Densidade do ar (ρ, kg/m³)</label>
                <input type="number" id="rho" value="1.1" step="0.025" min="0" /></div>
-          <div><label for="keff" data-i18n="param.keff">Drivetrain efficiency</label>
+          <div><label for="keff" data-i18n="param.keff">Eficiência da transmissão</label>
                <input type="number" id="keff" value="0.97" step="0.01" min="0.1" max="1" /></div>
-          <div><label for="pflat" data-i18n="param.pflat">Power on the flat (W)</label>
+          <div><label for="pflat" data-i18n="param.pflat">Potência no plano (W)</label>
                <input type="number" id="pflat" value="80" step="5" min="1" /></div>
-          <div><label for="climb-thr" data-i18n="param.climbthr">Climb threshold (%)</label>
+          <div><label for="climb-thr" data-i18n="param.climbthr">Limiar de subida (%)</label>
                <input type="number" id="climb-thr" value="2" step="0.5" min="0" /></div>
-          <div><label for="ksmooth" data-i18n="param.ksmooth">Smoothing k_s</label>
+          <div><label for="ksmooth" data-i18n="param.ksmooth">Suavização k_s</label>
                <input type="number" id="ksmooth" value="1" step="0.01" min="0" max="1" /></div>
-          <div><label for="deadband" data-i18n="param.deadband">Elev. deadband (m)</label>
+          <div><label for="deadband" data-i18n="param.deadband">Ignorar desníveis menores que (m)</label>
                <input type="number" id="deadband" value="2" step="0.5" min="0" /></div>
-          <div><label for="e-max" data-i18n="param.budget">Energy budget (kJ)</label>
-               <input type="number" id="e-max" value="0" step="any" data-i18n-title="param.budget.title" title="≤0 = ∞ (sem orçamento)" /></div>
+          <div><label for="e-max" data-i18n="param.budget">Limite de energia (kJ)</label>
+               <input type="number" id="e-max" value="0" step="any" data-i18n-title="param.budget.title" title="Zero ou vazio = sem limite" /></div>
           <div id="e-max-mode-row" style="display: none;">
-               <label for="e-max-mode" data-i18n="param.budget_mode">Budget applies to</label>
+               <label for="e-max-mode" data-i18n="param.budget_mode">O limite vale</label>
                <select id="e-max-mode">
-                 <option value="leg"   data-i18n="budget.leg">each leg (out OR back)</option>
-                 <option value="total" data-i18n="budget.total">round trip (total)</option>
+                 <option value="leg"   data-i18n="budget.leg">por perna</option>
+                 <option value="total" data-i18n="budget.total">ida e volta</option>
                </select></div>
         </div>
         <table class="kv-table" role="presentation">
-          <tr class="kv-readout"><td class="kv-key" data-i18n="param.alphar">α_r rolling (kJ/m)</td>
+          <tr class="kv-readout"><td class="kv-key" data-i18n="param.alphar">α_r rolamento (kJ/m)</td>
               <td class="kv-val"><span id="ro-alphar">—</span></td></tr>
-          <tr class="kv-readout"><td class="kv-key" data-i18n="param.alphaa">α_a aero, flat (kJ/m)</td>
+          <tr class="kv-readout"><td class="kv-key" data-i18n="param.alphaa">α_a arrasto, plano (kJ/m)</td>
               <td class="kv-val"><span id="ro-alphaa">—</span></td></tr>
-          <tr class="kv-readout"><td class="kv-key" data-i18n="param.betaro">β climb (kJ/m)</td>
+          <tr class="kv-readout"><td class="kv-key" data-i18n="param.betaro">β subida (kJ/m)</td>
               <td class="kv-val"><span id="ro-beta">—</span></td></tr>
         </table>
         <div id="topn-extra" style="display: none;">
@@ -1366,49 +1565,50 @@
               <input type="number" id="n-routes" value="3" min="1" max="20" step="1" />
             </div>
             <div>
-              <label data-i18n="param.penalty">penalty / strength</label>
+              <label data-i18n="param.penalty">penalidade / força</label>
               <input type="number" id="penalty" value="2.0" min="0" step="0.1" />
             </div>
           </div>
-          <label data-i18n="param.repulsion">Repulsion mode</label>
+          <label data-i18n="param.repulsion">Modo de repulsão</label>
           <select id="repulsion-mode">
-            <option value="per-cell" data-i18n="rep.per_cell">per-cell (penalty^used) — sharp</option>
-            <option value="linear"   data-i18n="rep.linear">linear 1/(d+1) — soft, wide</option>
-            <option value="square"   data-i18n="rep.square">square 1/(d²+1) — soft, local</option>
+            <option value="per-cell" data-i18n="rep.per_cell">por célula (penalidade^usadas)</option>
+            <option value="linear"   data-i18n="rep.linear">linear 1/(d+1)</option>
+            <option value="square"   data-i18n="rep.square">quadrática 1/(d²+1)</option>
           </select>
-          <label data-i18n="param.routes_cmap">Routes colormap</label>
+          <label data-i18n="param.routes_cmap">Colormap das rotas</label>
           <select id="routes-colormap"></select>
         </div>
       </details>
 
       <details class="group" id="pick-points-group">
-        <summary data-i18n="group.pick_points">2B. Pontos e referências</summary>
+        <summary><span data-i18n="group.pick_points">2B. Partida e chegada</span><span class="group-sum" id="sum-points"></span></summary>
         <div id="pick-points-srcdst">
-          <div class="point-row-inline">
-            <span class="point-cell"><span class="point-label">src</span><span class="point-display" id="src-display" data-i18n="pts.click_map">— click map —</span></span>
-            <span class="point-cell"><span class="point-label">dst</span><span class="point-display" id="dst-display" data-i18n="pts.optional">— optional —</span></span>
+          <div class="point-rows">
+            <div class="point-cell"><span class="point-label" data-i18n="pts.label_src">A · Partida</span><span class="point-display" id="src-display" data-i18n="pts.click_map">toque no mapa</span></div>
+            <div class="point-cell"><span class="point-label" data-i18n="pts.label_dst">B · Chegada</span><span class="point-display" id="dst-display" data-i18n="pts.optional">opcional</span></div>
           </div>
-          <button class="secondary" id="clear-points" data-i18n="pts.clear" style="margin-top: 5px;">Clear points</button>
+          <div class="hint" data-i18n="pts.hint" style="margin-top: 4px;">Toque no mapa para marcar. Arraste A ou B para ajustar; um novo toque move o ponto mais próximo.</div>
+          <button class="secondary" id="clear-points" data-i18n="pts.clear" style="margin-top: 5px;">Limpar partida e chegada</button>
         </div>
         <div class="row" id="ref-actions-row" style="display: none; margin-top: 5px;">
-          <button type="button" class="secondary" id="ref-place-random" data-i18n="ref.place_random">Place random</button>
-          <button type="button" class="secondary" id="ref-clear" data-i18n="ref.clear">Clear refs</button>
+          <button type="button" class="secondary" id="ref-place-random" data-i18n="ref.place_random">Distribuir aleatórios</button>
+          <button type="button" class="secondary" id="ref-clear" data-i18n="ref.clear">Limpar pontos de referência</button>
         </div>
         <div id="density-extra" style="display: none;">
           <div>
-            <label data-i18n="param.n_refs">N references</label>
+            <label data-i18n="param.n_refs">Quantos pontos de referência</label>
             <input type="number" id="n-refs" value="10" min="1" max="2000" step="1" />
           </div>
-          <label data-i18n="param.sampling" style="margin-top: 4px;">Sampling strategy</label>
+          <label data-i18n="param.sampling" style="margin-top: 4px;">Estratégia de amostragem</label>
           <select id="ref-sampling">
-            <option value="census" data-i18n="sampling.census" selected>IBGE 2022 census (population density)</option>
-            <option value="sobol"  data-i18n="sampling.sobol">Sobol (quasi-random)</option>
-            <option value="random" data-i18n="sampling.uniform">uniform (pseudo-random)</option>
+            <option value="census" data-i18n="sampling.census" selected>Censo IBGE 2022 (densidade populacional)</option>
+            <option value="sobol"  data-i18n="sampling.sobol">Sobol (quase-aleatória)</option>
+            <option value="random" data-i18n="sampling.uniform">uniforme (pseudoaleatória)</option>
           </select>
-          <div class="hint" id="ref-display" data-i18n="ref.none" style="margin-top: 3px;">no references placed</div>
-          <label data-i18n="ref.load_file" style="margin-top: 6px;">Load reference points (GeoJSON)</label>
+          <div class="hint" id="ref-display" data-i18n="ref.none" style="margin-top: 3px;">nenhum ponto de referência marcado</div>
+          <label data-i18n="ref.load_file" style="margin-top: 6px;">Carregar pontos de referência (GeoJSON)</label>
           <input type="file" id="ref-file" accept=".geojson,.json" />
-          <button type="button" class="secondary" id="ref-export" data-i18n="btn.export_refs" style="margin-top: 4px;">Export references (GeoJSON)</button>
+          <button type="button" class="secondary" id="ref-export" data-i18n="btn.export_refs" style="margin-top: 4px;">Exportar pontos de referência (GeoJSON)</button>
           <!-- Pair flow (v86): the trips between references that fit a budget,
                summed along their routes — the field behind the "importance
                segments" (3C: canal "pares dentro do orçamento" + 3C.c) and,
@@ -1416,17 +1616,17 @@
                the trips only the terrain allows. Computed in the browser's
                worker pool (WebAssembly or JS engine); the native backend's
                /density has no such output, like top-N. -->
-          <label style="display: flex; align-items: center; gap: 6px; margin-top: 8px;">
+          <label class="check-row">
             <input type="checkbox" id="want-pairflow" />
-            <span data-i18n="pair.want" data-i18n-title="pair.want.title">Fluxo par-a-par (segmentos de importância)</span>
+            <span data-i18n="pair.want" data-i18n-title="pair.want.title">Viagens entre os pontos (fluxo par-a-par)</span>
           </label>
           <div id="pairflow-extra" style="display: none;">
             <!-- Shown by syncGraphModeUI while "use road graph" (1B) is on: a
                  graph-mode run has no pair flow, and says so here. -->
-            <div class="meta" id="pair-graph-note" data-i18n="pair.graph_off" style="color: #ffb86b; display: none; margin-top: 3px;">—</div>
+            <div class="meta" id="pair-graph-note" data-i18n="pair.graph_off" style="color: #ffb86b; display: none; margin-top: 3px;">Com “Seguir o traçado exato das ruas (grafo)” (1B) ligado e ruas carregadas, o cálculo segue o grafo e não soma as viagens entre os pontos. Desligue essa opção para usá-las.</div>
             <div class="row">
               <div>
-                <label for="pair-budget" data-i18n="pair.budget" data-i18n-title="pair.budget.title">orçamento por viagem (kJ)</label>
+                <label for="pair-budget" data-i18n="pair.budget" data-i18n-title="pair.budget.title">limite de energia por viagem (kJ)</label>
                 <input type="number" id="pair-budget" value="200" min="0" step="any" />
               </div>
               <div>
@@ -1434,41 +1634,41 @@
                 <input type="number" id="pair-slack" value="1.2" min="1" max="5" step="0.05" />
               </div>
             </div>
-            <div class="hint" data-i18n="pair.hint" style="margin-top: 3px;">—</div>
+            <div class="hint" data-i18n="pair.hint" style="margin-top: 3px;">O resultado aparece em 3C (o que mostrar) e 3C.c (trechos). Roda sempre neste aparelho.</div>
           </div>
         </div>
       </details>
 
       <details class="group" id="execution-group">
-        <summary data-i18n="group.execution">2C. Execução</summary>
+        <summary><span data-i18n="group.execution">2C. Onde calcular</span><span class="group-sum" id="sum-exec"></span></summary>
         <!-- Compute source: Browser (default), Localhost (native Rust), Cloud
              (orchestrator boots a VM on demand — a public Cloud Run service,
              reachable from any origin, gated by the shared cloud password). -->
-        <label id="compute-source-label" data-i18n="param.compute_source" style="margin-top: 8px;">Compute source</label>
+        <label id="compute-source-label" data-i18n="param.compute_source" style="margin-top: 8px;">Onde calcular</label>
         <div id="compute-source" role="radiogroup" aria-labelledby="compute-source-label">
-          <label style="display: flex; align-items: center; gap: 6px;">
+          <label class="check-row">
             <input type="radio" name="compute-source" id="cs-browser" value="browser" checked />
-            <span data-i18n="cs.browser">Browser (in-page workers)</span>
+            <span data-i18n="cs.browser">Neste aparelho</span>
           </label>
-          <label style="display: flex; align-items: center; gap: 6px;">
+          <label class="check-row">
             <input type="radio" name="compute-source" id="cs-localhost" value="localhost" />
-            <span data-i18n="cs.localhost">Localhost (native Rust)</span>
+            <span data-i18n="cs.localhost">Num servidor no meu computador</span>
           </label>
-          <label style="display: flex; align-items: center; gap: 6px;">
+          <label class="check-row">
             <input type="radio" name="compute-source" id="cs-cloud" value="cloud" />
-            <span data-i18n="cs.cloud">Cloud (orchestrated VM)</span>
+            <span data-i18n="cs.cloud">Na nuvem do coletivo</span>
           </label>
         </div>
         <div id="localhost-extra" style="display: none;">
-          <label data-i18n="param.backend_url">Backend URL</label>
+          <label data-i18n="param.backend_url">URL do servidor de cálculo</label>
           <input type="text" id="backend-url" value="http://127.0.0.1:8077" spellcheck="false" />
         </div>
         <div id="cloud-extra" style="display: none;">
-          <label data-i18n="param.orchestrator_url">Orchestrator URL</label>
+          <label data-i18n="param.orchestrator_url">URL do orquestrador</label>
           <!-- URL .run.app estável do serviço (determinística por projeto+serviço);
                orch.simujaules.pedalhidrografi.co ainda NÃO existe (ver CSP). -->
           <input type="text" id="orchestrator-url" value="https://simu-orchestrator-lrrinyjwxq-rj.a.run.app" spellcheck="false" />
-          <label data-i18n="param.cloud_token" style="margin-top: 6px;">Cloud password</label>
+          <label data-i18n="param.cloud_token" style="margin-top: 6px;">Senha da nuvem</label>
           <input type="password" id="cloud-token" autocomplete="off" spellcheck="false" />
           <label data-i18n="cloud.machine" style="margin-top: 6px;" title="Preços de referência on-demand em southamerica-east1 (jul/2026, ~R$5,50/US$). A VM roda em modo spot, tipicamente 60–90% mais barato; o valor varia. Aplicado ao criar/religar a VM — uma VM já ligada mantém o tamanho até o próximo stop.">Máquina da nuvem</label>
           <select id="cloud-machine" title="Preços de referência on-demand em southamerica-east1 (jul/2026). A VM roda em modo spot, tipicamente 60–90% mais barato.">
@@ -1476,42 +1676,44 @@
             <option value="n2-standard-32" data-i18n="cloud.m32">32 vCPUs · 128 GB — ~R$ 12/h</option>
             <option value="n2-standard-128" data-i18n="cloud.m128">128 vCPUs · 512 GB — ~R$ 48/h</option>
           </select>
-          <label style="display: flex; align-items: center; gap: 6px; margin-top: 6px;">
+          <label class="check-row">
             <input type="checkbox" id="cloud-keep-warm" />
             <span data-i18n="cloud.keep_warm">Manter VM ligada entre cálculos</span>
           </label>
-          <label style="display: flex; align-items: center; gap: 6px; margin-top: 6px;">
+          <label class="check-row">
             <input type="checkbox" id="cloud-no-fallback" />
             <span data-i18n="cloud.no_fallback">Falhar em vez de cair pro navegador</span>
           </label>
           <button id="cloud-stop-now" type="button" data-i18n="cloud.stop_now"
-                  style="margin-top: 6px; font-size: 11px; padding: 3px 8px;">Desligar VM agora</button>
-          <div id="cloud-vm-status" style="font-size: 10px; color: var(--muted); margin-top: 3px;"></div>
-          <div id="cloud-transfer" style="font-size: 10px; color: var(--muted); margin-top: 3px;"></div>
+                  class="secondary" style="margin-top: 6px;">Desligar VM agora</button>
+          <div id="cloud-vm-status" class="hint"></div>
+          <div id="cloud-transfer" class="hint"></div>
         </div>
-        <label data-i18n="param.max_workers" style="margin-top: 8px;">Max compute workers (0 = auto)</label>
+        <label data-i18n="param.max_workers" style="margin-top: 8px;">Máx. de workers de cálculo (0 = auto)</label>
         <input type="number" id="max-workers" value="0" min="0" max="64" step="1" />
-        <label style="display: flex; align-items: center; gap: 6px; margin-top: 6px;">
+        <label class="check-row">
           <input type="checkbox" id="use-wasm" checked />
-          <span data-i18n="param.use_wasm">WebAssembly engine in the workers (faster)</span>
+          <span data-i18n="param.use_wasm">Motor WebAssembly nos workers (mais rápido)</span>
         </label>
       </details>
       </details>
 
-      <!-- #run-slot marks where the sheet controller puts Compute back when the
-           viewport returns to desktop width. -->
-      <div id="run-slot">
-      <button id="run" data-i18n="btn.compute" disabled>Compute</button>
-      <div id="time-estimate" style="font-size: 10px; color: var(--muted); margin-top: 3px; text-align: center;"></div>
-      </div>
-
-      <details class="group-parent" id="result-group" style="margin-top: 8px;">
-        <summary data-i18n="group.result">3. Resultados</summary>
+      <details class="group-parent" id="result-group">
+        <summary><span data-i18n="group.result">3. Resultado</span></summary>
 
         <!-- 3A. Statistics -->
         <details class="group" id="result-stats-group" open>
-          <summary data-i18n="group.result_stats">3A. Estatísticas</summary>
-          <div class="meta" id="result-meta" data-i18n="result.empty">—</div>
+          <summary><span data-i18n="group.result_stats">3A. Resumo</span></summary>
+          <div class="result-lead" id="result-lead" hidden></div>
+          <div class="meta" id="result-meta" data-i18n="result.empty_hint">Ainda não há resultado. Marque a partida no mapa e toque em Calcular.</div>
+          <details class="tech" id="result-tech" hidden>
+            <summary data-i18n="stats.tech">Detalhes técnicos</summary>
+            <div class="meta" id="result-tech-body"></div>
+          </details>
+          <div class="row" id="share-row" style="margin-top: 6px;" hidden>
+            <button type="button" class="secondary" id="share-image" data-i18n="share.image">Compartilhar imagem</button>
+            <button type="button" class="secondary" id="share-link" data-i18n="share.link">Copiar link</button>
+          </div>
         </details>
 
         <!-- 3B. Accessibility KPIs — shown only after a density run that
@@ -1519,57 +1721,339 @@
              The threshold inputs re-evaluate from the cached matrix live; they
              never trigger a recompute (same rule as the style knobs). Defaults
              are the 300 kJ initiative's targets: ≥1M people within 200 kJ and
-             ≥80% of the population within 600 kJ. -->
+             ≥80% of the population within 600 kJ — the first one scaled down
+             to the area when it holds fewer than 4 million (app/kpi.js). -->
         <details class="group" id="kpi-group" open style="display: none;">
-          <summary data-i18n="group.kpi">3B. Acessibilidade (KPIs 300 kJ)</summary>
-          <div class="meta" data-i18n="kpi.intro" style="margin-bottom: 6px;">—</div>
-          <table class="kv-table" role="presentation">
-            <tr><td class="kv-key"><label for="kpi-ek" data-i18n="kpi.ek">E₁ (kJ)</label></td>
-                <td class="kv-val"><input type="number" id="kpi-ek" value="200" step="any" min="0" /></td></tr>
-            <tr><td class="kv-key"><label for="kpi-k" data-i18n="kpi.k">pessoas alcançáveis ≥</label></td>
-                <td class="kv-val"><input type="number" id="kpi-k" value="1000000" step="any" min="0" /></td></tr>
-            <tr><td class="kv-key"><label for="kpi-ej" data-i18n="kpi.ej">E₂ (kJ)</label></td>
-                <td class="kv-val"><input type="number" id="kpi-ej" value="600" step="any" min="0" /></td></tr>
-            <tr><td class="kv-key"><label for="kpi-j" data-i18n="kpi.j">% da população ≥</label></td>
-                <td class="kv-val"><input type="number" id="kpi-j" value="80" step="any" min="0" max="100" /></td></tr>
-            <tr><td class="kv-key"><label for="kpi-pop" id="kpi-pop-label" data-i18n="kpi.pop">população total M</label></td>
-                <td class="kv-val"><input type="number" id="kpi-pop" value="" step="any" min="0" placeholder="—" /></td></tr>
+          <summary><span data-i18n="group.kpi">3B. Quem alcança quem</span></summary>
+          <!-- Each result is a sentence; its numbers are the editable fields. -->
+          <p class="kpi-sentence">
+            <span data-i18n="kpi.s.within">Com até</span>
+            <input type="number" id="kpi-ek" value="200" step="any" min="0" data-i18n-aria="kpi.ek" />
+            <span data-i18n="kpi.s.kj">kJ,</span>
+            <span class="kpi-out" id="kpi-out1">—</span>
+            <span data-i18n="kpi.s.reach">das pessoas alcançam pelo menos</span>
+            <input type="number" id="kpi-k" class="kpi-wide" value="1000000" step="any" min="0" data-auto="1" data-i18n-aria="kpi.k" />
+            <span data-i18n="kpi.s1.others">outras.</span>
+          </p>
+          <div class="meta kpi-note" id="kpi-pop-note" hidden></div>
+          <p class="kpi-sentence">
+            <span data-i18n="kpi.s.within">Com até</span>
+            <input type="number" id="kpi-ej" value="600" step="any" min="0" data-i18n-aria="kpi.ej" />
+            <span data-i18n="kpi.s.kj">kJ,</span>
+            <span class="kpi-out" id="kpi-out2">—</span>
+            <span data-i18n="kpi.s.reach">das pessoas alcançam pelo menos</span>
+            <input type="number" id="kpi-j" value="80" step="any" min="0" max="100" data-i18n-aria="kpi.j" />
+            <span data-i18n="kpi.s2.others">% das outras.</span>
+          </p>
+          <div class="kpi-pop-row">
+            <label for="kpi-pop" id="kpi-pop-label" data-i18n="kpi.pop">Pessoas neste recorte</label>
+            <input type="number" id="kpi-pop" value="" step="any" min="0" placeholder="—" />
+          </div>
+          <!-- Compare runs (v86): the same two lines on free terrain, the share
+               of the terrain's reach the streets deliver, and the trips only
+               the terrain allows. -->
+          <div class="meta" id="kpi-terrain" style="margin-top: 4px; display: none;"></div>
+          <div class="meta" id="kpi-meta" style="color: var(--muted);"></div>
+          <div class="meta" id="kpi-warn" style="color: #ffb86b; display: none;"></div>
+          <details class="tech">
+            <summary data-i18n="kpi.more">Como funciona e ajuste fino</summary>
+            <div class="meta" data-i18n="kpi.intro" style="margin: 6px 0;">Cada ponto de referência representa uma parte igual das pessoas da área. As frases acima leem a tabela de energia entre todos os pares de pontos do último cálculo de densidade — mudar os números refaz a conta na hora, sem calcular de novo.</div>
             <!-- Grid-bias correction (docs/grid-connectivity-sensitivity §10):
                  inflates the two thresholds by c (equivalent to deflating the
                  grid's overestimated energies). 1.00 = off (the default,
                  conservative-floor semantics). Measured c* ≈ 1.09–1.12 on the
                  SP DTM at 8 directions; unnecessary when the run already used
                  ≥16 move directions. -->
-            <tr><td class="kv-key"><label for="kpi-corr" data-i18n="kpi.corr">correção de grade ×c</label></td>
-                <td class="kv-val"><input type="number" id="kpi-corr" value="1.00" step="0.01" min="1" max="1.5" data-i18n-title="kpi.corr.title" /></td></tr>
-          </table>
-          <div class="meta" id="kpi-out1" style="margin-top: 6px;">—</div>
-          <div class="meta" id="kpi-out2">—</div>
-          <!-- Compare runs (v86): the same KPIs on free terrain, the share of
-               the terrain's reach the network delivers, and the trips only
-               the terrain allows. -->
-          <div class="meta" id="kpi-terrain" style="margin-top: 4px; display: none;"></div>
-          <div class="meta" id="kpi-meta" style="color: var(--muted);"></div>
-          <div class="meta" id="kpi-warn" style="color: #ffb86b; display: none;"></div>
-          <button type="button" class="secondary" id="kpi-export-csv" data-i18n="btn.kpi_csv" style="margin-top: 4px;">Export per-reference CSV</button>
-          <button type="button" class="secondary" id="kpi-export-matrix" data-i18n="btn.kpi_matrix_csv" style="margin-top: 4px;">Export matrix CSV</button>
+            <div class="kpi-pop-row">
+              <label for="kpi-corr" data-i18n="kpi.corr" data-i18n-title="kpi.corr.title">correção da grade ×</label>
+              <input type="number" id="kpi-corr" value="1.00" step="0.01" min="1" max="1.5" data-i18n-title="kpi.corr.title" />
+            </div>
+          </details>
+          <button type="button" class="secondary" id="kpi-export-csv" data-i18n="btn.kpi_csv" style="margin-top: 4px;">Exportar uma linha por ponto (CSV)</button>
+          <button type="button" class="secondary" id="kpi-export-matrix" data-i18n="btn.kpi_matrix_csv" style="margin-top: 4px;">Exportar a tabela de energia (CSV)</button>
+        </details>
+
+        <!-- 3C. Trajectory density (min/max here are the PASSES density bounds).
+             Shown only once a run produced passes (JS toggles #passes-row). -->
+        <details class="group" id="passes-row" style="display: none;">
+          <summary data-i18n="group.result_density">3C. Densidade de trajetos</summary>
+
+          <!-- Shown only when the run carried the pair-flow option (v86): which
+               field the passes layer — and the 3C.c segment search — shows. -->
+          <div id="passes-source-row" style="display: none; margin-bottom: 6px;">
+            <label for="passes-source" data-i18n="psrc.label">O que mostrar (densidade e busca de trechos)</label>
+            <select id="passes-source">
+              <option value="all"    data-i18n="psrc.all">todos os trajetos (densidade)</option>
+              <option value="pairs"  data-i18n="psrc.pairs">viagens dentro do limite de energia (importância)</option>
+              <option value="terrain" data-i18n="psrc.terrain">viagens dentro do limite de energia — pelo terreno livre</option>
+              <option value="latent" data-i18n="psrc.latent">demanda latente (só o terreno permite)</option>
+            </select>
+            <div class="meta" id="pairflow-meta" style="margin-top: 3px;"></div>
+          </div>
+
+          <!-- 3C.a. Density on the vector NETWORK. Holds the PRIMARY tweaks
+               (#passes-primary) whenever the displayed channel is the network
+               (constrained / difference). For a terrain-only run rerenderCachedResult
+               moves #passes-primary into 3C.b instead and hides this group. -->
+          <details class="group" id="result-density-net-group" open>
+            <summary data-i18n="group.result_density_net">3C.a. Densidade nas ruas</summary>
+            <div id="density-net-body">
+              <div id="passes-primary">
+                <div class="row">
+                  <div>
+                    <label data-i18n="vmin.passes">min (auto = p10)</label>
+                    <input type="number" id="passes-vmin" placeholder="p10" step="any" />
+                  </div>
+                  <div>
+                    <label data-i18n="vmax.passes">max (auto = p90)</label>
+                    <input type="number" id="passes-vmax" placeholder="p90" step="any" />
+                  </div>
+                </div>
+                <div class="row">
+                  <div>
+                    <label data-i18n="passes.gamma">γ gama (1 = sem mudança)</label>
+                    <input type="number" id="passes-gamma" value="1" min="0.01" step="0.05" />
+                  </div>
+                  <div>
+                    <label data-i18n="passes.mean_window">filtro média N</label>
+                    <input type="number" id="passes-mean-window" value="5" min="1" max="200" step="1" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <!-- 3C.b. Density on the TERRAIN. Hosts #passes-primary for a
+               terrain-only run; in the difference view it instead shows the
+               green B-channel overrides (#passes-dual-row, blank = inherit A). -->
+          <details class="group" id="result-density-terrain-group" open style="display: none;">
+            <summary data-i18n="group.result_density_terrain">3C.b. Densidade no terreno livre</summary>
+            <div id="density-terrain-body">
+              <div id="passes-dual-row" style="display: none;">
+                <div class="row">
+                  <div><label>min</label><input type="number" id="passes-vmin-b" placeholder="=" step="any" /></div>
+                  <div><label>max</label><input type="number" id="passes-vmax-b" placeholder="=" step="any" /></div>
+                </div>
+                <div class="row">
+                  <div><label>γ</label><input type="number" id="passes-gamma-b" placeholder="=" min="0.01" step="0.05" /></div>
+                  <div><label>N</label><input type="number" id="passes-mean-window-b" placeholder="=" min="1" max="200" step="1" /></div>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <label data-i18n="passes.blend">Blend</label>
+          <select id="passes-blend">
+            <option value="plus-lighter" data-i18n="blend.add">soma de cores (plus-lighter)</option>
+            <!-- Soma de DADOS, não de cores: A+B célula a célula, pintada numa
+                 paleta só — escala honesta, sem o basemap entrar na soma. Na
+                 vista de diferença soma os dois cenários; fora dela é o campo
+                 único em composição normal; no modo grafo (vetor+raster) não
+                 há soma de dados possível — compõe normal. -->
+            <option value="sum-data"     data-i18n="blend.sum_data">soma de dados (A+B numa paleta)</option>
+            <option value="normal"       data-i18n="blend.normal">normal</option>
+            <option value="screen"       data-i18n="blend.screen">screen</option>
+            <option value="multiply"     data-i18n="blend.multiply">multiply</option>
+            <option value="overlay"      data-i18n="blend.overlay">overlay</option>
+            <option value="energy"       data-i18n="blend.energy">cor da energia (passagens = opacidade)</option>
+          </select>
+
+          <!-- 3C.c. Max-density segment: post-hoc layered DP over the computed
+               passes/density field (energy-worker.js kind "maxseg"). Analysis/
+               display only — never recomputes the field. -->
+          <details class="group" id="maxseg-group">
+            <summary data-i18n="group.result_maxseg">3C.c. Trecho que mais gente usaria</summary>
+            <!-- The question first; its one number is the field. -->
+            <p class="kpi-sentence">
+              <span data-i18n="maxseg.q.a">Qual trecho de</span>
+              <input type="number" id="maxseg-len" value="20" min="0.5" step="any" data-i18n-aria="maxseg.len" />
+              <span data-i18n="maxseg.q.b">km mais gente usaria?</span>
+            </p>
+            <button type="button" class="secondary" id="maxseg-run" data-i18n="btn.maxseg_run" style="margin-top: 4px;">Buscar o trecho</button>
+            <button type="button" class="secondary" id="maxseg-clear" data-i18n="btn.maxseg_clear" style="margin-top: 4px; display: none;">Remover os trechos</button>
+            <div class="meta" id="maxseg-meta" style="margin-top: 4px;">—</div>
+            <details class="tech" id="maxseg-options">
+              <summary data-i18n="maxseg.options">Ajustes da busca</summary>
+            <div class="row">
+              <div>
+                <label for="maxseg-nseg" data-i18n="maxseg.nseg" data-i18n-title="maxseg.nseg.title">quantos trechos</label>
+                <input type="number" id="maxseg-nseg" value="1" min="1" max="100" step="1" data-i18n-title="maxseg.nseg.title" />
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <label for="maxseg-lookback" data-i18n="maxseg.lookback" data-i18n-title="maxseg.lookback.title">janela anti-ida-e-volta local (km)</label>
+                <input type="number" id="maxseg-lookback" placeholder="auto" min="0" step="any" data-i18n-title="maxseg.lookback.title" />
+              </div>
+              <!-- Geographic diversity between consecutive segments (v89): the
+                   SEARCH weighs the density by distance to the nearest segment
+                   already found ÷ this spacing (capped at 1). 0 = off. -->
+              <div>
+                <label for="maxseg-spacing" data-i18n="maxseg.spacing" data-i18n-title="maxseg.spacing.title">espaçamento entre os trechos (km)</label>
+                <input type="number" id="maxseg-spacing" value="0" min="0" step="any" data-i18n-title="maxseg.spacing.title" />
+              </div>
+            </div>
+            <!-- v91: the block the field is averaged over before the search
+                 (blank = automatic), and the search effort (× the base number
+                 of seeds; more is never worse by the search's own score). -->
+            <div class="row">
+              <div>
+                <label for="maxseg-cell" data-i18n="maxseg.cell" data-i18n-title="maxseg.cell.title">célula da busca (m)</label>
+                <input type="number" id="maxseg-cell" placeholder="auto" min="0" step="any" data-i18n-title="maxseg.cell.title" />
+              </div>
+              <div>
+                <label for="maxseg-effort" data-i18n="maxseg.effort" data-i18n-title="maxseg.effort.title">esforço da busca</label>
+                <select id="maxseg-effort" data-i18n-title="maxseg.effort.title">
+                  <option value="1" data-i18n="maxseg.effort.1" selected>1× (padrão)</option>
+                  <option value="2">2×</option>
+                  <option value="4">4×</option>
+                  <option value="8">8×</option>
+                </select>
+              </div>
+            </div>
+            <!-- Shape knobs: multiplicative penalties in the SEARCH scoring only —
+                 the displayed sum is always the drawn line's own raw integral. -->
+            <div class="row">
+              <div>
+                <label for="maxseg-turn" data-i18n="maxseg.turn" data-i18n-title="maxseg.turn.title">suavidade de curvas (expoente)</label>
+                <input type="number" id="maxseg-turn" value="0.5" min="0" max="4" step="0.1" data-i18n-title="maxseg.turn.title" />
+              </div>
+              <div>
+                <label for="maxseg-elong" data-i18n="maxseg.elong" data-i18n-title="maxseg.elong.title">retidão / anti-ida-e-volta (expoente)</label>
+                <input type="number" id="maxseg-elong" value="0.5" min="0" max="4" step="0.1" data-i18n-title="maxseg.elong.title" />
+              </div>
+            </div>
+            <label for="maxseg-colormap" data-i18n="maxseg.cmap" data-i18n-title="maxseg.cmap.title">paleta (densidade relativa ao campo)</label>
+            <select id="maxseg-colormap" data-i18n-title="maxseg.cmap.title"></select>
+            </details>
+            <details class="tech">
+              <summary data-i18n="maxseg.how">Como funciona</summary>
+              <div class="meta" data-i18n="maxseg.hint" style="margin: 6px 0;">Procura uma linha contínua, que não cruza a si mesma, com cerca do comprimento pedido e que junte a maior soma de densidade do último cálculo. É uma busca por tentativas (várias partidas, cada uma avançando para onde há mais densidade), numa grade de médias por bloco — a “célula da busca”, automática ou do tamanho que você pedir. O melhor trecho possível não é garantido, mas cada linha traz um piso comprovado (“garante ≥ X% do máximo possível”). A busca usa o que está escolhido em “O que mostrar” (3C): com as viagens entre os pontos, escolha “viagens dentro do limite de energia” para os trechos mais importantes ou “demanda latente” para onde uma ligação nova serviria mais viagens.</div>
+            </details>
+          </details>
+        </details>
+
+        <!-- 3D. Colours and legend — the palette, its range and what the colours mean. -->
+        <details class="group" id="result-legend-group">
+          <summary><span data-i18n="group.result_legend">3D. Cores e legenda</span><span class="group-sum" id="sum-legend"></span></summary>
+          <div class="legend" style="margin-top: 4px;">
+            <div class="swatch"></div>
+            <div class="legend-ticks">
+              <span class="v" id="legend-lo">0</span>
+              <span class="v" id="legend-mid">—</span>
+              <span class="v" id="legend-hi">—</span>
+            </div>
+            <div class="hint legend-cap" id="legend-cap" data-i18n="legend.cap_from">kJ para ir de A até cada lugar</div>
+          </div>
+          <div id="result-energy-group">
+        <label data-i18n="param.field_cmap">Colormap do campo</label>
+        <select id="colormap"></select>
+        <div class="layer-block">
+          <!-- Shown only when a compare run produced both scenarios. -->
+          <div id="energy-source-row" style="display: none;">
+            <label data-i18n="layer.energy_source">Cenário exibido (energia e passagens)</label>
+            <select id="energy-source">
+              <option value="constrained"   data-i18n="esrc.constrained">só pelas ruas</option>
+              <option value="unconstrained" data-i18n="esrc.unconstrained">terreno livre</option>
+              <option value="difference"    data-i18n="esrc.difference">diferença (quanto as ruas custam a mais)</option>
+            </select>
+          </div>
+          <div class="row">
+            <div>
+              <label data-i18n="vmin.label">min (auto = p1)</label>
+              <input type="number" id="vmin" placeholder="auto" step="any" />
+            </div>
+            <div>
+              <label data-i18n="vmax.label">max (auto = p80)</label>
+              <input type="number" id="vmax" placeholder="auto" step="any" />
+            </div>
+          </div>
+        </div>
+          </div>
+          <div class="row" style="margin-top: 6px;">
+            <button type="button" id="refresh-style" class="secondary" data-i18n="btn.refresh_style">Aplicar</button>
+            <button type="button" class="secondary" id="range-reset" data-i18n="btn.range_reset">Voltar ao automático</button>
+          </div>
         </details>
       </details>
 
+      <details class="group" id="io-group">
+        <summary><span data-i18n="group.io">Arquivos: importar e exportar</span></summary>
+        <div class="hint" data-i18n="bundle.reload_hint" style="margin-bottom: 3px;">Restaurar pacote (.zip) ou .jsonld:</div>
+        <input type="file" id="bundle-file" accept=".zip,.jsonld,.json" data-i18n-aria="aria.bundle_file" />
+        <button type="button" class="secondary" id="download-bundle" data-i18n="btn.download_bundle" style="margin-top: 5px;">Baixar pacote (.zip)</button>
+        <button type="button" class="secondary" id="export-rendered" data-i18n="btn.export_rendered" style="margin-top: 4px;">Exportar imagens renderizadas (.zip)</button>
+        <div class="hint" data-i18n="config.hint" style="margin-top: 8px;">Configuração (todos os controles):</div>
+        <div class="row" style="margin-top: 3px;">
+          <button type="button" class="secondary" id="config-export" data-i18n="config.export">Exportar config</button>
+          <button type="button" class="secondary" id="config-import-btn" data-i18n="config.import">Importar config</button>
+        </div>
+        <input type="file" id="config-file" accept=".json,.jsonld" style="display: none;" />
+        <button type="button" class="secondary" id="config-reset" data-i18n="config.reset" style="margin-top: 4px;">Restaurar padrões</button>
+        <div class="hint" data-i18n="io.inputs_hint" style="margin-top: 8px;">Dados de entrada (terreno, ruas, água e pontes — 1A a 1D), no mesmo formato na ida e na volta:</div>
+        <div class="row" style="margin-top: 3px;">
+          <button type="button" class="secondary" id="export-dem" data-i18n="io.export_dem">Exportar terreno (.tif)</button>
+          <button type="button" class="secondary" id="import-dem" data-i18n="io.import_dem">Importar terreno (.tif)</button>
+        </div>
+        <div class="row" style="margin-top: 3px;">
+          <button type="button" class="secondary" id="export-network" data-i18n="io.export_network">Exportar ruas (.gpkg)</button>
+          <button type="button" class="secondary" id="import-network" data-i18n="io.import_network">Importar ruas (.gpkg)</button>
+        </div>
+        <div class="row" style="margin-top: 3px;">
+          <button type="button" class="secondary" id="export-mask" data-i18n="io.export_mask">Exportar máscara (.tif)</button>
+          <button type="button" class="secondary" id="import-mask" data-i18n="io.import_mask">Importar máscara (.tif)</button>
+        </div>
+        <div class="row" style="margin-top: 3px;">
+          <button type="button" class="secondary" id="export-bridges" data-i18n="io.export_bridges">Exportar pontes (.gpkg)</button>
+          <button type="button" class="secondary" id="import-bridges" data-i18n="io.import_bridges">Importar pontes (.gpkg)</button>
+        </div>
+        <input type="file" id="io-dem-file" accept=".tif,.tiff" style="display: none;" />
+        <input type="file" id="io-network-file" accept=".gpkg" style="display: none;" />
+        <input type="file" id="io-mask-file" accept=".tif,.tiff" style="display: none;" />
+        <input type="file" id="io-bridges-file" accept=".gpkg" style="display: none;" />
+      </details>
       </div><!-- /.panel-cols -->
+      <!-- Calcular is pinned to the bottom of the sidebar (sticky) — it used to
+           sit between groups 2 and 3, a scroll away from the first tap. The
+           sheet controller still MOVES #run + #time-estimate into the phone
+           sheet's head and back here. -->
+      <div id="run-slot">
+      <button id="run" data-i18n="btn.compute" disabled>Calcular</button>
+      <div id="time-estimate" class="run-note" aria-live="polite"></div>
+      </div>
       </div><!-- /.panel-body -->
     </aside>
-    <div id="sidebar-resizer" data-i18n-title="resizer.title" title="Drag to set 1–4 columns" aria-hidden="true"></div>
+    <div id="sidebar-resizer" data-i18n-title="resizer.title" title="Arraste para 1–4 colunas (duplo-clique alterna)" aria-hidden="true"></div>
     <div id="map"></div>
     <!-- Floating compute feedback (progress bar + status/log) over the map, so
          it stays visible regardless of the sidebar column layout / collapse.
          Shown only while there's a message or active progress (see inline JS). -->
+    <!-- First visit only (app/guide.js): what this is, and one button that
+         loads the 2 MB example, marks a start and computes. -->
+    <section id="welcome-card" class="welcome-card" aria-labelledby="welcome-title" hidden>
+      <h2 id="welcome-title" data-i18n="welcome.title">Quanta energia custa pedalar até lá?</h2>
+      <p data-i18n="welcome.lead">O Simujaules pinta o mapa com o esforço, em quilojoules (kJ), de pedalar de um ponto a todos os outros. Subir custa; descer devolve um pouco.</p>
+      <button type="button" id="welcome-try" class="welcome-primary">
+        <span data-i18n="welcome.try">Ver um exemplo</span>
+        <span class="ex-tag" data-i18n="welcome.try_tag">Água Preta, São Paulo · ~2 MB</span>
+      </button>
+      <button type="button" id="welcome-own" class="secondary" data-i18n="welcome.own">Começar com o meu terreno</button>
+      <p class="welcome-foot" data-i18n="welcome.foot">O cálculo roda no seu aparelho.</p>
+    </section>
+    <!-- The legend ON the map (app/legend.js): what the colours mean, and — on
+         a pointer device — the energy under the cursor. -->
+    <div id="map-legend" class="map-legend" hidden>
+      <div class="map-legend-cap" id="map-legend-cap"></div>
+      <div class="map-legend-bar swatch"></div>
+      <div class="map-legend-ticks"><span id="map-legend-lo"></span><span id="map-legend-hi"></span></div>
+      <div class="map-legend-read" id="map-legend-read" aria-live="off"></div>
+    </div>
     <div id="status-float" aria-hidden="true">
       <div class="sf-body">
         <div class="progress" id="progress"><div class="bar"></div></div>
         <div id="status" role="status" aria-live="polite" aria-atomic="true"></div>
       </div>
-      <button type="button" id="status-float-close" class="status-float-close" data-i18n-aria="status.dismiss" data-i18n-title="status.dismiss" title="Dismiss">×</button>
+      <button type="button" id="status-float-close" class="status-float-close" data-i18n-aria="status.dismiss" data-i18n-title="status.dismiss" title="Dispensar">×</button>
     </div>
   </div>
 
@@ -1958,34 +2442,70 @@
     <div class="modal">
       <button type="button" class="modal-close" id="help-close" data-i18n-aria="modal.close">×</button>
       <h2 id="help-modal-title" data-i18n="help.modal_title" style="margin: 0 0 16px; font-size: 16px;">Simulador bici-geo-energético</h2>
+      <div class="help-intro">
+        <svg class="help-pic" viewBox="0 0 320 150" role="img" aria-label="Desenho: faixas de energia em volta da partida A e uma rota até a chegada B" data-i18n-aria="help.pic.alt">
+          <rect width="320" height="150" fill="#0f1115"/>
+          <ellipse cx="96" cy="86" rx="190" ry="118" fill="#fccd3b"/>
+          <ellipse cx="96" cy="86" rx="150" ry="92" fill="#f88847"/>
+          <ellipse cx="96" cy="86" rx="112" ry="68" fill="#e83370"/>
+          <ellipse cx="96" cy="86" rx="76" ry="46" fill="#9d0a8c"/>
+          <ellipse cx="96" cy="86" rx="42" ry="25" fill="#2d1a8a"/>
+          <path d="M96 86 C 128 62, 158 112, 198 80 S 246 52, 262 44" fill="none" stroke="#000" stroke-width="7" stroke-linecap="round"/>
+          <path d="M96 86 C 128 62, 158 112, 198 80 S 246 52, 262 44" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/>
+          <circle cx="96" cy="86" r="12" fill="#fff" stroke="#000" stroke-width="2"/>
+          <text x="96" y="91" text-anchor="middle" font-size="13" font-weight="700" font-family="ui-monospace, monospace" fill="#000">A</text>
+          <circle cx="262" cy="44" r="12" fill="#fff" stroke="#000" stroke-width="2"/>
+          <text x="262" y="49" text-anchor="middle" font-size="13" font-weight="700" font-family="ui-monospace, monospace" fill="#000">B</text>
+        </svg>
+        <div class="help-intro-text">
+          <p data-i18n="help.intro.1">O Simujaules calcula quanta energia (em kJ) uma pessoa de bicicleta gasta para ir de um ponto a outro, contando as subidas e as descidas do terreno.</p>
+          <p data-i18n="help.intro.2">Marque uma partida no mapa e veja até onde cada quantidade de energia leva; marque também a chegada para ver a rota que gasta menos.</p>
+          <p data-i18n="help.intro.3">Com vários pontos de partida, o mapa mostra por onde passaria mais gente — os corredores que o relevo favorece.</p>
+          <button type="button" id="help-try-example" data-i18n="help.try_example">Experimentar o exemplo</button>
+        </div>
+      </div>
+      <p class="help-ref-lead" data-i18n="help.ref_lead">Abaixo, a referência completa — abra o assunto que interessa.</p>
       <div class="modal-pages">
         <div class="modal-page">
-          <h3 data-i18n="help.usage_heading">Como usar</h3>
+          <h3 data-i18n="help.usage_heading">Passo a passo</h3>
 
-          <h4 data-i18n="help.h.load_dem">1 · Carregar um DEM</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.load_dem">Carregar um terreno</summary>
           <p data-i18n-html="help.p.load_dem"></p>
+          </details>
 
-          <h4 data-i18n="help.h.impassable">1c · Máscara de barreira</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.impassable">Água e barreiras</summary>
           <p data-i18n-html="help.p.impassable"></p>
+          </details>
 
-          <h4 data-i18n="help.h.bridges">1d · Pontes e túneis</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.bridges">Pontes e túneis</summary>
           <p data-i18n-html="help.p.bridges"></p>
+          </details>
 
-          <h4 data-i18n="help.h.points">2 · Marcar pontos</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.points">Marcar a partida e a chegada</summary>
           <p data-i18n-html="help.p.points"></p>
           <p data-i18n-html="help.p.density_pts"></p>
+          </details>
 
-          <h4 data-i18n="help.h.params">3 · Parâmetros</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.params">Parâmetros</summary>
           <p data-i18n-html="help.p.params"></p>
           <p data-i18n-html="help.p.budget_mode"></p>
+          </details>
 
-          <h4 data-i18n="help.h.compute">4 · Computar</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.compute">Calcular</summary>
           <p data-i18n-html="help.p.compute"></p>
           <p data-i18n-html="help.p.backend"></p>
           <p data-i18n-html="help.p.workers"></p>
           <p data-i18n-html="help.p.wasm"></p>
+          </details>
 
-          <h4 data-i18n="help.h.viz">5 · Visualização</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.viz">Visualização</summary>
           <p data-i18n-html="help.p.viz"></p>
           <p data-i18n-html="help.p.energy_range"></p>
           <p data-i18n-html="help.p.passes_blend"></p>
@@ -1993,71 +2513,100 @@
           <p data-i18n-html="help.p.passes_dual"></p>
           <p data-i18n-html="help.p.relief"></p>
           <p data-i18n-html="help.p.tiles"></p>
+          </details>
 
-          <h4 data-i18n="help.h.bundle">6 · Salvar / restaurar</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.bundle">Salvar / restaurar</summary>
           <p data-i18n-html="help.p.bundle"></p>
           <p data-i18n-html="help.p.io_group"></p>
+          </details>
         </div>
 
         <div class="modal-page">
-          <h3 data-i18n="help.theory_heading">O que estamos fazendo</h3>
+          <h3 data-i18n="help.theory_heading">Como o cálculo funciona</h3>
 
-          <h4 data-i18n="help.h.cost">Modelo de custo assimétrico</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.cost">Modelo de custo assimétrico</summary>
           <p data-i18n-html="help.p.cost"></p>
           <div class="formula" data-i18n="help.formula"></div>
           <p data-i18n-html="help.p.cost_extra"></p>
           <p data-i18n-html="help.p.cost_resolution"></p>
+          </details>
 
-          <h4 data-i18n="help.h.field">Campo de energia</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.field">Campo de energia</summary>
           <p data-i18n-html="help.p.field"></p>
+          </details>
 
-          <h4 data-i18n="help.h.modes">Modos</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.modes">Modos</summary>
           <p data-i18n-html="help.p.modes"></p>
+          </details>
 
-          <h4 data-i18n="help.h.passes">Contagem de passagens</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.passes">Contagem de passagens</summary>
           <p data-i18n-html="help.p.passes"></p>
+          </details>
 
-          <h4 data-i18n="help.h.topn">Top-N rotas</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.topn">Top-N rotas</summary>
           <p data-i18n-html="help.p.topn"></p>
+          </details>
 
-          <h4 data-i18n="help.h.density">Densidade multi-referência</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.density">Densidade a partir de vários pontos de referência</summary>
           <p data-i18n-html="help.p.density"></p>
           <p data-i18n-html="help.p.sampling"></p>
           <p data-i18n-html="help.p.ref_file"></p>
           <p data-i18n-html="help.p.ref_direction"></p>
+          </details>
 
-          <h4 data-i18n="help.h.maxseg">Segmento de densidade máxima</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.maxseg">Trecho que mais gente usaria (segmento de densidade máxima)</summary>
           <p data-i18n-html="help.p.maxseg"></p>
+          </details>
 
-          <h4 data-i18n="help.h.pairflow">Segmentos de importância e intervenções (fluxo par-a-par)</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.pairflow">Viagens entre os pontos: trechos importantes e ligações que faltam (fluxo par-a-par)</summary>
           <p data-i18n-html="help.p.pairflow"></p>
           <p data-i18n-html="help.p.pairflow_latent"></p>
+          </details>
 
-          <h4 data-i18n="help.h.network">Restrição por rede vetorial (.gpkg)</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.network">Calcular só pelas ruas (arquivo .gpkg ou OpenStreetMap)</summary>
           <p data-i18n-html="help.p.network"></p>
           <p data-i18n-html="help.p.network_extra"></p>
           <p data-i18n-html="help.p.network_osm"></p>
+          </details>
 
-          <h4 data-i18n="help.h.graph">Grafo da rede (seguir os vetores)</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.graph">Seguir o traçado exato das ruas (grafo)</summary>
           <p data-i18n-html="help.p.graph"></p>
+          </details>
 
-          <h4 data-i18n="help.h.interp">Interpolação fora da rede</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.interp">Interpolação fora das ruas</summary>
           <p data-i18n-html="help.p.interp"></p>
           <p data-i18n-html="help.p.interp_only"></p>
+          </details>
 
-          <h4 data-i18n="help.h.impl">Implementação</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.impl">Implementação</summary>
           <p data-i18n-html="help.p.impl"></p>
+          </details>
 
-          <h4 data-i18n="help.h.attribution">Atribuições</h4>
+          <details class="help-topic">
+            <summary data-i18n="help.h.attribution">Atribuições</summary>
           <p data-i18n-html="help.p.attribution"></p>
+          </details>
 
           <!-- Changelog: collapsed by default. CHANGELOG.md is the single
                source — app.js fetches it the first time this <details>
                opens and renders each heading's blockquote digest into
                #changelog-entries (lib/changelog.js). Do not add entries here. -->
           <details id="changelog" style="margin-top: 12px;">
-            <summary data-i18n="help.h.changelog" style="cursor: pointer; font-weight: 600;">Changelog</summary>
-            <div id="changelog-entries" style="font-size: 11px; line-height: 1.5; margin-top: 6px;">
+            <summary data-i18n="help.h.changelog" style="cursor: pointer; font-weight: 600;">Histórico de versões (changelog)</summary>
+            <div id="changelog-entries" style="font-size: var(--fs-s); line-height: 1.5; margin-top: 6px;">
               <p data-i18n="help.changelog.loading">Carregando o histórico…</p>
             </div>
           </details>
@@ -2144,24 +2693,24 @@
        list = drawn on top); ↑/↓ apply immediately and persist. -->
   <div class="modal-backdrop" id="layer-order-modal" role="region" aria-labelledby="layer-order-title">
     <div class="modal">
-      <div id="layer-modal-resizer" aria-hidden="true" data-i18n-title="resizer.title" title="Arraste para redimensionar (até 2 colunas)"></div>
+      <div id="layer-modal-resizer" aria-hidden="true" data-i18n-title="resizer.title" title="Arraste para 1–4 colunas (duplo-clique alterna)"></div>
       <!-- No × close button: the layer-control button toggles this panel and Esc
            closes it (it's a non-blocking floating panel). -->
-      <h2 id="layer-order-title" data-i18n="order.title" style="margin: 0 0 8px; font-size: 15px;">Controle de camadas</h2>
+      <h2 id="layer-order-title" data-i18n="order.title" style="margin: 0 0 8px; font-size: 15px;">Camadas do mapa</h2>
 
       <!-- The multi-column flow lives in a height:auto child so the .modal scrolls
            VERTICALLY (overflow-y) when space is tight, instead of the multicol
            spilling content into extra columns sideways (horizontal scroll). -->
       <div id="layer-modal-cols">
-      <label data-i18n="layer.basemap">Basemap</label>
+      <label data-i18n="layer.basemap">Mapa base</label>
       <select id="basemap-select">
-        <option value="osm"            data-i18n="basemap.osm">OSM (default)</option>
-        <option value="carto-dark"     data-i18n="basemap.dark">OSM minimalist black</option>
-        <option value="carto-light"    data-i18n="basemap.light">OSM minimalist white</option>
-        <option value="esri-satellite" data-i18n="basemap.satellite">Satellite (Esri)</option>
-        <option value="none-black"     data-i18n="basemap.black">no basemap (all black)</option>
-        <option value="none-white"     data-i18n="basemap.white">no basemap (all white)</option>
-        <option value="none-gray"      data-i18n="basemap.gray">no basemap (all gray)</option>
+        <option value="osm"            data-i18n="basemap.osm">OSM (padrão)</option>
+        <option value="carto-dark"     data-i18n="basemap.dark">OSM minimalista preto</option>
+        <option value="carto-light"    data-i18n="basemap.light">OSM minimalista branco</option>
+        <option value="esri-satellite" data-i18n="basemap.satellite">Satélite (Esri)</option>
+        <option value="none-black"     data-i18n="basemap.black">sem mapa base (tudo preto)</option>
+        <option value="none-white"     data-i18n="basemap.white">sem mapa base (tudo branco)</option>
+        <option value="none-gray"      data-i18n="basemap.gray">sem mapa base (tudo cinza)</option>
       </select>
 
       <!-- Real per-layer inputs (hidden). The unified list below PROXIES these
@@ -2191,206 +2740,13 @@
       </div>
 
       <hr style="border: none; border-top: 1px solid var(--border); margin: 10px 0 6px;" />
-      <div class="hint" data-i18n="order.hint" style="margin-bottom: 6px;">Top of the list is drawn on top. Markers and tooltips always stay above. Applied immediately; remembered on this device.</div>
+      <div class="hint" data-i18n="order.hint" style="margin-bottom: 6px;">O topo da lista é desenhado por cima. Marcadores e tooltips ficam sempre acima. Aplicado na hora; lembrado neste dispositivo.</div>
       <div id="layer-order-list"></div>
-      <button type="button" class="secondary" id="layer-order-reset" data-i18n="order.reset" style="margin-top: 8px;">Reset to default</button>
-      <hr style="border: none; border-top: 1px solid var(--border); margin: 12px 0 6px;" />
-      <!-- Result styling (energy field, density channels, legend) — moved here from the sidebar. -->
-      <!-- 3B. Energy field (min/max here are the ENERGY field bounds). -->
-      <details class="group" id="result-energy-group" open>
-        <summary data-i18n="group.result_energy">3B. Campo de energia</summary>
-        <label data-i18n="param.field_cmap">Field colormap</label>
-        <select id="colormap"></select>
-        <div class="layer-block">
-          <!-- Shown only when a compare run produced both scenarios. -->
-          <div id="energy-source-row" style="display: none;">
-            <label data-i18n="layer.energy_source">Displayed scenario (energy &amp; passes)</label>
-            <select id="energy-source">
-              <option value="constrained"   data-i18n="esrc.constrained">network-constrained</option>
-              <option value="unconstrained" data-i18n="esrc.unconstrained">unconstrained</option>
-              <option value="difference"    data-i18n="esrc.difference">difference (network cost; passes overlaid)</option>
-            </select>
-          </div>
-          <div class="row">
-            <div>
-              <label data-i18n="vmin.label">min (auto = p1)</label>
-              <input type="number" id="vmin" placeholder="auto" step="any" />
-            </div>
-            <div>
-              <label data-i18n="vmax.label">max (auto = p80)</label>
-              <input type="number" id="vmax" placeholder="auto" step="any" />
-            </div>
-          </div>
-        </div>
-      </details>
+      <button type="button" class="secondary" id="layer-order-reset" data-i18n="order.reset" style="margin-top: 8px;">Restaurar padrão</button>
+      <!-- Colours, ranges and the legend of the RESULT live with the result
+           (sidebar, 3C / 3D) since v92; this panel is only what is drawn. -->
 
-      <!-- 3C. Trajectory density (min/max here are the PASSES density bounds).
-           Shown only once a run produced passes (JS toggles #passes-row). -->
-      <details class="group" id="passes-row" open style="display: none;">
-        <summary data-i18n="group.result_density">3C. Densidade de trajetos</summary>
 
-        <!-- Shown only when the run carried the pair-flow option (v86): which
-             field the passes layer — and the 3C.c segment search — shows. -->
-        <div id="passes-source-row" style="display: none; margin-bottom: 6px;">
-          <label for="passes-source" data-i18n="psrc.label">Canal exibido</label>
-          <select id="passes-source">
-            <option value="all"    data-i18n="psrc.all">todos os trajetos (densidade)</option>
-            <option value="pairs"  data-i18n="psrc.pairs">viagens dentro do orçamento (importância)</option>
-            <option value="terrain" data-i18n="psrc.terrain">viagens dentro do orçamento — pelo terreno livre</option>
-            <option value="latent" data-i18n="psrc.latent">demanda latente (só o terreno permite)</option>
-          </select>
-          <div class="meta" id="pairflow-meta" style="margin-top: 3px;"></div>
-        </div>
-
-        <!-- 3C.a. Density on the vector NETWORK. Holds the PRIMARY tweaks
-             (#passes-primary) whenever the displayed channel is the network
-             (constrained / difference). For a terrain-only run rerenderCachedResult
-             moves #passes-primary into 3C.b instead and hides this group. -->
-        <details class="group" id="result-density-net-group" open>
-          <summary data-i18n="group.result_density_net">3C.a. Densidade de trajetos na rede vetorial</summary>
-          <div id="density-net-body">
-            <div id="passes-primary">
-              <div class="row">
-                <div>
-                  <label data-i18n="vmin.passes">min (auto = p10)</label>
-                  <input type="number" id="passes-vmin" placeholder="p10" step="any" />
-                </div>
-                <div>
-                  <label data-i18n="vmax.passes">max (auto = p90)</label>
-                  <input type="number" id="passes-vmax" placeholder="p90" step="any" />
-                </div>
-              </div>
-              <div class="row">
-                <div>
-                  <label data-i18n="passes.gamma">γ gamma (1 = no change)</label>
-                  <input type="number" id="passes-gamma" value="1" min="0.01" step="0.05" />
-                </div>
-                <div>
-                  <label data-i18n="passes.mean_window">mean filter N</label>
-                  <input type="number" id="passes-mean-window" value="5" min="1" max="200" step="1" />
-                </div>
-              </div>
-            </div>
-          </div>
-        </details>
-
-        <!-- 3C.b. Density on the TERRAIN. Hosts #passes-primary for a
-             terrain-only run; in the difference view it instead shows the
-             green B-channel overrides (#passes-dual-row, blank = inherit A). -->
-        <details class="group" id="result-density-terrain-group" open style="display: none;">
-          <summary data-i18n="group.result_density_terrain">3C.b. Densidade de trajetos no terreno</summary>
-          <div id="density-terrain-body">
-            <div id="passes-dual-row" style="display: none;">
-              <div class="row">
-                <div><label>min</label><input type="number" id="passes-vmin-b" placeholder="=" step="any" /></div>
-                <div><label>max</label><input type="number" id="passes-vmax-b" placeholder="=" step="any" /></div>
-              </div>
-              <div class="row">
-                <div><label>γ</label><input type="number" id="passes-gamma-b" placeholder="=" min="0.01" step="0.05" /></div>
-                <div><label>N</label><input type="number" id="passes-mean-window-b" placeholder="=" min="1" max="200" step="1" /></div>
-              </div>
-            </div>
-          </div>
-        </details>
-
-        <label data-i18n="passes.blend">Blend</label>
-        <select id="passes-blend">
-          <option value="plus-lighter" data-i18n="blend.add">add colors (plus-lighter)</option>
-          <!-- Soma de DADOS, não de cores: A+B célula a célula, pintada numa
-               paleta só — escala honesta, sem o basemap entrar na soma. Na
-               vista de diferença soma os dois cenários; fora dela é o campo
-               único em composição normal; no modo grafo (vetor+raster) não
-               há soma de dados possível — compõe normal. -->
-          <option value="sum-data"     data-i18n="blend.sum_data">data sum (A+B, one palette)</option>
-          <option value="normal"       data-i18n="blend.normal">normal</option>
-          <option value="screen"       data-i18n="blend.screen">screen</option>
-          <option value="multiply"     data-i18n="blend.multiply">multiply</option>
-          <option value="overlay"      data-i18n="blend.overlay">overlay</option>
-          <option value="energy"       data-i18n="blend.energy">energy color (passes = opacity)</option>
-        </select>
-
-        <!-- 3C.c. Max-density segment: post-hoc layered DP over the computed
-             passes/density field (energy-worker.js kind "maxseg"). Analysis/
-             display only — never recomputes the field. -->
-        <details class="group" id="maxseg-group">
-          <summary data-i18n="group.result_maxseg">3C.c. Segmento de densidade máxima</summary>
-          <div class="meta" data-i18n="maxseg.hint" style="margin-bottom: 6px;">—</div>
-          <div class="row">
-            <div>
-              <label for="maxseg-len" data-i18n="maxseg.len">comprimento alvo (km)</label>
-              <input type="number" id="maxseg-len" value="20" min="0.5" step="any" />
-            </div>
-            <div>
-              <label for="maxseg-nseg" data-i18n="maxseg.nseg" data-i18n-title="maxseg.nseg.title">nº de segmentos</label>
-              <input type="number" id="maxseg-nseg" value="1" min="1" max="100" step="1" data-i18n-title="maxseg.nseg.title" />
-            </div>
-          </div>
-          <div class="row">
-            <div>
-              <label for="maxseg-lookback" data-i18n="maxseg.lookback" data-i18n-title="maxseg.lookback.title">janela anti-ida-e-volta local (km)</label>
-              <input type="number" id="maxseg-lookback" placeholder="auto" min="0" step="any" data-i18n-title="maxseg.lookback.title" />
-            </div>
-            <!-- Geographic diversity between consecutive segments (v89): the
-                 SEARCH weighs the density by distance to the nearest segment
-                 already found ÷ this spacing (capped at 1). 0 = off. -->
-            <div>
-              <label for="maxseg-spacing" data-i18n="maxseg.spacing" data-i18n-title="maxseg.spacing.title">espaçamento entre segmentos (km)</label>
-              <input type="number" id="maxseg-spacing" value="0" min="0" step="any" data-i18n-title="maxseg.spacing.title" />
-            </div>
-          </div>
-          <!-- v91: the block the field is averaged over before the search
-               (blank = automatic), and the search effort (× the base number
-               of seeds; more is never worse by the search's own score). -->
-          <div class="row">
-            <div>
-              <label for="maxseg-cell" data-i18n="maxseg.cell" data-i18n-title="maxseg.cell.title">célula da busca (m)</label>
-              <input type="number" id="maxseg-cell" placeholder="auto" min="0" step="any" data-i18n-title="maxseg.cell.title" />
-            </div>
-            <div>
-              <label for="maxseg-effort" data-i18n="maxseg.effort" data-i18n-title="maxseg.effort.title">esforço da busca</label>
-              <select id="maxseg-effort" data-i18n-title="maxseg.effort.title">
-                <option value="1" data-i18n="maxseg.effort.1" selected>1× (padrão)</option>
-                <option value="2">2×</option>
-                <option value="4">4×</option>
-                <option value="8">8×</option>
-              </select>
-            </div>
-          </div>
-          <!-- Shape knobs: multiplicative penalties in the SEARCH scoring only —
-               the displayed sum is always the drawn line's own raw integral. -->
-          <div class="row">
-            <div>
-              <label for="maxseg-turn" data-i18n="maxseg.turn" data-i18n-title="maxseg.turn.title">suavidade de curvas (expoente)</label>
-              <input type="number" id="maxseg-turn" value="0.5" min="0" max="4" step="0.1" data-i18n-title="maxseg.turn.title" />
-            </div>
-            <div>
-              <label for="maxseg-elong" data-i18n="maxseg.elong" data-i18n-title="maxseg.elong.title">retidão / anti-ida-e-volta (expoente)</label>
-              <input type="number" id="maxseg-elong" value="0.5" min="0" max="4" step="0.1" data-i18n-title="maxseg.elong.title" />
-            </div>
-          </div>
-          <label for="maxseg-colormap" data-i18n="maxseg.cmap" data-i18n-title="maxseg.cmap.title">paleta (densidade relativa ao campo)</label>
-          <select id="maxseg-colormap" data-i18n-title="maxseg.cmap.title"></select>
-          <button type="button" class="secondary" id="maxseg-run" data-i18n="btn.maxseg_run" style="margin-top: 4px;">Buscar segmento</button>
-          <button type="button" class="secondary" id="maxseg-clear" data-i18n="btn.maxseg_clear" style="margin-top: 4px; display: none;">Remover segmento</button>
-          <div class="meta" id="maxseg-meta" style="margin-top: 4px;">—</div>
-        </details>
-      </details>
-
-      <!-- 3D. Legend -->
-      <details class="group" id="result-legend-group" open>
-        <summary data-i18n="group.result_legend">3D. Legenda</summary>
-        <div class="legend" style="margin-top: 4px;">
-          <div class="swatch"></div>
-          <div class="legend-ticks">
-            <span class="v" id="legend-lo">0</span>
-            <span class="v" id="legend-mid">—</span>
-            <span class="v" id="legend-hi">—</span>
-          </div>
-        </div>
-      </details>
-
-      <button type="button" id="refresh-style" class="secondary" data-i18n="btn.refresh_style" style="margin-top: 6px;">Refresh style</button>
-      <button class="secondary" id="range-reset" data-i18n="btn.range_reset" style="margin-top: 4px;">Reset ranges to auto</button>
       </div><!-- /#layer-modal-cols -->
 
     </div>

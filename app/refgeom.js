@@ -1,14 +1,13 @@
 // Reference geometry: the GPX track overlay and its energy metrics.
 import "./render.js"; // evaluation order — see ../app.js
 import { refEnergyKJ as refEnergyKJFromCost } from "../lib/ref-energy.js";
-import { t } from "./i18n.js";
+import { fmtKJBare, fmtNum, t } from "./i18n.js";
 import { readCost } from "./panel.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
 import { status } from "./dom.js";
 import { latLngToCellFrac } from "./graph-mode.js";
 import { applyLayerControls } from "./render.js";
-import { formatEnergy } from "./estimate.js";
 
 // ------- Reference geometry (GPX overlay) -------
 // "Geometria de referência": a user-uploaded GPX track shown as an overlay layer.
@@ -94,9 +93,9 @@ function refMetricsHtml() {
   const rt = state.refTrack;
   if (!rt) return "";
   const rows = [`<strong>${escapeHtml(t("layer.refgeom"))}</strong>`,
-    `${escapeHtml(t("refgeom.distance"))}: ${(rt.distM / 1000).toFixed(2)} km`];
+    `${escapeHtml(t("refgeom.distance"))}: ${fmtNum(rt.distM / 1000, 2)} km`];
   if (rt.hasEle) {
-    rows.push(`${escapeHtml(t("refgeom.energy"))}: ${escapeHtml(formatEnergy(refEnergyKJ(rt.segs)))} kJ`);
+    rows.push(`${escapeHtml(t("refgeom.energy"))}: ${escapeHtml(fmtKJBare(refEnergyKJ(rt.segs)))} kJ`);
     rows.push(`${escapeHtml(t("refgeom.ascent"))}: ${Math.round(rt.ascentM)} m`);
     rows.push(`${escapeHtml(t("refgeom.descent"))}: ${Math.round(rt.descentM)} m`);
   } else {
@@ -129,7 +128,7 @@ export async function loadRefGeometry(file) {
     if (vis) vis.checked = true;
     renderRefTrack();
     map.fitBounds(L.latLngBounds(state.refTrack.latlngs), { padding: [30, 30], maxZoom: 16 });
-    status.textContent = t("refgeom.loaded", escapeHtml(file.name), (state.refTrack.distM / 1000).toFixed(2));
+    status.textContent = t("refgeom.loaded", escapeHtml(file.name), fmtNum(state.refTrack.distM / 1000, 2));
   } catch (e) {
     console.error(e);
     status.innerHTML = `<span style="color:#ff6b6b">${escapeHtml(e.message)}</span>`;

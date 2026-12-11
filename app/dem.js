@@ -18,8 +18,9 @@ import {
   loadImpassableMaskFromFile, updateCorridorAvailability, updateImpassableMeta,
 } from "./water.js";
 import {
-  kpiInvalidate, refHistoryReset, syncRefDisplay, updateRunButtonState,
+  kpiInvalidate, refHistoryReset, syncPointDisplays, syncRefDisplay, updateRunButtonState,
 } from "./points.js";
+import { clearResultText } from "./run.js";
 import {
   applyDemReliefOverlay, applyLayerControls, computeSlope, renderReliefToDataURL,
 } from "./render.js";
@@ -28,6 +29,7 @@ import {
 } from "./estimate.js";
 import { writeRasterAsGeoTIFF } from "./geotiff.js";
 import { applyMetadataToUI, bundleDemMatch } from "./bundle.js";
+import { fitAboveSheet, sheetAsideForMapTap } from "./guide.js";
 
 // ------- DEM loading -------
 // Construct the rmsampa-v2 XYZ tile layer once. Add/remove on visibility
@@ -214,6 +216,17 @@ export function centerOnUserLocation() {
   );
 }
 
+// True when the server says the tile does not exist (404; 403 on buckets that
+// hide listings) — as opposed to a tile that exists and could not be fetched.
+async function fabdemTileMissing(url) {
+  try {
+    const r = await fetch(url, { method: "HEAD" });
+    return r.status === 404 || r.status === 403;
+  } catch {
+    return false;
+  }
+}
+
 export async function loadFabdemForView() {
   const gen = ++state.demLoadGen;
   if (!map) {
@@ -279,6 +292,7 @@ export async function loadFabdemForView() {
     // until readRasters is called). 404s are common: oceans and polar
     // strips fall outside FABDEM coverage. We log and skip.
     const opened = [];
+    let openFailed = 0; // tiles that exist but did not download
     for (let i = 0; i < tileSpecs.length; i++) {
       const tile = tileSpecs[i];
       try {
@@ -286,14 +300,19 @@ export async function loadFabdemForView() {
         const image = await tiff.getImage();
         opened.push({ ...tile, image });
       } catch (e) {
-        console.info(`[fabdem] skipping ${tile.url}: ${e.message}`);
+        // A tile that is not there (sea, beyond ±60°) is normal; one that is
+        // there and did not download is a connection problem — and the person
+        // was told "no terrain here" for both until v91.
+        const missing = await fabdemTileMissing(tile.url);
+        if (!missing) openFailed++;
+        console.info(`[fabdem] ${missing ? "no tile at" : "could not open"} ${tile.url}: ${e.message}`);
       }
       progressBar.style.width = `${((i + 1) / tileSpecs.length * 30).toFixed(1)}%`;
     }
 
     if (!opened.length) {
       status.innerHTML =
-        `<span style="color:#ff6b6b">${t("status.fabdem_none")}</span>`;
+        `<span style="color:#ff6b6b">${t(openFailed ? "status.fabdem_all_failed" : "status.fabdem_none")}</span>`;
       return;
     }
 
@@ -415,8 +434,8 @@ export async function loadFabdemForView() {
       status.innerHTML = `<span style="color:#ff9d3d">${t("status.fabdem_partial", failed, opened.length)}</span>`;
     }
   } catch (err) {
-    console.error(err);
-    status.innerHTML = `<span style="color:#ff6b6b">${t("status.fabdem_failed", escapeHtml(err.message))}</span>`;
+    console.error("[fabdem]", err); // the technical cause stays here, not in the person's face
+    status.innerHTML = `<span style="color:#ff6b6b">${t("status.fabdem_failed")}</span>`;
   } finally {
     progress.classList.remove("active");
     if (fabBtn) fabBtn.disabled = false;
@@ -697,7 +716,7 @@ export async function loadDemFromArrayBuffer(buf, label, gen) {
       dashArray: "4 3",
       interactive: false,
     }).addTo(map);
-    map.fitBounds(bounds, { padding: [20, 20], maxZoom: 16 });
+    fitAboveSheet(bounds, { padding: [20, 20], maxZoom: 16 });
   }
 
   // Clear any prior energy / passes / relief overlay + clicked points so
@@ -756,11 +775,8 @@ export async function loadDemFromArrayBuffer(buf, label, gen) {
   if (state.bridgesLayer) { state.bridgesLayer.remove(); state.bridgesLayer = null; }
   updateBridgeMeta();
   syncRefDisplay();
-  document.getElementById("src-display").textContent = t("pts.click_map");
-  document.getElementById("dst-display").textContent = t("pts.optional");
-  document.getElementById("src-display").classList.remove("set");
-  document.getElementById("dst-display").classList.remove("set");
-  resultMeta.innerHTML = "—";
+  syncPointDisplays();
+  clearResultText();
 
   // Display metadata. For geographic DEMs (EPSG:4326), dx/dy are in
   // degrees and need to be converted to metres for cell-size and coverage
@@ -787,12 +803,14 @@ export async function loadDemFromArrayBuffer(buf, label, gen) {
   }
   updateRunButtonState();
   syncLoadedHighlights(); // light up group 1A (and 1B was just cleared above)
-  // Auto-expand: a fresh DEM opens the next input step (1B) + the compute setup.
-  setGroupOpen("network-group", true);
+  // A fresh terrain opens the NEXT STEP only — the points (2B). Streets,
+  // water, bridges, the rider's numbers and where to compute stay folded,
+  // each with a one-line summary; nobody has to read them to get a picture.
   setGroupOpen("group-3", true);
-  setGroupOpen("params-group", true);
   setGroupOpen("pick-points-group", true);
-  setGroupOpen("execution-group", true);
+  // On a phone the next move is a tap on the map: the sheet steps down to its
+  // handle so the terrain (fitted above it) is in reach.
+  if (isProbablyGeographic) sheetAsideForMapTap();
   estimateRunTime();
   // Re-grid any drawn geometry against the new DEM (it may have been restored
   // from a config import before a DEM was loaded, or the DEM just changed).

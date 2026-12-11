@@ -18,7 +18,7 @@ hashes.
 
 - `app.js` + `app/` — all UI. Until v82 `app.js` was ONE 13,000-line module;
   it is now only the entry (a module map + imports) and the code lives in
-  27 modules under `app/`, one per concern, in the original order: `i18n`
+  30 modules under `app/`, one per concern, in the original order: `i18n`
   (PT/EN `STRINGS` table + `t()`), `panel` (parameter persistence,
   `readCost`, config I/O), `boot` (worker URLs + the DOMContentLoaded
   wiring), `map`, `state`, `compute-source`, `dom` (shared DOM handles),
@@ -28,7 +28,12 @@ hashes.
   handler: message build, worker/wasm/backend dispatch, pool merge),
   `kpi`, `maxseg`, `render`, `refgeom`, `engines` (`densityPoolSize`, wasm
   engine choice), `cloud`, `estimate`, `colormaps`, `geotiff`, `grid`
-  (`buildComputeGrid`, `buildPortals`), `bundle`. `app.js`'s header lists
+  (`buildComputeGrid`, `buildPortals`), `bundle`, and three display-only
+  modules added at the END of the chain in v92: `guide` (first-run path:
+  the three steps, group summaries, "?" tips, the welcome card and the
+  one-tap example, the phone sheet's height), `legend` (the key on the map,
+  the value under the pointer, the result's arrival) and `share` (share
+  image + share link). `app.js`'s header lists
   them with one line each. Older comments, the changelog and many rules
   below still say "`app.js`" for code that now sits in one of these files
   — read it as "the app's UI code" and grep `app/` for the function.
@@ -200,7 +205,7 @@ hashes.
   are hoisted across module cycles exactly as inside one file — so the order
   is pinned by a chain instead: every module's FIRST import is the bare
   `import "./<predecessor>.js";` and `app.js` imports the LAST module
-  (`app/bundle.js`) first. Remove or reorder a chain import and top-level
+  (`app/share.js` since v92) first. Remove or reorder a chain import and top-level
   code runs in a different order (typically a TDZ `ReferenceError` on a
   `const` such as `map` or `state` at page load — or, worse, listeners
   registering in a different order with no error at all). To add a module:
@@ -588,6 +593,81 @@ hashes.
   `escapeHtml()` before any `status.innerHTML` interpolation.
 - UI text goes through the `STRINGS` table / `data-i18n`; never hardcode
   display text in JS (it clobbers the PT translation).
+- THE INTERFACE SINCE v92 (the UI review of 12/2026; all of it is display —
+  no engine, message or exported data file changed). What to keep when
+  touching the UI:
+  - **Words.** One vocabulary, in both languages: terreno/terrain (never
+    DEM/MDT in a label), ruas/streets (never rede/network for the street
+    layer), partida/chegada — start/end (shown as **A** and **B** on the
+    map), ponto de referência/reference point, limite de energia/energy
+    limit (never orçamento/budget), pacote/bundle, servidor de
+    cálculo/compute server, trecho/stretch for the 3C.c search. The group
+    codes (1A–1D, 2A–2C, 3A–3D, 3C.a/b/c) stay — help and messages refer to
+    them — but every group has a plain name. A string with a data acronym
+    belongs inside a folded "technical" block (`details.tech`). The HTML
+    fallback text of every `data-i18n*` element equals the PT string.
+  - **Language and numbers.** The page opens in PT whatever the browser
+    locale; the choice is kept in `localStorage["simu-lang"]`. Every number
+    shown on screen goes through `fmtNum` / `fmtKJ` / `fmtKJBare` / `fmtKm`
+    / `fmtDuration` / `fmtSci` (`app/i18n.js`), which follow the page
+    language (pt-BR: decimal comma). Deliberately NOT localized: CSV
+    exports, `metadata.jsonld`, coordinates (`fmtLatLng` always writes a
+    decimal point — people paste them into map apps) and the `placeholder`
+    of number inputs (`formatEnergy`/`formatSci`). No bare
+    `toFixed`/`toLocaleString()` in a string that reaches the screen.
+  - **A result is a sentence.** The status line and `#result-meta` lead with
+    kJ and km ("51,7 kJ · 2,45 km até a chegada"); timings and pass counts
+    come after, as technical detail. Still no second energy number: the
+    legend, the readout under the pointer and the sentences all read the
+    array the engine returned (`displayedEnergyField()` in `render.js`).
+  - **Points.** `setEndpoint(which, rc, latlng)` (`app/points.js`) is the one
+    way a start/end marker is placed (map tap, drag, bundle restore, share
+    link, example). Markers are draggable; with both set, a tap moves the
+    nearer one; with streets loaded the marker sits on the street cell the
+    computation starts from. `#src-display`/`#dst-display` show lat/lng and
+    carry the grid cell in `data-cell` ("row,col") — read that, not the text.
+  - **The run button explains itself**: `runBlockReason()` /
+    `updateRunButtonState()` write what is missing (or the time estimate)
+    under it. On the phone the button lives in the sheet head.
+  - **Legend on the map** (`app/legend.js`, `#map-legend`): caption by result
+    kind, kJ at both ends of the bar, value of the last tap. Its kind comes
+    from `state.lastResultKind`, which `run.js` sets AFTER the field is
+    drawn — so `syncMapLegend()` is called again right after setting it
+    (raster and graph paths). A new result kind needs a caption there.
+  - **Palette.** Default `DEFAULT_COLORMAP = "CET_L8"` (dark → light; the
+    old `cmo_phase` is cyclic, the same hue at both ends). A stored choice
+    wins. Tests that need "a non-default palette" must not use `CET_L8`.
+  - **3B is two fill-in sentences** (`#kpi-ek`, `#kpi-k`, `#kpi-ej`,
+    `#kpi-j`). The first sentence's target defaults to 1,000,000, or to a
+    quarter of the area's population rounded to one significant figure when
+    the area holds fewer than 4 million (`defaultReachTarget`), and follows
+    the population (census or typed) until the person types their own
+    (`dataset.auto`). Editing them re-evaluates the cache only, as before.
+  - **First visit.** `#welcome-card` shows while `localStorage
+    ["simu-welcomed"]` is unset and no terrain is loaded. "Experimentar o
+    exemplo" = `runExampleTour()` (`app/guide.js`): loads `ex-aguapreta`
+    (~2 MB), sets the start at the valid cell nearest the centre and clicks
+    the ordinary run button. The same tour opens the help window.
+    `localStorage["simu-groups"]` remembers which groups are open.
+  - **Share** (`app/share.js`). The image is composed from what is on screen
+    (layers in their stacking order and opacity, markers, route, legend,
+    figure, data credits). The link exists ONLY for the hosted example
+    terrains: `#ex=<example>&a=<lat,lng>&b=<lat,lng>&mode=…` plus the
+    rider/cost parameters that differ from the defaults (`LINK_PARAMS`). A
+    link is outside input: every value is validated against the control it
+    sets and nothing else is ever touched — never a URL, never the compute
+    source. Only `ex-aguapreta` opens without asking (`AUTO_OPEN`); a larger
+    example asks before downloading. A new shareable parameter goes into
+    `LINK_PARAMS` with its validation.
+  - **Help window.** Opening = three sentences, an inline SVG and the example
+    button; the topics are folded `details.help-topic`. The inline scripts of
+    `index.html` are CSP-hashed and `test-app-shell.mjs` does NOT check the
+    hashes: avoid editing them (if you must, recompute the sha256 in the CSP
+    meta).
+  - **Type and touch.** No text under 13 px (`--fs-s`); on touch every
+    control has a 44 px target (small-look buttons get it from an invisible
+    `::after`). Red errors stay exactly `<span style="color:#ff6b6b">` — the
+    e2e harness and `loadExampleThen` look for that span.
 - **Viewing energy ≡ routing energy, by construction** (product requirement,
   `docs/energy-journal-2026-07-06-workorder.md`): never add a second
   "estimated energy" number for a routed path/cell — whatever is shown IS the
@@ -672,12 +752,20 @@ node census/test-census-density.mjs        # census density harness end-to-end (
 node mcp/test-mcp.mjs                      # MCP server over real stdio vs direct engine runs (needs npm install in census/ AND mcp/)
 cd backend && cargo build --release && node test-backend.mjs
 node wasm/test-wasm.mjs                    # wasm-worker.js + engine32/64.wasm vs energy-worker.js (after wasm/build.sh)
-(cd e2e && npm ci) && node e2e/smoke.mjs   # the real page in headless Chromium, ~70 steps, ~30 s (needs Playwright's Chromium)
+(cd e2e && npm ci) && node e2e/smoke.mjs   # the real page in headless Chromium, ~80 steps, ~45 s (needs Playwright's Chromium)
 ```
 
 `e2e/smoke.mjs --root <dir> --out <report.json>` on two trees + `diff` is the
 before/after proof for refactors (the v82 split of `app.js` and the v83
 changes were verified that way). `--only <letters>` runs single groups.
+The harness page runs in PORTUGUESE (the app ignores the browser locale), so
+numbers it parses arrive as "1.234,5" except in steps that switch to EN; it
+is a RETURNING visitor (`simu-welcomed` set in its init script — group `u`
+covers the first visit), and it reads a point's grid cell from `data-cell`.
+For a UI-only change the before/after diff should show every exported data
+file (`energy.tif`, `passes.tif`, routes, masks, CSVs) and every vector
+geometry hash unchanged — v92 was verified that way against v91 (only
+`metadata.jsonld`, which stores the palette, and the rendered images moved).
 
 `census/test-census-sampler.mjs` tests the app's own census-sampling helpers
 (`pointInPolygon`, `ringArea`/`polyArea`, `clipRingToBbox`/`clippedPolyArea`,

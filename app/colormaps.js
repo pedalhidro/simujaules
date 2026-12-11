@@ -106,9 +106,25 @@ const COLORCET_GROUPS = [
 export function rebuildColormapOptions(sel) {
   const prevValue = sel.value;
   sel.innerHTML = "";
+  // The energy field's picker opens on a short list with plain names; the
+  // full ColorCET set follows, class by class (every option stays available).
+  const withSuggested = sel.id === "colormap";
+  if (withSuggested) {
+    const og = document.createElement("optgroup");
+    og.label = t("cmap.grp.suggested");
+    for (const k of SUGGESTED_COLORMAPS) {
+      if (!COLORMAPS[k]) continue;
+      const opt = document.createElement("option");
+      opt.value = k;
+      opt.textContent = t("cmap.sug." + k);
+      og.appendChild(opt);
+    }
+    sel.appendChild(og);
+  }
   for (const grp of COLORCET_GROUPS) {
     const og = document.createElement("optgroup");
-    og.label = grp.labelKey ? t(grp.labelKey) : grp.label;
+    const label = grp.labelKey ? t(grp.labelKey) : grp.label;
+    og.label = withSuggested ? `${t("cmap.grp.all")} · ${label}` : label;
     for (const k of grp.keys) {
       if (!COLORMAPS[k]) continue;
       const opt = document.createElement("option");
@@ -121,7 +137,13 @@ export function rebuildColormapOptions(sel) {
   if (prevValue) sel.value = prevValue;
 }
 
-export let activeColormap = "cmo_phase"; // cmocean.phase — cyclic, perceptually uniform
+// The energy field's default has a start and an end (dark blue = cheap,
+// yellow = costly). cmocean.phase, the default until v91, is cyclic — its two
+// ends are the same ochre — and stays the RELIEF's palette (render.js) and one
+// pick away here. A returning visitor who chose a palette keeps it (panel.js).
+export const DEFAULT_COLORMAP = "CET_L8";
+const SUGGESTED_COLORMAPS = ["CET_L8", "CET_L20", "CET_L4", "CET_L17", "CET_CBL2", "CET_R2", "cmo_phase"];
+export let activeColormap = DEFAULT_COLORMAP;
 export function setActiveColormap(name) { activeColormap = name; }
 
 // Sample a CET colormap at evenly-spaced positions for top-N route colours.
@@ -155,7 +177,7 @@ export function recolorRouteLines() {
 }
 
 export function colormap(t) {
-  const anchors = COLORMAPS[activeColormap] || COLORMAPS.cmo_phase;
+  const anchors = COLORMAPS[activeColormap] || COLORMAPS[DEFAULT_COLORMAP];
   t = Math.max(0, Math.min(1, t));
   const n = anchors.length - 1;
   const f = t * n;
@@ -181,6 +203,7 @@ function colormapToCss(name) {
 }
 
 export function applyColormapToLegend() {
-  const swatch = document.querySelector(".swatch");
-  if (swatch) swatch.style.background = colormapToCss(activeColormap);
+  // Every colour bar on the page: the panel's (3D) and the one on the map.
+  const css = colormapToCss(COLORMAPS[activeColormap] ? activeColormap : DEFAULT_COLORMAP);
+  for (const swatch of document.querySelectorAll(".swatch")) swatch.style.background = css;
 }
