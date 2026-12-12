@@ -45,32 +45,43 @@ export function clearMaxseg() {
 // (pickMaxsegFactor) live in lib/maxseg-coarsen.js (shared with
 // test-maxseg.mjs).
 
-// ---- Fixed point (v93) ------------------------------------------------------
+// ---- Fixed point (v93) and fixed end (v97) --------------------------------
 // "Starting or ending at": an optional point every stretch must leave from
 // (a line has no direction, so "arrive at" is the same search). The panel
 // row shows it, a diamond marker holds it on the map (drag to move), and the
 // worker gets the search cell it falls in as `anchor`. The answer on screen
 // follows the point: moving or removing it re-runs a search that is showing.
+// v97: with the point set, "and ending at" says where the stretch ends —
+// anywhere (the search above), the same point (a circuit: `anchorEnd` =
+// `anchor`) or a second point, held by the diamond inverted (`anchorEnd` =
+// its search cell). Changing the end, or moving either point, re-runs a
+// search that is showing; the end goes away with the start.
 // How far a point on water / a barrier / nodata may be moved to open ground.
 const ANCHOR_SNAP_M = 1000, ANCHOR_SNAP_CELLS = 8;
-let anchorArmed = false; // the next map tap sets the point
+let armed = null;          // "start" | "end": the next map tap sets that point
+let endModeBefore = "free"; // what "ending at" goes back to if choosing the end is cancelled
 
 // points.js asks this at the top of its map-tap handler.
-export function maxsegAnchorArmed() { return anchorArmed; }
+export function maxsegAnchorArmed() { return armed !== null; }
 
-function anchorIcon() {
-  // A diamond, so it never reads as A, B or a numbered reference point (discs).
-  const html = `<div style="width:30px;height:30px;display:flex;align-items:center;justify-content:center;">
-    <div style="width:18px;height:18px;background:#fff;border:2px solid #000;transform:rotate(45deg);
-      box-sizing:border-box;display:flex;align-items:center;justify-content:center;">
-      <div style="width:6px;height:6px;border-radius:50%;background:#000;"></div></div></div>`;
+function pointIcon(kind) {
+  // A diamond, so it never reads as A, B or a numbered reference point
+  // (discs); the end is the start inverted.
+  const end = kind === "end";
+  const html = `<div data-maxseg-point="${kind}" style="width:30px;height:30px;display:flex;align-items:center;justify-content:center;">
+    <div style="width:18px;height:18px;background:${end ? "#000" : "#fff"};border:2px solid ${end ? "#fff" : "#000"};transform:rotate(45deg);
+      box-sizing:border-box;display:flex;align-items:center;justify-content:center;${end ? "box-shadow:0 0 0 1px #000;" : ""}">
+      <div style="width:6px;height:6px;border-radius:50%;background:${end ? "#fff" : "#000"};"></div></div></div>`;
   return L.divIcon({ html, iconSize: [30, 30], iconAnchor: [15, 15], className: "" });
 }
 
-// The panel row and the two buttons, from state, in the current language
+// The panel rows and their buttons, from state, in the current language
 // (setLang calls this after applyTranslations reset them).
 export function syncMaxsegAnchor() {
   const a = state.maxsegAnchor;
+  const mode = a ? state.maxsegEndMode : "free";
+  const lab = document.getElementById("maxseg-anchor-label");
+  if (lab) lab.textContent = t(mode === "free" ? "maxseg.anchor.label" : "maxseg.anchor.label_start");
   const el = document.getElementById("maxseg-anchor-display");
   if (el) {
     el.classList.toggle("set", !!a);
@@ -78,20 +89,49 @@ export function syncMaxsegAnchor() {
   }
   const pick = document.getElementById("maxseg-anchor-pick");
   if (pick) {
-    pick.textContent = t(anchorArmed ? "btn.maxseg_anchor_cancel" : a ? "btn.maxseg_anchor_change" : "btn.maxseg_anchor_pick");
-    pick.setAttribute("aria-pressed", anchorArmed ? "true" : "false");
+    pick.textContent = t(armed === "start" ? "btn.maxseg_anchor_cancel" : a ? "btn.maxseg_anchor_change" : "btn.maxseg_anchor_pick");
+    pick.setAttribute("aria-pressed", armed === "start" ? "true" : "false");
   }
   const clr = document.getElementById("maxseg-anchor-clear");
   if (clr) clr.style.display = a ? "" : "none";
+  const row = document.getElementById("maxseg-end-row");
+  if (row) row.style.display = a ? "" : "none";
+  const sel = document.getElementById("maxseg-end-mode");
+  if (sel) sel.value = mode;
+  const onPoint = !!a && mode === "point", e = state.maxsegEnd;
+  const pr = document.getElementById("maxseg-end-point");
+  if (pr) pr.style.display = onPoint ? "" : "none";
+  const ed = document.getElementById("maxseg-end-display");
+  if (ed) {
+    ed.classList.toggle("set", !!e);
+    ed.textContent = e ? fmtLatLng(e.lat, e.lng) : t("maxseg.end.unset");
+  }
+  const ep = document.getElementById("maxseg-end-pick");
+  if (ep) {
+    ep.style.display = onPoint ? "" : "none";
+    ep.textContent = t(armed === "end" ? "btn.maxseg_anchor_cancel" : e ? "btn.maxseg_end_change" : "btn.maxseg_end_pick");
+    ep.setAttribute("aria-pressed", armed === "end" ? "true" : "false");
+  }
 }
 
-function armAnchorPick(on) {
-  anchorArmed = on;
-  map.getContainer().classList.toggle("picking-point", on);
+function armPick(kind) {
+  armed = kind;
+  map.getContainer().classList.toggle("picking-point", !!kind);
   syncMaxsegAnchor();
 }
 
-// A search that is showing (or running) answers for the old point: redo it.
+// Stop waiting for a tap. Choosing the END was what put "ending at" on
+// "another point": with no end placed yet, it goes back to what it was.
+function cancelPick() {
+  const was = armed;
+  armPick(null);
+  if (was === "end" && !state.maxsegEnd && state.maxsegEndMode === "point") {
+    state.maxsegEndMode = endModeBefore;
+    syncMaxsegAnchor();
+  }
+}
+
+// A search that is showing (or running) answers for the old points: redo it.
 function anchorChanged() {
   syncMaxsegAnchor();
   const ms = state.maxseg;
@@ -100,13 +140,12 @@ function anchorChanged() {
   if (metaEl) metaEl.textContent = state.maxsegAnchor ? t("maxseg.anchor.set") : "—";
 }
 
-function placeAnchor(latlng) {
-  if (state.maxsegAnchorMarker) { state.maxsegAnchorMarker.remove(); state.maxsegAnchorMarker = null; }
-  state.maxsegAnchor = latlng ? { lat: latlng.lat, lng: latlng.lng } : null;
-  if (!latlng) return;
+// A draggable diamond for the start or the end.
+function pointMarker(kind, latlng) {
+  const name = () => t(kind === "end" ? "maxseg.end.marker" : "maxseg.anchor.marker");
   const m = L.marker(latlng, {
-    icon: anchorIcon(), draggable: true, autoPan: true, title: "", alt: t("maxseg.anchor.marker"),
-  }).addTo(map).bindTooltip(() => t("marker.drag", t("maxseg.anchor.marker")));
+    icon: pointIcon(kind), draggable: true, autoPan: true, title: "", alt: name(),
+  }).addTo(map).bindTooltip(() => t("marker.drag", name()));
   let from = null;
   m.on("dragstart", () => { from = m.getLatLng(); m.closeTooltip(); });
   m.on("dragend", () => {
@@ -117,24 +156,61 @@ function placeAnchor(latlng) {
       scheduleStatusClear(status.textContent);
       return;
     }
-    state.maxsegAnchor = { lat: ll.lat, lng: ll.lng };
+    state[kind === "end" ? "maxsegEnd" : "maxsegAnchor"] = { lat: ll.lat, lng: ll.lng };
     anchorChanged();
   });
   // A tap on the marker itself must never fall through to the map handler.
   m.on("click", (e) => L.DomEvent.stopPropagation(e));
-  state.maxsegAnchorMarker = m;
+  return m;
 }
 
-// The map tap that sets the point (points.js hands it over while armed).
+function placeAnchor(latlng) {
+  if (state.maxsegAnchorMarker) { state.maxsegAnchorMarker.remove(); state.maxsegAnchorMarker = null; }
+  state.maxsegAnchor = latlng ? { lat: latlng.lat, lng: latlng.lng } : null;
+  if (latlng) state.maxsegAnchorMarker = pointMarker("start", latlng);
+}
+
+// The end's marker is on the map only while "ending at" is "another point";
+// the point itself is kept across the other choices, until the start goes.
+function syncEndMarker() {
+  const e = state.maxsegEnd, on = !!e && !!state.maxsegAnchor && state.maxsegEndMode === "point";
+  if (!on && state.maxsegEndMarker) { state.maxsegEndMarker.remove(); state.maxsegEndMarker = null; }
+  if (on && !state.maxsegEndMarker) state.maxsegEndMarker = pointMarker("end", L.latLng(e.lat, e.lng));
+}
+
+function placeEnd(latlng) {
+  if (state.maxsegEndMarker) { state.maxsegEndMarker.remove(); state.maxsegEndMarker = null; }
+  state.maxsegEnd = latlng ? { lat: latlng.lat, lng: latlng.lng } : null;
+  syncEndMarker();
+}
+
+// Same rule as the search itself: lines are only drawn in latitude/longitude.
+function canPick() {
+  const metaEl = document.getElementById("maxseg-meta");
+  if (!state.dem) { if (metaEl) metaEl.textContent = t("status.load_dem_first"); return false; }
+  if (!state.dem.isGeographic) { if (metaEl) metaEl.textContent = t("maxseg.need_geo"); return false; }
+  return true;
+}
+
+function startPick(kind) {
+  armPick(kind);
+  status.textContent = t(kind === "end" ? "maxseg.end.tap" : "maxseg.anchor.tap");
+  sheetAsideForMapTap();
+}
+
+// The map tap that sets the armed point (points.js hands it over while armed).
 export function maxsegAnchorTap(latlng) {
   if (!latLngToPixel(latlng)) {          // outside the terrain: keep waiting
     status.textContent = t("status.click_outside");
     return;
   }
-  armAnchorPick(false);
-  placeAnchor(latlng);
+  const kind = armed;
+  armPick(null);
+  if (kind === "end") placeEnd(latlng);
+  else placeAnchor(latlng);
   const ms = state.maxseg;               // a search on screen is redone by itself
-  status.textContent = t(ms && (ms.line || ms.worker) ? "maxseg.anchor.redo" : "maxseg.anchor.set");
+  const k = kind === "end" ? "maxseg.end" : "maxseg.anchor";
+  status.textContent = t(ms && (ms.line || ms.worker) ? `${k}.redo` : `${k}.set`);
   scheduleStatusClear(status.textContent);
   // On a phone the sheet stepped aside for the tap: bring the panel back, the
   // row now shows the point and the search button is the next move.
@@ -142,12 +218,33 @@ export function maxsegAnchorTap(latlng) {
   anchorChanged();
 }
 
-// Drop the point. With rerun, a search on screen is redone without it; the
-// terrain loader passes none (everything derived is being thrown away).
+// "Ending at" changed in the panel.
+function endModeChanged(mode) {
+  if (armed) cancelPick();
+  const prev = state.maxsegEndMode;
+  if (mode === prev) { syncMaxsegAnchor(); return; }
+  if (mode === "point" && !state.maxsegEnd) {
+    // Nothing to search for yet: wait for the end to be tapped.
+    if (!canPick()) { syncMaxsegAnchor(); return; }
+    endModeBefore = prev;
+    state.maxsegEndMode = "point";
+    startPick("end");
+    return;
+  }
+  state.maxsegEndMode = mode;
+  syncEndMarker();
+  anchorChanged();
+}
+
+// Drop the point (and the end with it). With rerun, a search on screen is
+// redone without it; the terrain loader passes none (everything derived is
+// being thrown away).
 export function clearMaxsegAnchor({ rerun = false } = {}) {
   const had = !!state.maxsegAnchor;
-  if (anchorArmed) armAnchorPick(false);
+  if (armed) armPick(null);
   placeAnchor(null);
+  state.maxsegEndMode = "free";
+  placeEnd(null);
   if (rerun && had) anchorChanged();
   else syncMaxsegAnchor();
 }
@@ -246,6 +343,26 @@ function runMaxseg() {
     if (hit.distM > 0) anchorNote = t("maxseg.anchor.snapped", fmtNum(Math.round(hit.distM / 10) * 10, 0));
   }
 
+  // Fixed end (v97): the same point (a circuit), or the search cell of the
+  // end point — snapped the same way, said the same way.
+  let anchorEnd = null, endNote = "";
+  if (anchor !== null && state.maxsegEndMode === "loop") anchorEnd = anchor;
+  else if (anchor !== null && state.maxsegEndMode === "point") {
+    if (!state.maxsegEnd) { say(t("maxseg.end.need_point")); return; }
+    const px = latLngToPixel(L.latLng(state.maxsegEnd.lat, state.maxsegEnd.lng));
+    if (!px) { say(t("maxseg.end.outside")); return; }
+    const cellDx = dxM * f, cellDy = dyM * f;
+    const hit = nearestAllowedCell(
+      allowed, Hc, Wc, Math.min(Hc - 1, (px[0] / f) | 0), Math.min(Wc - 1, (px[1] / f) | 0),
+      cellDx, cellDy, Math.max(ANCHOR_SNAP_M, ANCHOR_SNAP_CELLS * Math.max(cellDx, cellDy)),
+    );
+    if (!hit) { say(t("maxseg.end.blocked")); return; }
+    anchorEnd = hit.idx;
+    if (hit.distM > 0) endNote = t("maxseg.end.snapped", fmtNum(Math.round(hit.distM / 10) * 10, 0));
+  }
+  // Both points in the same search cell = a circuit through it.
+  const shape = anchorEnd === null ? "open" : anchorEnd === anchor ? "loop" : "between";
+
   // Field-wide mean over allowed coarse cells — the "×N of the field mean"
   // readout (scale-invariant, so raw passes counts and normalised densities
   // read the same).
@@ -268,16 +385,21 @@ function runMaxseg() {
     if (m.kind === "progress") { say(t("maxseg.progress", Math.round(m.progress * 100))); return; }
     if (m.kind === "error") {
       done();
-      // With a fixed point the two ways a search can find nothing have a
-      // plain cause — say it instead of the worker's code.
-      say(anchor !== null && m.message === "unreachable" ? t("maxseg.anchor.stuck")
+      // With fixed points the ways a search can find nothing have a plain
+      // cause — say it instead of the worker's code.
+      const far = /^ends_too_far \((\d+) m\)$/.exec(m.message || "");
+      say(far ? t("maxseg.end.too_far", fmtNum(+far[1] / 1000, 1), fmtNum(targetLenM / 1000, 1))
+        : m.message === "end_unreachable" ? t("maxseg.end.unreachable")
+        : m.message === "no_circuit" ? t("maxseg.end.no_circuit")
+        : m.message === "anchor_end_blocked" ? t("maxseg.end.blocked")
+        : anchor !== null && m.message === "unreachable" ? t("maxseg.anchor.stuck")
         : anchor !== null && m.message === "anchor_blocked" ? t("maxseg.anchor.blocked")
         : t("maxseg.failed", m.message));
       return;
     }
     if (m.kind !== "maxseg-done") return;
     done();
-    renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel, anchored: anchor !== null, anchorNote });
+    renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel, anchored: anchor !== null, shape, notes: [anchorNote, endNote] });
   };
   w.onerror = (err) => {
     if (gen !== state.maxsegGen) return;
@@ -290,6 +412,8 @@ function runMaxseg() {
       elongLookbackM, nSegments, diversityM, effort,
       // absent = the free search (the worker treats a present-but-bad value as an error)
       ...(anchor !== null ? { anchor } : {}),
+      // absent = the line ends wherever it is best; = anchor: a circuit
+      ...(anchorEnd !== null ? { anchorEnd } : {}),
     },
     [density.buffer, allowed.buffer],
   );
@@ -321,7 +445,7 @@ export function recolorMaxsegStrokes() {
   for (const s of ms.strokes) s.stroke.setStyle({ color: maxsegColour(s.t) });
 }
 
-function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel, anchored = false, anchorNote = "" }) {
+function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel, anchored = false, shape = "open", notes = [] }) {
   const { H, W } = state.dem;
   const segs = (m.segments && m.segments.length) ? m.segments : [m];
   // Density ratio (mean along segment ÷ field mean) per segment; the palette
@@ -359,17 +483,25 @@ function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel, anchored = false
     // Certified floor (v91): the line's integral ÷ the worker's ceiling for
     // the field that search read. Rounded DOWN — it is a guarantee.
     // With a fixed point the ceiling is the one for lines FROM that point
-    // (the worker's anchored bound), and the label says so.
+    // (the worker's anchored bound); with a fixed end, for lines between the
+    // two (or circuits through the point) — and the label says which.
+    const floorKey = shape === "loop" ? "maxseg.floor_loop" : shape === "between" ? "maxseg.floor_between"
+      : anchored ? "maxseg.floor_anchor" : "maxseg.floor";
     const floorTxt = Number.isFinite(seg.floor) && seg.floor > 0
-      ? " · " + t(anchored ? "maxseg.floor_anchor" : "maxseg.floor", Math.min(100, Math.floor(100 * seg.floor + 1e-6)))
+      ? " · " + t(floorKey, Math.min(100, Math.floor(100 * seg.floor + 1e-6)))
       : "";
+    // The shape: how straight an open line is (chord ÷ length); a line with
+    // both ends fixed is as straight as its points make it, so it says what
+    // it is instead.
+    const shapeTxt = shape === "loop" ? t("maxseg.shape.loop") : shape === "between" ? t("maxseg.shape.between")
+      : t("maxseg.straight", Number.isFinite(seg.straightness) ? fmtNum(seg.straightness, 2) : "—");
     const label = (segs.length > 1 ? `S${si + 1}: ` : "") + (pairLabel
       ? t(pairLabel,
           fmtNum(seg.lengthM / 1000, 2),
           fmtNum(100 * meanD * f, 2),
           fmtNum(ratio, 1),
           Math.round(f * minCellM),
-          Number.isFinite(seg.straightness) ? fmtNum(seg.straightness, 2) : "—")
+          shapeTxt)
       : t(
         "maxseg.result",
         fmtNum(seg.lengthM / 1000, 2),
@@ -378,7 +510,7 @@ function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel, anchored = false
         fmtSci(meanD, 2),
         fmtNum(ratio, 1),
         Math.round(f * minCellM),
-        Number.isFinite(seg.straightness) ? fmtNum(seg.straightness, 2) : "—",
+        shapeTxt,
       )) + floorTxt;
     // Dark casing under each stroke: the segments hug the brightest corridor
     // cells by construction — exactly where a single thin line would vanish
@@ -411,7 +543,7 @@ function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel, anchored = false
   if (bounds) map.fitBounds(bounds, { padding: [40, 40] });
   state.maxseg = { worker: null, line, strokes };
   const metaEl = document.getElementById("maxseg-meta");
-  if (anchorNote) metaLines.push(anchorNote);
+  for (const note of notes) if (note) metaLines.push(note);
   if (metaEl) metaEl.innerHTML = metaLines.map(escapeHtml).join("<br/>");
   const clr = document.getElementById("maxseg-clear");
   if (clr) clr.style.display = "";
@@ -420,16 +552,17 @@ function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel, anchored = false
 document.getElementById("maxseg-run")?.addEventListener("click", runMaxseg);
 document.getElementById("maxseg-clear")?.addEventListener("click", clearMaxseg);
 document.getElementById("maxseg-anchor-pick")?.addEventListener("click", () => {
-  if (anchorArmed) { armAnchorPick(false); status.textContent = ""; return; }
-  const metaEl = document.getElementById("maxseg-meta");
-  if (!state.dem) { if (metaEl) metaEl.textContent = t("status.load_dem_first"); return; }
-  // Same rule as the search itself: lines are only drawn in latitude/longitude.
-  if (!state.dem.isGeographic) { if (metaEl) metaEl.textContent = t("maxseg.need_geo"); return; }
-  armAnchorPick(true);
-  status.textContent = t("maxseg.anchor.tap");
-  sheetAsideForMapTap();
+  if (armed === "start") { cancelPick(); status.textContent = ""; return; }
+  if (armed) cancelPick();
+  if (canPick()) startPick("start");
 });
 document.getElementById("maxseg-anchor-clear")?.addEventListener("click", () => clearMaxsegAnchor({ rerun: true }));
+document.getElementById("maxseg-end-mode")?.addEventListener("change", (e) => endModeChanged(e.target.value));
+document.getElementById("maxseg-end-pick")?.addEventListener("click", () => {
+  if (armed === "end") { cancelPick(); status.textContent = ""; return; }
+  if (armed) cancelPick();
+  if (canPick()) startPick("end");
+});
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && anchorArmed) { armAnchorPick(false); status.textContent = ""; }
+  if (e.key === "Escape" && armed) { cancelPick(); status.textContent = ""; }
 });

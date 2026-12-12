@@ -385,6 +385,33 @@ hashes.
   While the pick is armed, `points.js`'s map-tap handler hands the tap over
   before touching A / B / reference points.
 
+- THE FIXED END OF THE SEGMENT SEARCH (3C.c, v97). `opts.anchorEnd` (worker
+  message field `anchorEnd`), only together with `anchor`: every segment is a
+  simple path with `path[0] === anchor` and `path[path.length − 1] ===
+  anchorEnd`; `anchorEnd === anchor` is a CIRCUIT (closed, no other cell
+  twice). `undefined`/`null` is the start-only search and MUST stay
+  bit-identical to it (`test-maxseg.mjs` section 12). Errors, never a silent
+  fallback: `anchor_end_alone` (no start), `anchor_end_blocked`,
+  `ends_too_far (X m)` (geodesic between the points > Lcap),
+  `end_unreachable`, `no_circuit`. The search grows two legs that always keep
+  room to close (len + step + geodesic gap ≤ Lcap), joins them with a
+  heat-shaded A*, replays each effort level's best runs with every shading in
+  `MAXSEG_JOIN_KAPPAS` and polishes each level's best (`polishClosed`). The
+  per-LEVEL structure is what keeps "more effort is never worse": polishing
+  only the overall best broke it (with more effort another line could come
+  out on top BEFORE the polish and then polish worse) — don't collapse it. Its ceiling
+  (`closedCeiling`) is a third proof, the FIXED END note in the worker: drop
+  cells with D_S + D_E > Lcap, then the smallest of three laminar greedies
+  (min(D_S, D_E) ≥ d → Lcap − 2d + diag; D_S ≥ d and D_E ≥ d → Lcap − d +
+  diag/2). It does not know a circuit must come back by another way, so the
+  floor is loose for circuits along one corridor — say "guaranteed ≥", never
+  "close to". Page side: `state.maxsegEndMode` (`free` | `loop` | `point`)
+  and `state.maxsegEnd` (lat/lng, snapped like the start); the end row shows
+  only with a start set, an inverted diamond marks the end, and the end goes
+  with the start (cleared together, NOT in bundles, config or links).
+  Choosing "another point" arms a pick; cancelling it with no end placed puts
+  the previous mode back (`cancelPick`).
+
 - THE WASM ENGINE IS THE BACKEND ENGINE (v80). `wasm/src/lib.rs`
   `include!`s `backend/src/main.rs` verbatim, so there is no third engine to
   keep in parity (the pre-v11 Wasm engine was a separate reimplementation —

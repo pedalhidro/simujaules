@@ -185,6 +185,13 @@ export const state = {
   // away with the terrain. Never saved in a bundle, a config or a share link.
   maxsegAnchor: null,
   maxsegAnchorMarker: null,
+  // Where the stretch ENDS once a start is set (v97): "free" (anywhere — the
+  // start-only search), "loop" (back at the start: a circuit) or "point"
+  // (at maxsegEnd, with its own marker). Same lifetime as the start, and it
+  // goes with it (an end alone is no search).
+  maxsegEndMode: "free",
+  maxsegEnd: null,
+  maxsegEndMarker: null,
   // Position in the quasi-random (Sobol/Halton) sequence used by "Place
   // random". Persists across clicks so each batch continues the sequence;
   // reset whenever the refs are cleared or the DEM changes.

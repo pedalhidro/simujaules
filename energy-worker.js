@@ -1730,11 +1730,58 @@ const MAXSEG_MAX_SEGMENTS = 100; // consecutive-segments cap (cost ~linear in n)
 // trapezoid rule, the stopping rule and "starts at the anchor" are its
 // premises (test-maxseg.mjs checks it against exact enumeration from the
 // anchor and against an independent recomputation).
+//
+// FIXED END (msg.anchorEnd, a flat cell index, only with msg.anchor; absent /
+// null = the start-only search above, untouched — v97). Every segment is a
+// simple path from the anchor S to the end E of about the target length;
+// E == S is a CIRCUIT (a closed simple path through S, no other cell twice).
+// The search:
+//   - TWO LEGS grow from S and E (a circuit: two legs from S), the same
+//     per-step penalties as the free search, but a step is taken only if the
+//     line can still close in length: len + step + gap(next, other leg's end)
+//     ≤ Lcap, gap = the geodesic between the two ends over allowed cells. The
+//     legs stop once len + gap ≥ T.
+//   - The ends are JOINED by an A* over the cells neither leg used, within
+//     the length left, its step cost shaded by heat (× (1 − κ·F̄/(F̄ + ε)),
+//     κ < 1, so the octile distance × (1 − κ) stays an admissible heuristic):
+//     among the near-shortest ways the hotter one wins. A join that does not
+//     fit (too long, or walled in by the legs) pulls the longer leg back 1,
+//     2, 4… cells and retries.
+//   - CANDIDATES are the plain run, each of the 8 first moves from each end,
+//     the crossings of the heat-favouring trees from S and from E, and the
+//     seeds — every one joined with the lightest shading only. Each candidate
+//     carries an effort LEVEL (the base ones 1, the extras 2…); each level
+//     keeps its best MAXSEG_REJOIN runs, which are then re-joined with every
+//     shading in MAXSEG_JOIN_KAPPAS, and the best of each level is POLISHED
+//     (polishClosed: first-improvement local moves — substitute a cell, detour
+//     around a step, shortcut a bend — inside Lcap, never letting a line that
+//     reached 95 % of the target fall below it). What a level adds depends
+//     only on that level's candidates, so more effort never loses a line
+//     already found, in the search's own order.
+// The CEILING (`closedCeiling`) extends the anchored proof to two ends. A
+// cell at geodesic distances D_S, D_E from the ends sits at along-path
+// position p with D_S ≤ p ≤ len − D_E, so cells with D_S + D_E > Lcap can
+// never be on the line and are dropped. For every threshold d:
+//   - the cells with min(D_S, D_E) ≥ d lie between positions d and len − d:
+//     Σ w ≤ Lcap − 2d + diag (half a step past each end);
+//   - the cells with D_S ≥ d lie past position d: Σ w ≤ Lcap − d + diag/2, and
+//     likewise for D_E.
+// Each family of nested sets, plus the per-cell caps (diag; diag/2 for each
+// end, diag for S on a circuit — it is both ends), is laminar, so the greedy
+// by descending F is the exact maximum of each relaxation, and each is a
+// ceiling: the smallest of the three is reported (a circuit has D_S = D_E,
+// only the first applies). Same binning and invalidation rules as above. It
+// knows nothing of "the way back must differ", so it is loose on circuits
+// along a single corridor. test-maxseg.mjs checks it against exact
+// enumeration between the two points and an independent recomputation.
 const MAXSEG_MAX_EFFORT = 8;
 const MAXSEG_EFFORT_POOL = 8;  // extra seeds are drawn from a pool this many times larger
 const MAXSEG_ANCHOR_BASE = 8;        // base crossings / base seeds of an anchored search
 const MAXSEG_ANCHOR_CROSSINGS = 32;  // crossings per unit of effort (replays only: cheap)
 const MAXSEG_ANCHOR_SEEDS = 12;      // extra seeds per unit of effort above 1
+const MAXSEG_JOIN_KAPPAS = [0.05, 0.3, 0.6, 0.9]; // how much heat may shade a join's step cost (fixed end)
+const MAXSEG_REJOIN = 4;             // best candidates replayed with every join shading
+const MAXSEG_POLISH_WORK = 2e7;      // cells scored by the final polish of a fixed-end line, at most
 
 function maxDensitySegment(opts) {
   const {
@@ -1756,6 +1803,12 @@ function maxDensitySegment(opts) {
   // fall back to the free search (the page would label it "from the point").
   const anchored = opts.anchor !== undefined && opts.anchor !== null;
   const anchor = anchored ? opts.anchor : -1;
+  // Fixed end (v97): absent / null = the line ends wherever it is best. The
+  // same strictness as the start, and an end alone is refused (the page
+  // always sends the start with it). End == start = a circuit.
+  const closed = opts.anchorEnd !== undefined && opts.anchorEnd !== null;
+  const endCell = closed ? opts.anchorEnd : -1;
+  const loop = closed && endCell === anchor;
 
   const drs = [-1, -1, -1, 0, 0, 1, 1, 1];
   const dcs = [-1, 0, 1, -1, 1, -1, 0, 1];
@@ -1767,6 +1820,10 @@ function maxDensitySegment(opts) {
   if (N > MAXSEG_MAX_CELLS) return { error: `grid_too_big (${N} cells)` };
   if (anchored && !(Number.isInteger(anchor) && anchor >= 0 && anchor < N && allowed[anchor])) {
     return { error: "anchor_blocked" };
+  }
+  if (closed && !anchored) return { error: "anchor_end_alone" };
+  if (closed && !(Number.isInteger(endCell) && endCell >= 0 && endCell < N && allowed[endCell])) {
+    return { error: "anchor_end_blocked" };
   }
 
   // Multi-segment ("consecutive sum-maxing"): after each found segment its
@@ -1984,6 +2041,10 @@ function maxDensitySegment(opts) {
   // NOT the lookback window (an early version exempted a full lookback and
   // the first lookback-worth of every return lane rode free).
   const haloAgeM = 3 * Math.max(dx, dy);
+  // A circuit (FIXED END below) has no ends: two cells are as far apart as
+  // the SHORTER way round, so the separation is taken modulo its length.
+  // 0 = an open line (every other search; set and reset by the closed runs).
+  let haloPeriod = 0;
   // Any path cell with along-path separation ≥ haloAgeM within the halo?
   const haloHit = (n, coord) => {
     const r = (n / W) | 0, c = n - r * W;
@@ -1993,7 +2054,10 @@ function maxDensitySegment(opts) {
       const rowBase = rr * W;
       for (let cc = c0; cc <= c1; cc++) {
         const i = rowBase + cc;
-        if (stampGen[i] === gen && Math.abs(coord - stamp[i]) >= haloAgeM) return true;
+        if (stampGen[i] !== gen) continue;
+        let sep = Math.abs(coord - stamp[i]);
+        if (haloPeriod > 0 && haloPeriod - sep < sep) sep = haloPeriod - sep;
+        if (sep >= haloAgeM) return true;
       }
     }
     return false;
@@ -2033,8 +2097,10 @@ function maxDensitySegment(opts) {
         let s = 0.5 * (F[cur] + F[n]) * lens[k] * turnF[dir * 8 + k];
         let d1 = 0, d2 = 0;
         if (eExp > 0) {
-          d1 = distM(nr, nc, otherR, otherC);
-          s *= elongF((d1 - dOther) / lens[k]);
+          if (otherR >= 0) {           // < 0: no global reference (a line with a fixed end)
+            d1 = distM(nr, nc, otherR, otherC);
+            s *= elongF((d1 - dOther) / lens[k]);
+          }
           if (anchR >= 0) {
             d2 = distM(nr, nc, anchR, anchC);
             s *= elongF((d2 - dAnch) / lens[k]);
@@ -2393,7 +2459,8 @@ function maxDensitySegment(opts) {
     for (let lr = 0; lr < wh; lr++) {
       const gBase = (lr + wr0) * W + wc0, lBase = lr * ww;
       for (let lc = 0; lc < ww; lc++) {
-        if (geoD[lBase + lc] === Infinity) continue;
+        // with a fixed end: only the cells some line between the points can use
+        if (closed ? !(geoD[lBase + lc] + geoE[lBase + lc] <= Lcap) : geoD[lBase + lc] === Infinity) continue;
         all++;
         const v = F[gBase + lc];
         if (v > 0) { s += v; cnt++; }
@@ -2432,19 +2499,20 @@ function maxDensitySegment(opts) {
       }
     }
   };
-  // The tree branch anchor → x, written into `pre` (cells after the anchor,
-  // in order); returns how many.
-  const treePath = (x) => {
+  // The tree branch root → x (tree given by its move array), written into
+  // `pre` (cells after the root, in order); returns how many.
+  const treePathFrom = (x, root, dirA) => {
     let n = 0, cell = x;
-    while (cell !== anchor && n < pre.length) {
+    while (cell !== root && n < pre.length) {
       pre[n++] = cell;
       const r = (cell / W) | 0, c = cell - r * W;
-      const k = rDir[(r - wr0) * ww + (c - wc0)];
+      const k = dirA[(r - wr0) * ww + (c - wc0)];
       cell = (r - drs[k]) * W + (c - dcs[k]);
     }
     for (let i = 0, j = n - 1; i < j; i++, j--) { const tmp = pre[i]; pre[i] = pre[j]; pre[j] = tmp; }
     return n;
   };
+  const treePath = (x) => treePathFrom(x, anchor, rDir);
   // Greedy spacing filter shared by the two candidate lists: the first nBase
   // at the seed separation, then up to nTotal at half of it — one recipe for
   // every effort, so a longer list always begins with a shorter one.
@@ -2672,14 +2740,663 @@ function maxDensitySegment(opts) {
     return total;
   };
 
+  // ---- Fixed end / circuit (see FIXED END above): everything below is used
+  // only with opts.anchorEnd; the other searches never reach it ----
+  let geoE = null;                 // geodesic distance from the end (m), window-local; geoD itself for a circuit
+  let eRes = null, eLen = null, eSum = null, eDir = null;   // the end's resistance tree
+  let jG = null, jL = null, jDir = null, jGen = null, jDone = null, jStamp = 0;   // the join's A*
+  let joinEps = 1;
+  const winIdx = (cell) => { const r = (cell / W) | 0, c = cell - r * W; return (r - wr0) * ww + (c - wc0); };
+  // A cell a line between the two points may use: in the window, and close
+  // enough to both that some line through it is no longer than Lcap.
+  const reachC = (cell) => {
+    const r = (cell / W) | 0, c = cell - r * W;
+    if (r < wr0 || r > wr1 || c < wc0 || c > wc1) return false;
+    const li = (r - wr0) * ww + (c - wc0);
+    return geoD[li] + geoE[li] <= Lcap;
+  };
+  // Shortest 8-neighbour distance with nothing in the way (metric, anisotropic).
+  const octM = (r1, c1, r2, c2) => {
+    const ar = Math.abs(r1 - r2), ac = Math.abs(c1 - c2), m = ar < ac ? ar : ac;
+    return m * diag + (ar - m) * dy + (ac - m) * dx;
+  };
+  // A lower bound on the length of any join of two cells over the window: no
+  // shorter than the open-ground distance, nor than the difference of their
+  // geodesic distances to either point (triangle inequality).
+  const gapM = (a, b) => {
+    const ar = (a / W) | 0, ac = a - ar * W, br = (b / W) | 0, bc = b - br * W;
+    let g = octM(ar, ac, br, bc);
+    const la = (ar - wr0) * ww + (ac - wc0), lb = (br - wr0) * ww + (bc - wc0);
+    const g1 = Math.abs(geoD[la] - geoD[lb]);
+    if (g1 > g) g = g1;
+    if (!loop) { const g2 = Math.abs(geoE[la] - geoE[lb]); if (g2 > g) g = g2; }
+    return g;
+  };
+  // Geodesic distance (m) from a cell over the window, capped at Lcap.
+  const geodesicIn = (root, out) => {
+    out.fill(Infinity);
+    out[winIdx(root)] = 0;
+    hN = 0; hPush(0, root);
+    while (hN > 0) {
+      hPop();
+      const d = hTopK, cell = hTopC;
+      const r = (cell / W) | 0, c = cell - r * W;
+      if (d > out[(r - wr0) * ww + (c - wc0)]) continue;
+      for (let k = 0; k < 8; k++) {
+        const nr = r + drs[k], nc = c + dcs[k];
+        if (nr < wr0 || nr > wr1 || nc < wc0 || nc > wc1) continue;
+        const n = nr * W + nc;
+        if (!allowed[n]) continue;
+        const nd = d + lens[k];
+        if (nd > Lcap) continue;
+        const ln = (nr - wr0) * ww + (nc - wc0);
+        if (nd < out[ln]) { out[ln] = nd; hPush(nd, n); }
+      }
+    }
+  };
+  // The shortest way between two cells over the whole grid, uncapped — only
+  // to word the "too far apart" error.
+  const distanceBetween = (a, b) => {
+    const D = new Float64Array(N).fill(Infinity);
+    D[a] = 0; hN = 0; hPush(0, a);
+    while (hN > 0) {
+      hPop();
+      const d = hTopK, cell = hTopC;
+      if (d > D[cell]) continue;
+      if (cell === b) return d;
+      const r = (cell / W) | 0, c = cell - r * W;
+      for (let k = 0; k < 8; k++) {
+        const nr = r + drs[k], nc = c + dcs[k];
+        if (nr < 0 || nr >= H || nc < 0 || nc >= W) continue;
+        const n = nr * W + nc;
+        if (!allowed[n]) continue;
+        const nd = d + lens[k];
+        if (nd < D[n]) { D[n] = nd; hPush(nd, n); }
+      }
+    }
+    return Infinity;
+  };
+  // Once per search, after prepareAnchor: the end's distances, its tree and
+  // the join's scratch. Returns an error when no line can join the points.
+  const prepareClosed = () => {
+    const er = (endCell / W) | 0, ec = endCell - er * W;
+    if (er < wr0 || er > wr1 || ec < wc0 || ec > wc1 || geoD[winIdx(endCell)] === Infinity) {
+      const d = distanceBetween(anchor, endCell);
+      return Number.isFinite(d) ? `ends_too_far (${Math.round(d)} m)` : "end_unreachable";
+    }
+    const Nw = wh * ww;
+    if (loop) geoE = geoD;
+    else {
+      geoE = new Float64Array(Nw);
+      geodesicIn(endCell, geoE);
+      eRes = new Float64Array(Nw); eLen = new Float32Array(Nw); eSum = new Float32Array(Nw); eDir = new Int8Array(Nw);
+    }
+    jG = new Float64Array(Nw); jL = new Float64Array(Nw); jDir = new Int8Array(Nw);
+    jGen = new Int32Array(Nw); jDone = new Int32Array(Nw);
+    return null;
+  };
+  // Resistance tree (as buildTree) from one point over the cells a line
+  // between the two may use, never through the other point. A branch stops
+  // where going on would leave no room to come back: its length plus the
+  // geodesic distance to the other point reaches the target.
+  const buildTreeClosed = (eps, root, skip, res, lenA, sumA, dirA, geoOther) => {
+    res.fill(Infinity);
+    const lr = winIdx(root);
+    res[lr] = 0; lenA[lr] = 0; sumA[lr] = 0; dirA[lr] = -1;
+    hN = 0; hPush(0, root);
+    while (hN > 0) {
+      hPop();
+      const d = hTopK, cell = hTopC;
+      const r = (cell / W) | 0, c = cell - r * W;
+      const li = (r - wr0) * ww + (c - wc0);
+      if (d > res[li]) continue;
+      const lenHere = lenA[li], sumHere = sumA[li];
+      if (lenHere + geoOther[li] >= targetLenM) continue;
+      const fHere = F[cell];
+      for (let k = 0; k < 8; k++) {
+        const nr = r + drs[k], nc = c + dcs[k];
+        if (nr < wr0 || nr > wr1 || nc < wc0 || nc > wc1) continue;
+        const n = nr * W + nc;
+        if (n === skip) continue;
+        const ln = (nr - wr0) * ww + (nc - wc0);
+        if (!(geoD[ln] + geoE[ln] <= Lcap)) continue;      // blocked, or no line through it
+        const fb = 0.5 * (fHere + F[n]);
+        const nd = d + (fb > 0 ? lens[k] * eps / (eps + fb) : lens[k]);
+        if (nd < res[ln]) {
+          res[ln] = nd; lenA[ln] = lenHere + lens[k]; sumA[ln] = sumHere + fb * lens[k]; dirA[ln] = k;
+          hPush(nd, n);
+        }
+      }
+    }
+  };
+  // The `cap` best cells of a tree (not its root) by its branch sum or by the
+  // cell's own heat, sorted, ties by cell index.
+  const treePool = (cap, res, sumA, root, bySum) => {
+    heapN = 0;
+    for (let lr = 0; lr < wh; lr++) {
+      const gBase = (lr + wr0) * W + wc0, lBase = lr * ww;
+      for (let lc = 0; lc < ww; lc++) {
+        const li = lBase + lc;
+        if (res[li] === Infinity) continue;
+        const i = gBase + lc;
+        if (i === root) continue;
+        const v = bySum ? sumA[li] : F[i];
+        if (!(v > 0)) continue;
+        if (heapN < cap) {
+          heapIdx[heapN] = i; heapVal[heapN] = v; heapUp(heapN++);
+        } else if (v > heapVal[0]) {
+          heapIdx[0] = i; heapVal[0] = v; heapDown();
+        }
+      }
+    }
+    const pool = [];
+    for (let i = 0; i < heapN; i++) pool.push([heapVal[i], heapIdx[i]]);
+    pool.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+    return pool;
+  };
+  // The shortest way (A*) from a to b over the cells a line may use that the
+  // run has not taken, no longer than `budget`. kappa > 0 shades each step by
+  // its heat (cost × (1 − kappa·F̄/(F̄ + ε))), so among the near-shortest ways
+  // the hotter one is taken. noDirect forbids the single step a → b (a
+  // circuit of two cells is not a circuit). Returns the cells strictly
+  // between a and b, in order, or null.
+  const joinEnds = (a, b, budget, kappa, noDirect) => {
+    jStamp++;
+    const br = (b / W) | 0, bc = b - br * W;
+    const ar = (a / W) | 0, ac = a - ar * W;
+    const hScale = 1 - kappa;
+    const la = (ar - wr0) * ww + (ac - wc0);
+    jG[la] = 0; jL[la] = 0; jDir[la] = -1; jGen[la] = jStamp;
+    hN = 0; hPush(hScale * octM(ar, ac, br, bc), a);
+    while (hN > 0) {
+      hPop();
+      const cell = hTopC;
+      const r = (cell / W) | 0, c = cell - r * W;
+      const li = (r - wr0) * ww + (c - wc0);
+      if (jDone[li] === jStamp) continue;
+      jDone[li] = jStamp;
+      if (cell === b) {
+        const out = [];
+        let x = b;
+        while (x !== a) {
+          const xr = (x / W) | 0, xc = x - xr * W;
+          const k = jDir[(xr - wr0) * ww + (xc - wc0)];
+          x = (xr - drs[k]) * W + (xc - dcs[k]);
+          if (x !== a) out.push(x);
+        }
+        return out.reverse();
+      }
+      const g = jG[li], l = jL[li], fHere = F[cell];
+      for (let k = 0; k < 8; k++) {
+        const nr = r + drs[k], nc = c + dcs[k];
+        if (nr < wr0 || nr > wr1 || nc < wc0 || nc > wc1) continue;
+        const n = nr * W + nc;
+        if (n === b) { if (noDirect && cell === a) continue; }
+        else if (visitGen[n] === gen || !reachC(n)) continue;
+        const ln = (nr - wr0) * ww + (nc - wc0);
+        if (jDone[ln] === jStamp) continue;
+        const nl = l + lens[k];
+        const h = octM(nr, nc, br, bc);
+        if (nl + h > budget + 1e-9) continue;
+        let cost = lens[k];
+        if (kappa > 0) {
+          const fb = 0.5 * (fHere + F[n]);
+          if (fb > 0) cost *= 1 - kappa * fb / (fb + joinEps);
+        }
+        const ng = g + cost;
+        if (jGen[ln] !== jStamp || ng < jG[ln]) {
+          jGen[ln] = jStamp; jG[ln] = ng; jL[ln] = nl; jDir[ln] = k;
+          hPush(ng + hScale * h, n);
+        }
+      }
+    }
+    return null;
+  };
+  const moveOf = (a, b) => {
+    const j = (((b / W) | 0) - ((a / W) | 0) + 1) * 3 + ((b % W) - (a % W) + 1);
+    return j < 4 ? j : j - 1;
+  };
+  // The score of a finished line, walked from the start: the same per-step
+  // penalties as the growth (turn; with the elongation knob, the trailing
+  // anchor and the halo — modulo the length on a circuit), so a line's score
+  // depends on the line alone, not on how it was grown.
+  const scoreClosed = (path) => {
+    let total = 0;
+    for (let i = 1; i < path.length; i++) total += lens[moveOf(path[i - 1], path[i])];
+    gen++;
+    haloPeriod = loop ? total : 0;
+    const cum = [0];
+    let len = 0, dir = 8, Rraw = 0, Rsrch = 0, Rpen = 0;
+    stamp[path[0]] = 0; stampGen[path[0]] = gen;
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i], k = moveOf(a, b);
+      const base = 0.5 * (F[a] + F[b]) * lens[k];
+      let pen = base * turnF[dir * 8 + k];
+      if (eExp > 0) {
+        if (lookM > 0 && len >= lookM) {
+          const j = bsearchLE(cum, len - lookM);
+          const an = path[j >= 0 ? j : 0];
+          const anR = (an / W) | 0, anC = an - anR * W;
+          const d0 = distM((a / W) | 0, a % W, anR, anC);
+          pen *= elongF((distM((b / W) | 0, b % W, anR, anC) - d0) / lens[k]);
+        }
+        if (haloF < 1 && haloHit(b, len + lens[k])) pen *= haloF;
+      }
+      Rraw += diversify ? 0.5 * (density[a] + density[b]) * lens[k] : base;
+      Rsrch += base;
+      Rpen += pen;
+      len += lens[k];
+      cum.push(len);
+      dir = k;
+      if (i < path.length - 1 || !loop) { stamp[b] = len; stampGen[b] = gen; }
+    }
+    haloPeriod = 0;
+    return { Rraw, Rsrch, Rpen, len };
+  };
+  // Local polish of a finished line, its ends kept: swap one cell for another
+  // that joins the same two neighbours, slip a cell into a step (a detour),
+  // or cut a cell out (a shortcut) — whichever raises the line's own score
+  // (scoreClosed), first improvement, until a whole pass changes nothing or
+  // the work budget is spent. Every move keeps the line simple and within
+  // Lcap, and a line that reached 95 % of the target keeps reaching it. The
+  // growth stops as soon as the ends can be joined and the join is the
+  // shortest way, so the slack between the target and Lcap was left unused:
+  // this is what spends it on the hottest cells next to the line.
+  const stepLen = (a, b) => {
+    const ar = (a / W) | 0, br = (b / W) | 0, dr = br - ar, dc = (b - br * W) - (a - ar * W);
+    if (dr < -1 || dr > 1 || dc < -1 || dc > 1 || (dr === 0 && dc === 0)) return -1;
+    return lens[moveOf(a, b)];
+  };
+  const polishClosed = (path, sc) => {
+    let p = Array.from(path), cur = sc;
+    const minLen = cur.len >= 0.95 * targetLenM ? 0.95 * targetLenM : 0;
+    const mark = ++gen;
+    for (const x of p) visitGen[x] = mark;
+    let budget = MAXSEG_POLISH_WORK;
+    const tryPath = (q) => {
+      budget -= q.length;
+      const s2 = scoreClosed(q);
+      if (s2.Rpen > cur.Rpen + 1e-9 * Math.abs(cur.Rpen)) { p = q; cur = s2; return true; }
+      return false;
+    };
+    for (let changed = true; changed && budget > 0;) {
+      changed = false;
+      for (let i = 0; i < p.length - 1 && budget > 0; i++) {
+        const a = p[i], b = p[i + 1], ab = stepLen(a, b);
+        const ar = (a / W) | 0, ac = a - ar * W;
+        // Substitute p[i+1] (an inner cell) by a cell next to both its neighbours.
+        if (i + 2 < p.length) {
+          const c = p[i + 2], bc = stepLen(b, c);
+          for (let k = 0; k < 8 && budget > 0; k++) {
+            const nr = ar + drs[k], nc = ac + dcs[k];
+            if (nr < 0 || nr >= H || nc < 0 || nc >= W) continue;
+            const x = nr * W + nc;
+            if (visitGen[x] === mark || !reachC(x)) continue;
+            const xc = stepLen(x, c);
+            if (xc < 0) continue;
+            const nl = cur.len - ab - bc + lens[k] + xc;
+            if (nl > Lcap + 1e-9 || nl < minLen) continue;
+            const q = p.slice(); q[i + 1] = x;
+            if (tryPath(q)) { visitGen[b] = 0; visitGen[x] = mark; changed = true; break; }
+          }
+        }
+        // Detour: a new cell between p[i] and p[i+1].
+        for (let k = 0; k < 8 && budget > 0; k++) {
+          const nr = ar + drs[k], nc = ac + dcs[k];
+          if (nr < 0 || nr >= H || nc < 0 || nc >= W) continue;
+          const x = nr * W + nc;
+          if (visitGen[x] === mark || !reachC(x)) continue;
+          const xb = stepLen(x, p[i + 1]);
+          if (xb < 0) continue;
+          const nl = cur.len - stepLen(p[i], p[i + 1]) + lens[k] + xb;
+          if (nl > Lcap + 1e-9) continue;
+          const q = p.slice(0, i + 1); q.push(x); for (let j = i + 1; j < p.length; j++) q.push(p[j]);
+          if (tryPath(q)) { visitGen[x] = mark; changed = true; break; }
+        }
+        // Shortcut: drop p[i+1] when p[i] and p[i+2] are neighbours.
+        if (i + 2 < p.length && (!loop || p.length > 4)) {
+          const x = p[i + 1], ac2 = stepLen(p[i], p[i + 2]);
+          if (ac2 >= 0) {
+            const nl = cur.len - stepLen(p[i], x) - stepLen(x, p[i + 2]) + ac2;
+            if (nl >= minLen) {
+              const q = p.slice(0, i + 1); for (let j = i + 2; j < p.length; j++) q.push(p[j]);
+              if (tryPath(q)) { visitGen[x] = 0; changed = true; }
+            }
+          }
+        }
+      }
+    }
+    return { path: Int32Array.from(p), Rpen: cur.Rpen, Rraw: cur.Rraw, Rsrch: cur.Rsrch, len: cur.len };
+  };
+  // One run: replay `pre` (the first nPre cells after the start, or after the
+  // end when preSide is 1) as forced steps, then grow BOTH legs — one from the
+  // start, one from the end (on a circuit, two legs leaving the point) — with
+  // the free search's step scores, minus the reference to the other end, and
+  // never a step that leaves the two leg ends further apart than what is left
+  // of Lcap. When the rope already taken plus the least it takes to join the
+  // ends reaches the target, join them (joinEnds); a join that does not fit
+  // pulls the longer leg back, 1, 2, 4… cells, and tries again.
+  const growClosed = (nPre, preSide, kappas) => {
+    const T = targetLenM;
+    gen++;
+    haloPeriod = loop ? T : 0;
+    // Along-line coordinates for the halo: the start's leg counts up from 0,
+    // the end's leg down from T (where the line should end).
+    visitGen[anchor] = gen; stamp[anchor] = 0; stampGen[anchor] = gen;
+    if (!loop) { visitGen[endCell] = gen; stamp[endCell] = T; stampGen[endCell] = gen; }
+    const hArr = [], hCum = [], tArr = [], tCum = [];
+    let hEnd = anchor, tEnd = endCell, hLen = 0, tLen = 0, hDir = 8, tDir = 8, len = 0, pi = 0;
+    for (;;) {
+      if (len + gapM(hEnd, tEnd) >= T) break;
+      const forcedN = pi < nPre ? pre[pi++] : -1;
+      let bestScore = -Infinity, bestN = -1, bestK = -1, bestSide = 0;
+      for (let side = 0; side < 2; side++) {
+        if (forcedN >= 0 && side !== preSide) continue;
+        const end = side === 0 ? hEnd : tEnd, other = side === 0 ? tEnd : hEnd;
+        const dir = side === 0 ? hDir : tDir, legLen = side === 0 ? hLen : tLen;
+        const r = (end / W) | 0, c = end - r * W;
+        // Trailing anchor lookM behind this end, along its own leg — on a
+        // circuit through the point into the other leg (the two are one line).
+        let anch = -1;
+        if (eExp > 0 && lookM > 0) {
+          if (legLen >= lookM) {
+            const i = bsearchLE(side === 0 ? hCum : tCum, legLen - lookM);
+            anch = i >= 0 ? (side === 0 ? hArr : tArr)[i] : (side === 0 ? anchor : endCell);
+          } else if (loop) {
+            const i = bsearchGE(side === 0 ? tCum : hCum, lookM - legLen);
+            anch = i >= 0 ? (side === 0 ? tArr : hArr)[i] : -1;
+          }
+        }
+        const anchR = anch >= 0 ? (anch / W) | 0 : -1, anchC = anch >= 0 ? anch - anchR * W : -1;
+        const dA0 = anch >= 0 ? distM(r, c, anchR, anchC) : 0;
+        const sideSign = side === 0 ? 1 : -1;
+        let kFrom = 0, kTo = 8;
+        if (forcedN >= 0) {
+          const nr = (forcedN / W) | 0, nc = forcedN - nr * W;
+          const j = (nr - r + 1) * 3 + (nc - c + 1);
+          if (Math.abs(nr - r) <= 1 && Math.abs(nc - c) <= 1 && j !== 4) { kFrom = j < 4 ? j : j - 1; kTo = kFrom + 1; }
+          else kTo = 0;                                     // broken prefix: finish greedily
+        }
+        for (let k = kFrom; k < kTo; k++) {
+          const nr = r + drs[k], nc = c + dcs[k];
+          if (nr < 0 || nr >= H || nc < 0 || nc >= W) continue;
+          const n = nr * W + nc;
+          if (visitGen[n] === gen || !reachC(n)) continue;
+          const after = len + lens[k] + gapM(n, other);
+          if (after > Lcap) continue;                       // the ends could no longer be joined
+          const coordN = side === 0 ? hLen + lens[k] : T - (tLen + lens[k]);
+          const base = 0.5 * (F[end] + F[n]) * lens[k];
+          let pen = base * turnF[dir * 8 + k];
+          if (eExp > 0) {
+            if (anch >= 0) pen *= elongF((distM(nr, nc, anchR, anchC) - dA0) / lens[k]);
+            if (haloF < 1 && haloHit(n, coordN)) pen *= haloF;
+          }
+          let score = 0;
+          if (forcedN < 0) {
+            visitGen[n] = gen;
+            // Lookahead within the slack: what is left once the join is paid for.
+            const rollSum = rollout(n, k, -1, -1, anchR, anchC, coordN, sideSign, T - after);
+            visitGen[n] = 0;
+            score = (pen + rollSum) / (lens[k] + rolloutLenOut);
+          }
+          if (score > bestScore) { bestScore = score; bestN = n; bestK = k; bestSide = side; }
+        }
+      }
+      if (bestN < 0) {
+        if (forcedN >= 0) { pi = nPre; continue; }          // forced cell unusable: finish greedily
+        break;                                              // both legs stuck
+      }
+      visitGen[bestN] = gen;
+      len += lens[bestK];
+      if (bestSide === 0) {
+        hArr.push(bestN); hLen += lens[bestK]; hCum.push(hLen); hEnd = bestN; hDir = bestK; stamp[bestN] = hLen;
+      } else {
+        tArr.push(bestN); tLen += lens[bestK]; tCum.push(tLen); tEnd = bestN; tDir = bestK; stamp[bestN] = T - tLen;
+      }
+      stampGen[bestN] = gen;
+    }
+    // Join the two ends, pulling back until it fits. A join is tried at each
+    // shading in `kappas` (the near-shortest way; on the replays of the best
+    // candidates also ways that bend further toward the heat while the budget
+    // allows) and the best whole line wins, by the same rule as the candidates.
+    let joins = [];
+    const keep = loop ? 1 : 0;                              // a circuit keeps one cell: S → x → … → S
+    for (let pull = 1; ; pull *= 2) {
+      const nCells = hArr.length + tArr.length;
+      if (nCells < keep) break;
+      const budget = Lcap - len, noDirect = loop && nCells === 1;
+      joins = [];
+      for (const kap of kappas) {
+        const j = joinEnds(hEnd, tEnd, budget, kap, noDirect);
+        if (j && !joins.some((o) => o.length === j.length && o.every((v, x) => v === j[x]))) joins.push(j);
+      }
+      if (!joins.length) { const j = joinEnds(hEnd, tEnd, budget, 0, noDirect); if (j) joins.push(j); }
+      if (joins.length || nCells === keep) break;
+      for (let i = 0; i < pull && hArr.length + tArr.length > keep; i++) {
+        let x;
+        if (hArr.length && (hLen > tLen || !tArr.length)) {
+          x = hArr.pop(); hCum.pop();
+          hLen = hCum.length ? hCum[hCum.length - 1] : 0;
+          hEnd = hArr.length ? hArr[hArr.length - 1] : anchor;
+        } else {
+          x = tArr.pop(); tCum.pop();
+          tLen = tCum.length ? tCum[tCum.length - 1] : 0;
+          tEnd = tArr.length ? tArr[tArr.length - 1] : endCell;
+        }
+        visitGen[x] = 0; stampGen[x] = 0;                   // 0 ≠ any gen ≥ 1
+      }
+      len = hLen + tLen;
+    }
+    haloPeriod = 0;
+    if (!joins.length) return null;
+    let out = null;
+    for (const join of joins) {
+      const path = new Int32Array(2 + hArr.length + join.length + tArr.length);
+      let p = 0;
+      path[p++] = anchor;
+      for (let i = 0; i < hArr.length; i++) path[p++] = hArr[i];
+      for (let i = 0; i < join.length; i++) path[p++] = join[i];
+      for (let i = tArr.length - 1; i >= 0; i--) path[p++] = tArr[i];
+      path[p++] = endCell;
+      const sc = scoreClosed(path);
+      const full = sc.len >= 0.95 * T, oFull = out && out.len >= 0.95 * T;
+      if (!out || (full && !oFull) || (full === oFull && (full ? sc.Rpen > out.Rpen : sc.len > out.len))) {
+        out = { path, Rpen: sc.Rpen, Rraw: sc.Rraw, Rsrch: sc.Rsrch, len: sc.len };
+      }
+    }
+    return out;
+  };
+  const findClosed = (pBase, pScale) => {
+    // Candidates, as with the start alone: the plain run; each first move out
+    // of each point; and, along each point's resistance tree (one or two, by
+    // the same rule), its richest branches and its hottest cells — the end's
+    // tree feeding the end's leg.
+    fieldScales();
+    joinEps = scalePos;
+    const epsList = scaleAll < 0.5 * scalePos ? [scalePos, scaleAll] : [scalePos];
+    const ends = loop ? 1 : 2;
+    const nSeedMax = MAXSEG_ANCHOR_BASE + MAXSEG_ANCHOR_SEEDS * (effort - 1);
+    const nCross = MAXSEG_ANCHOR_CROSSINGS * effort;
+    const T = targetLenM;
+    const best = { Rsel: -Infinity, Rraw: 0, Rsrch: 0, len: 0, path: null };
+    let nCand = 1 + ends * (8 + epsList.length * nCross + nSeedMax), ci = 0;
+    const quick = MAXSEG_JOIN_KAPPAS.slice(0, 1);   // the candidates' own runs: the near-shortest join only
+    // a beats b: a full line (≥ 95 % of the target) beats a short one; then
+    // the score; two short ones, the longer.
+    const beats = (aLen, aR, bLen, bR) => {
+      const aF = aLen >= 0.95 * T, bF = bLen >= 0.95 * T;
+      return (aF && !bF) || (aF === bF && (aF ? aR > bR : aLen > bLen));
+    };
+    // Every candidate has an effort LEVEL — the lowest effort whose lists
+    // hold it (the lists are prefix-stable). Each level keeps its own
+    // MAXSEG_REJOIN best runs; those are replayed with every join shading and
+    // the best replay of each level is polished. What a level adds depends
+    // only on that level's candidates, so a higher effort only adds finished
+    // lines to choose from: never worse, by the same rule.
+    const tops = Array.from({ length: effort + 1 }, () => []);
+    const take = (run) => {
+      if (run && (!best.path || beats(run.len, run.Rpen, best.len, best.Rsel))) {
+        best.Rsel = run.Rpen; best.Rraw = run.Rraw; best.Rsrch = run.Rsrch; best.len = run.len; best.path = run.path;
+      }
+    };
+    const consider = (nPre, side, level) => {
+      const run = growClosed(nPre, side, quick);
+      if (!run) return;
+      take(run);
+      const top = tops[level];
+      let at = top.length;
+      while (at > 0 && beats(run.len, run.Rpen, top[at - 1].len, top[at - 1].Rpen)) at--;
+      if (at < MAXSEG_REJOIN) {
+        top.splice(at, 0, { len: run.len, Rpen: run.Rpen, side, pre: pre.slice(0, nPre) });
+        if (top.length > MAXSEG_REJOIN) top.pop();
+      }
+    };
+    const crossLevel = (i) => 1 + Math.floor(i / MAXSEG_ANCHOR_CROSSINGS);
+    const seedLevel = (i) => i < MAXSEG_ANCHOR_BASE ? 1 : 2 + Math.floor((i - MAXSEG_ANCHOR_BASE) / MAXSEG_ANCHOR_SEEDS);
+    const tick = () => postMessage({ kind: "progress", progress: pBase + pScale * Math.min(1, ++ci / nCand) });
+    consider(0, 0, 1); tick();
+    for (let side = 0; side < ends; side++) {
+      const root = side === 0 ? anchor : endCell;
+      const rr = (root / W) | 0, rc = root - rr * W;
+      for (let k = 0; k < 8; k++) {
+        const nr = rr + drs[k], nc = rc + dcs[k];
+        if (nr >= 0 && nr < H && nc >= 0 && nc < W) {
+          const n = nr * W + nc;
+          if (n !== anchor && n !== endCell && reachC(n)) { pre[0] = n; consider(1, side, 1); }
+        }
+        tick();
+      }
+    }
+    for (let ti = 0; ti < epsList.length; ti++) {
+      for (let side = 0; side < ends; side++) {
+        const root = side === 0 ? anchor : endCell;
+        const skip = loop ? -1 : side === 0 ? endCell : anchor;
+        const res = side === 0 ? rRes : eRes, lenA = side === 0 ? rLen : eLen;
+        const sumA = side === 0 ? rSum : eSum, dirA = side === 0 ? rDir : eDir;
+        buildTreeClosed(epsList[ti], root, skip, res, lenA, sumA, dirA, side === 0 ? geoE : geoD);
+        const cross = spaced(treePool(bigPool, res, sumA, root, true), MAXSEG_ANCHOR_BASE, nCross);
+        nCand -= nCross - cross.length;
+        cross.forEach((x, i) => { consider(treePathFrom(x, root, dirA), side, crossLevel(i)); tick(); });
+        if (ti === 0) {
+          const seeds = spaced(treePool(bigPool, res, sumA, root, false), MAXSEG_ANCHOR_BASE, nSeedMax);
+          nCand -= nSeedMax - seeds.length;
+          seeds.forEach((x, i) => { consider(treePathFrom(x, root, dirA), side, seedLevel(i)); tick(); });
+        }
+      }
+    }
+    // Each level's best runs again, now trying every join shading; the best
+    // replay of the level is polished.
+    for (let level = 1; level <= effort; level++) {
+      let lb = null;
+      for (const c of tops[level]) {
+        pre.set(c.pre);
+        const run = growClosed(c.pre.length, c.side, MAXSEG_JOIN_KAPPAS);
+        if (!run) continue;
+        take(run);
+        if (!lb || beats(run.len, run.Rpen, lb.len, lb.Rpen)) lb = run;
+      }
+      if (lb) take(polishClosed(lb.path, lb));
+    }
+    if (!best.path) return null;
+    const p = best.path, a = p[0], b = p[p.length - 1];
+    const chord = distM((a / W) | 0, a % W, (b / W) | 0, b % W);
+    return {
+      path: p, sum: best.Rraw, lengthM: best.len, straightness: best.len > 0 ? chord / best.len : 0,
+      score: best.Rsel, searchSum: best.Rsrch,
+    };
+  };
+  // Certified ceiling of a line from the start to the end (FIXED END note):
+  // the smallest of the polymatroid greedies over the cells such a line can
+  // use, hottest first (popped from a heap only as far as a greedy reads).
+  let cOrd = null;
+  const closedCeiling = () => {
+    let n = 0, maxKey = 0;
+    for (let lr = 0; lr < wh; lr++) {
+      const gBase = (lr + wr0) * W + wc0, lBase = lr * ww;
+      for (let lc = 0; lc < ww; lc++) {
+        const li = lBase + lc;
+        if (!(geoD[li] + geoE[li] <= Lcap)) continue;
+        const i = gBase + lc;
+        if (!(F[i] > 0)) continue;
+        cb[n++] = i;
+        const kMax = geoD[li] > geoE[li] ? geoD[li] : geoE[li];
+        if (kMax > maxKey) maxKey = kMax;
+      }
+    }
+    const down = (i, size) => {
+      const cell = cb[i], v = F[cell];
+      for (;;) {
+        let m = 2 * i + 1;
+        if (m >= size) break;
+        if (m + 1 < size && F[cb[m + 1]] > F[cb[m]]) m++;
+        if (F[cb[m]] <= v) break;
+        cb[i] = cb[m]; i = m;
+      }
+      cb[i] = cell;
+    };
+    for (let i = (n >> 1) - 1; i >= 0; i--) down(i, n);
+    if (!cOrd) cOrd = new Int32Array(cb.length);
+    let got = 0, left = n;
+    const nth = (i) => {
+      while (got <= i && left > 0) {
+        cOrd[got++] = cb[0];
+        cb[0] = cb[--left];
+        if (left > 0) down(0, left);
+      }
+      return i < got ? cOrd[i] : -1;
+    };
+    const nb = Math.floor(maxKey / binM) + 2;
+    const sl = new Float64Array(nb);
+    // key: geoD or geoE (the sets "at least d from this point"), or null for
+    // min(geoD, geoE) (the sets "at least d from both" — between positions d
+    // and len − d, so twice the room is gone).
+    const chain = (key) => {
+      let lowSat = nb;
+      for (let b = 0; b < nb; b++) {
+        const v = key ? Math.min(Lcap, Lcap - b * binM + diag / 2) : Math.min(Lcap, Lcap - 2 * b * binM + diag);
+        sl[b] = v > 0 ? v : 0;
+        if (!(v > 0) && b < lowSat) lowSat = b;
+      }
+      let total = 0;
+      for (let i = 0; lowSat > 0; i++) {
+        const cell = nth(i);
+        if (cell < 0) break;
+        const li = winIdx(cell);
+        const kv = key ? key[li] : Math.min(geoD[li], geoE[li]);
+        let bin = Math.floor(kv * (1 - 1e-6) / binM);
+        if (bin > nb - 1) bin = nb - 1;
+        if (bin >= lowSat) continue;
+        let a = cell === anchor ? (loop ? diag : diag / 2) : cell === endCell ? diag / 2 : diag;
+        for (let b = 0; b <= bin; b++) if (sl[b] < a) a = sl[b];
+        if (!(a > 0)) continue;
+        total += F[cell] * a;
+        for (let b = 0; b <= bin; b++) {
+          const rest = sl[b] - a;
+          if (rest > 0) sl[b] = rest;
+          else { sl[b] = 0; if (b < lowSat) lowSat = b; }
+        }
+      }
+      return total;
+    };
+    let ub = chain(null);
+    if (!loop) ub = Math.min(ub, chain(geoD), chain(geoE));
+    return ub;
+  };
+
   // ---- Segment loop: find, peel (zero the tube), repeat ----
   const segments = [];
   if (anchored) prepareAnchor();
   else for (let ti = 0; ti < nTR; ti++) for (let tj = 0; tj < nTC; tj++) computeTile(ti, tj);
+  if (closed) {
+    const err = prepareClosed();
+    if (err) return { error: err };
+  }
   for (let g = 0; g < nSeg; g++) {
     const pBase = progressBase + progressScale * (g / nSeg), pScale = progressScale / nSeg;
     let res;
-    if (anchored) {
+    if (closed) {
+      res = findClosed(pBase, pScale);
+    } else if (anchored) {
       res = findAnchored(pBase, pScale);
     } else {
       const starts = pickStarts();
@@ -2692,7 +3409,7 @@ function maxDensitySegment(opts) {
     // behaviour: even a zero field returns its best-effort path).
     if (g > 0 && !(res.sum > 0)) break;
     // Certified floor against the ceiling of the field THIS search read.
-    res.bound = anchored ? anchoredCeiling() : ceiling();
+    res.bound = closed ? closedCeiling() : anchored ? anchoredCeiling() : ceiling();
     res.floor = res.bound > 0 ? Math.min(1, res.searchSum / res.bound) : null;
     segments.push(res);
     if (g < nSeg - 1) {
@@ -2718,7 +3435,9 @@ function maxDensitySegment(opts) {
       }
     }
   }
-  if (!segments.length) return { error: "unreachable" };
+  // A circuit can be impossible where a line is not (a point at the end of a
+  // one-cell lane): say which.
+  if (!segments.length) return { error: loop ? "no_circuit" : "unreachable" };
   return { segments };
 }
 
