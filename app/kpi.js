@@ -223,12 +223,13 @@ function renderKpiBlock() {
     const budget = kpi.eMax > 0
       ? t("kpi.meta_budget", fmtNum(kpi.eMax)) + (kpi.mode === "round" && kpi.eMaxMode ? ` (${t("budget." + kpi.eMaxMode)})` : "")
       : t("kpi.meta_no_budget");
-    let s = t("kpi.meta", kpi.K, t("kpi.mode." + kpi.mode), budget);
-    if (!kpi.refsMatch) s += `<br/>${t("kpi.refs_changed")}`;
-    metaEl.innerHTML = s;
+    // The run's settings line sits in the "how it works" fold (v94); what a
+    // person has to know now — the points changed — is a warning, below.
+    metaEl.textContent = t("kpi.meta", kpi.K, t("kpi.mode." + kpi.mode), budget);
   }
   if (warnEl) {
     const msgs = [];
+    if (!kpi.refsMatch) msgs.push(t("kpi.refs_changed"));
     if (kpi.eMax > 0 && (ev.eK * ev.corr > kpi.eMax || ev.eJ * ev.corr > kpi.eMax)) {
       msgs.push(t("kpi.warn_budget", kpi.eMax));
     }

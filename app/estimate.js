@@ -481,14 +481,19 @@ export function formatSci(v) {
 }
 
 // ------- DEM metadata formatters -------
+// The cell's size in metres and, for a raster in degrees, in degrees too
+// (the panel shows the first on its one line and folds the second away).
 export function formatCellSize(dx, dy, originY, H, isGeographic) {
   if (isGeographic) {
     const latRef = originY - (H * dy) / 2;
     const dxM = dx * 111320 * Math.cos((latRef * Math.PI) / 180);
     const dyM = dy * 110574;
-    return `<span class="v">${fmtNum(dxM, 1)} × ${fmtNum(dyM, 1)} m</span> <span style="opacity:0.6">(${dx.toExponential(2)}° × ${dy.toExponential(2)}°)</span>`;
+    return {
+      metres: `<span class="v">${fmtNum(dxM, 1)} × ${fmtNum(dyM, 1)} m</span>`,
+      degrees: `${dx.toExponential(2)}° × ${dy.toExponential(2)}°`,
+    };
   }
-  return `<span class="v">${fmtNum(dx, 1)} × ${fmtNum(dy, 1)} m</span>`;
+  return { metres: `<span class="v">${fmtNum(dx, 1)} × ${fmtNum(dy, 1)} m</span>`, degrees: null };
 }
 
 export function formatCoverage(W, H, dx, dy, originY, isGeographic) {
@@ -501,5 +506,5 @@ export function formatCoverage(W, H, dx, dy, originY, isGeographic) {
     xKm = (W * dx) / 1000;
     yKm = (H * dy) / 1000;
   }
-  return t("dem.meta_coverage", `<span class="v">${fmtNum(xKm, 2)} × ${fmtNum(yKm, 2)} km</span>`);
+  return `<span class="v">${fmtNum(xKm, 2)} × ${fmtNum(yKm, 2)} km</span>`;
 }

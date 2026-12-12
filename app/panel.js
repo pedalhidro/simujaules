@@ -3,7 +3,7 @@
 import "./i18n.js"; // evaluation order — see ../app.js
 import { deriveCost } from "../lib/cost.js";
 import { currentLang, fmtNum, setLang, t } from "./i18n.js";
-import { DEFAULT_LAYER_ORDER, applyLayerOrder, layerOrder, setLayerOrder } from "./map.js";
+import { applyLayerOrder, layerOrder, reconcileLayerOrder, setLayerOrder } from "./map.js";
 import { escapeHtml, state } from "./state.js";
 import { computeMode } from "./compute-source.js";
 import { status } from "./dom.js";
@@ -157,6 +157,7 @@ const PERSIST_IDS = [
   // Visualization
   "basemap-select", "tile-visible", "tile-opacity", "relief-visible", "relief-opacity",
   "energy-visible", "energy-opacity", "energy-source", "vmin", "vmax",
+  "reach-visible", "reach-opacity",
   "passes-visible", "passes-opacity", "passes-source", "passes-vmin", "passes-vmax",
   "passes-gamma", "passes-mean-window", "passes-blend",
   "passes-vmin-b", "passes-vmax-b", "passes-gamma-b", "passes-mean-window-b",
@@ -329,9 +330,9 @@ export function applyConfig(cfg, opts = {}) {
     if (radio && !radio.disabled) radio.checked = true;
   }
   syncComputeSourceUI();
-  if (Array.isArray(cfg.layerOrder) && cfg.layerOrder.length) {
-    const valid = cfg.layerOrder.filter((k) => DEFAULT_LAYER_ORDER.includes(k));
-    setLayerOrder(valid.concat(DEFAULT_LAYER_ORDER.filter((k) => !valid.includes(k))));
+  const cfgOrder = reconcileLayerOrder(cfg.layerOrder);
+  if (cfgOrder) {
+    setLayerOrder(cfgOrder);
     if (persist) try { localStorage.setItem("simu-layer-order", JSON.stringify(layerOrder)); } catch {}
     applyLayerOrder();
   }

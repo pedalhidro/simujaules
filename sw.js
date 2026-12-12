@@ -30,7 +30,7 @@
 // lingering until manual reload.
 // The per-version history lives in CHANGELOG.md only (its newest heading
 // must equal VERSION — test-changelog.mjs checks it).
-const VERSION  = "v93";
+const VERSION  = "v94";
 const PRECACHE = `simu-precache-${VERSION}`;
 const RUNTIME  = `simu-runtime-${VERSION}`;
 
@@ -149,6 +149,7 @@ const PRECACHE_URLS = [
   "./lib/maxseg-coarsen.js",
   "./lib/pair-flow.js",
   "./lib/pool-merge.js",
+  "./lib/reach.js",
   "./lib/ref-energy.js",
   "./lib/run-message.js",
   "./lib/water-raster.js",

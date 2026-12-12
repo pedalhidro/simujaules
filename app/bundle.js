@@ -29,6 +29,7 @@ import {
   COLORMAPS, activeColormap, applyColormapToLegend, setActiveColormap,
 } from "./colormaps.js";
 import { readRasterFromGeoTIFF, writeRasterAsGeoTIFF } from "./geotiff.js";
+import { reachCountFromPercent, reachDiffCount, reachPercentRaster } from "../lib/reach.js";
 import {
   bridgesEnabled, corridorOffsetMetres, impassableEnabled, recomputeCorridors,
 } from "./grid.js";
@@ -423,6 +424,18 @@ function buildMetadata(result, withOutputs = true) {
       md.outputs.passesUnconstrained = (!state.lastGraphResult && result.passesAlt?.unconstrained) ? {
         format: "GeoTIFF", type: "Float64", shape: [dem.H, dem.W], file: "passes_unconstrained.tif",
       } : null;
+      // Reach (v94): the share of the run's reference points that arrive at
+      // each cell, in percent (0 = none). `referencePoints` is the divisor —
+      // with it the page reads the engine's own count back on reload.
+      const reach = !state.lastGraphResult ? result.reach : null;
+      md.outputs.reach = reach ? {
+        format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file: "reach.tif",
+        unit: "percent", referencePoints: reach.refs, energyLimited: !!reach.limited,
+      } : null;
+      md.outputs.reachUnconstrained = (reach && reach.unconstrained) ? {
+        format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file: "reach_unconstrained.tif",
+        unit: "percent", referencePoints: reach.refs,
+      } : null;
       md.outputs.routes = result.routes && result.routes.length ? {
         format: "GeoJSON",
         file:   "routes.geojson",
@@ -464,6 +477,7 @@ export async function exportRenderedImages() {
     const items = [];
     if (state.energyDataUrl) items.push(["energy_rendered", state.energyDataUrl]);
     if (state.passesDataUrl) items.push(["passes_rendered", state.passesDataUrl]);
+    if (state.reachDataUrl) items.push(["reach_rendered", state.reachDataUrl]);
     if (!items.length) {
       status.textContent = t("status.no_layers_export");
       return;
@@ -575,6 +589,15 @@ export async function downloadBundle() {
     }
     if (r.passesAlt?.unconstrained && !graphMode) {
       zip.file("passes_unconstrained.tif", new Uint8Array(writeRasterAsGeoTIFF(r.passesAlt.unconstrained, dem, "float64")));
+    }
+    // Reach: percent of the run's reference points per cell (0 is a value —
+    // "no point arrives" — not nodata). The terrain scenario of a compare
+    // rides along; their difference is recomputed on reload.
+    if (r.reach && !graphMode) {
+      zip.file("reach.tif", new Uint8Array(writeRasterAsGeoTIFF(reachPercentRaster(r.reach.count, r.reach.refs), dem, "float32")));
+      if (r.reach.unconstrained) {
+        zip.file("reach_unconstrained.tif", new Uint8Array(writeRasterAsGeoTIFF(reachPercentRaster(r.reach.unconstrained, r.reach.refs), dem, "float32")));
+      }
     }
     // The rasterised network mask reproduces the constrained compute even
     // when the source .gpkg isn't handy at reload. Stored as a 1-byte-per-
@@ -721,6 +744,12 @@ export async function loadBundleFile(file) {
       const puTif = zip.file("passes_unconstrained.tif");
       capEntry(puTif, "passes_unconstrained.tif", RASTER_CAP);
       if (puTif) bin.passesUnconstrained = await readRasterFromGeoTIFF(await puTif.async("arraybuffer"), "float64");
+      const rcTif = zip.file("reach.tif");
+      capEntry(rcTif, "reach.tif", RASTER_CAP);
+      if (rcTif) bin.reachPct = await readRasterFromGeoTIFF(await rcTif.async("arraybuffer"), "float32");
+      const ruTif = zip.file("reach_unconstrained.tif");
+      capEntry(ruTif, "reach_unconstrained.tif", RASTER_CAP);
+      if (ruTif) bin.reachUnconstrainedPct = await readRasterFromGeoTIFF(await ruTif.async("arraybuffer"), "float32");
       const nTif = zip.file("network.tif"), nBin = zip.file("network.bin");
       capEntry(nTif, "network.tif", RASTER_CAP); capEntry(nBin, "network.bin", RASTER_CAP);
       if (nTif) {
@@ -1078,6 +1107,23 @@ export function applyMetadataToUI(md, bin = {}) {
       const pu = bin.passesUnconstrained?.length === N ? bin.passesUnconstrained : null;
       const energyAlt = (eu || ed) ? { unconstrained: eu, difference: ed } : null;
       const passesAlt = pu ? { unconstrained: pu } : null;
+      // Reach: the count back from the percent raster and the bundle's
+      // number of reference points — dropped (never guessed) when the file
+      // is not one this page wrote for that many points.
+      let reach = null;
+      const reachMd = md.outputs?.reach;
+      const reachRefs = reachMd && Number.isInteger(reachMd.referencePoints) ? reachMd.referencePoints : 0;
+      if (energyOk && reachRefs > 0 && bin.reachPct?.length === N) {
+        const count = reachCountFromPercent(bin.reachPct, reachRefs);
+        if (count) {
+          const un = (energyAlt && bin.reachUnconstrainedPct?.length === N)
+            ? reachCountFromPercent(bin.reachUnconstrainedPct, reachRefs) : null;
+          reach = {
+            refs: reachRefs, count, limited: !!reachMd.energyLimited,
+            unconstrained: un, difference: un ? reachDiffCount(count, un) : null,
+          };
+        }
+      }
       const synth = {
         energy:      energyOk ? bin.energy : null,
         passes:      passesOk ? bin.passes : null,
@@ -1091,6 +1137,7 @@ export function applyMetadataToUI(md, bin = {}) {
         pathAlt,
         pathAltEnergy:  md.stats?.pathAltEnergy ?? null,
         pathAltLengthM: md.stats?.pathAltLengthM ?? null,
+        reach,
       };
       renderResult(synth);
       setGroupOpen("result-group", true); // bundle loaded a result → reveal it

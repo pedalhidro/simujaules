@@ -168,7 +168,7 @@ const STRINGS = {
   "group.inputs": { pt: "1. Terreno e mapa", en: "1. Terrain and map" },
   "group.compute": { pt: "2. Pontos e opções", en: "2. Points and options" },
   "group.execution": { pt: "2C. Onde calcular", en: "2C. Where to compute" },
-  "config.hint":         { pt: "Configuração (todos os controles):", en: "Settings (all toggles & values):" },
+  "config.hint":         { pt: "Configuração", en: "Settings" },
   "config.export":       { pt: "Exportar config", en: "Export config" },
   "config.import":       { pt: "Importar config", en: "Import config" },
   "config.reset":        { pt: "Restaurar padrões", en: "Reset to defaults" },
@@ -186,10 +186,12 @@ const STRINGS = {
   "ex.tag.geral":        { pt: "~540 MB · lento",       en: "~540 MB · slow" },
   "ex.tag.fabdem":       { pt: "≤ ~500 MB",              en: "≤ ~500 MB" },
   "dem.no_dem": { pt: "Nenhum terreno carregado.", en: "No terrain loaded." },
-  "dem.meta_size":       { pt: "<span class=\"v\">{0} × {1}</span> células, célula {2}", en: "<span class=\"v\">{0} × {1}</span> cells, cell {2}" },
+  "dem.meta_line":       { pt: "{0} · célula {1}", en: "{0} · cell {1}" },
+  "dem.meta_more":       { pt: "Detalhes do terreno", en: "Terrain details" },
+  "dem.meta_size":       { pt: "<span class=\"v\">{0} × {1}</span> células", en: "<span class=\"v\">{0} × {1}</span> cells" },
+  "dem.meta_deg":        { pt: "célula em graus: <span class=\"v\">{0}</span>", en: "cell in degrees: <span class=\"v\">{0}</span>" },
   "dem.meta_origin":     { pt: "origem <span class=\"v\">{0}</span>", en: "origin <span class=\"v\">{0}</span>" },
-  "dem.meta_coverage":   { pt: "{0} de cobertura", en: "{0} coverage" },
-  "bundle.reload_hint":  { pt: "Restaurar pacote (.zip) ou .jsonld:", en: "Reload a saved bundle (.zip) or .jsonld:" },
+  "bundle.reload_hint":  { pt: "Pacote (.zip ou .jsonld)", en: "Bundle (.zip or .jsonld)" },
 
   // ---- Group: Vector network -------------------------------------------
   "group.network": { pt: "1B. Ruas (opcional)", en: "1B. Streets (optional)" },
@@ -262,12 +264,12 @@ const STRINGS = {
   "kpi.j":               { pt: "porcentagem das pessoas a alcançar", en: "share of people to reach (%)" },
   "kpi.pop":             { pt: "Pessoas neste recorte", en: "People in this area" },
   "kpi.pop_census":      { pt: "Pessoas neste recorte (Censo 2022)", en: "People in this area (2022 census)" },
-  "kpi.out1_need_pop":   { pt: "Para a primeira frase, informe quantas pessoas vivem neste recorte (os pontos de referência não vieram do censo).", en: "For the first sentence, enter how many people live in this area (the reference points did not come from the census)." },
+  "kpi.out1_need_pop":   { pt: "Para a primeira frase, informe quantas pessoas vivem neste recorte.", en: "For the first sentence, enter how many people live in this area." },
   "kpi.meta":            { pt: "{0} pontos de referência · {1} · {2}", en: "{0} reference points · {1} · {2}" },
   "kpi.meta_no_budget":  { pt: "sem limite de energia", en: "no energy limit" },
-  "kpi.warn_budget":     { pt: "Atenção: a energia de uma das frases passa do limite de energia do cálculo ({0} kJ). Acima dele a conta fica incompleta, então as porcentagens são um piso (o valor real pode ser maior). Para valores exatos, calcule de novo com um limite de energia igual ou maior que essa energia.", en: "Careful: the energy in one of the sentences is above the run's energy limit ({0} kJ). Beyond it the count is incomplete, so the percentages are a floor (the real value may be higher). For exact values, run again with an energy limit at least as high." },
+  "kpi.warn_budget":     { pt: "Uma das frases pede mais energia que o limite do cálculo ({0} kJ): as porcentagens são um piso. Para o valor exato, calcule de novo com um limite maior.", en: "One of the sentences asks for more energy than the run's limit ({0} kJ): the percentages are a floor. For the exact value, run again with a higher limit." },
   "kpi.backend_no_matrix": { pt: "O servidor de cálculo está desatualizado e não mandou a tabela de energia entre os pontos. Atualize o servidor ou calcule neste aparelho.", en: "The compute server is out of date and did not send the table of energy between points. Update the server or compute on this device." },
-  "kpi.refs_changed":    { pt: "Os pontos de referência mudaram desde o cálculo — as cores dos pontos não foram atualizadas (as frases acima valem para os pontos do cálculo).", en: "The reference points changed since the run — the point colours were not updated (the sentences above refer to the run's points)." },
+  "kpi.refs_changed":    { pt: "Os pontos de referência mudaram desde o cálculo: as frases valem para os pontos de antes e as cores dos pontos não foram atualizadas.", en: "The reference points changed since the run: the sentences refer to the earlier points and the point colours were not updated." },
   "kpi.marker_tooltip":  { pt: "Ponto {0}: alcança {1} pessoas com até {2} kJ", en: "Point {0}: reaches {1} people within {2} kJ" },
   "kpi.marker_tooltip_frac": { pt: "Ponto {0}: alcança {1}% dos pontos de referência com até {2} kJ", en: "Point {0}: reaches {1}% of the reference points within {2} kJ" },
   "btn.kpi_csv":         { pt: "Exportar uma linha por ponto (CSV)", en: "Export one row per point (CSV)" },
@@ -282,13 +284,12 @@ const STRINGS = {
   "kpi.terrain_recoverable": { pt: "Viagens que cabem em {1} kJ pelo terreno livre mas não pelas ruas: <span class=\"v\">{0}</span> ({2}% dos pares) — o máximo que qualquer ligação nova pode acrescentar", en: "Trips that fit {1} kJ over free terrain but not along the streets: <span class=\"v\">{0}</span> ({2}% of the pairs) — the most any new link could add" },
   // Pair flow (v86): the option in 2B, the 3C channel picker and its counts line.
   "pair.want":           { pt: "Viagens entre os pontos (fluxo par-a-par)", en: "Trips between the points (pair flow)" },
-  "pair.want.title":     { pt: "Para cada viagem entre dois pontos de referência que cabe no limite de energia, soma a melhor rota célula a célula: o resultado mostra quais trechos carregam as viagens que as pessoas conseguem fazer. Com “Comparar com o terreno livre” ligado, calcula também as mesmas viagens pelo terreno livre e a demanda latente: as viagens que as ruas não atendem e o terreno permitiria. Roda sempre neste aparelho, onde quer que o resto seja calculado: o servidor de cálculo não tem essa saída.", en: "For every trip between two reference points that fits the energy limit, adds up its best route cell by cell: the result shows which stretches carry the trips people can actually make. With “Compare with free terrain” on, it also computes the same trips over free terrain and the latent demand: the trips the streets do not serve and the terrain would allow. It always runs on this device, wherever the rest is computed: the compute server has no such output." },
+  "pair.want.title":     { pt: "Para cada viagem entre dois pontos de referência que cabe no limite de energia, soma a melhor rota célula a célula: o resultado mostra quais trechos carregam as viagens que as pessoas conseguem fazer. Com “Comparar com o terreno livre” ligado, calcula também as mesmas viagens pelo terreno livre e a demanda latente: as viagens que as ruas não atendem e o terreno permitiria. Roda sempre neste aparelho, onde quer que o resto seja calculado: o servidor de cálculo não tem essa saída. O resultado aparece em 3C (o que mostrar) e 3C.c (trechos).", en: "For every trip between two reference points that fits the energy limit, adds up its best route cell by cell: the result shows which stretches carry the trips people can actually make. With “Compare with free terrain” on, it also computes the same trips over free terrain and the latent demand: the trips the streets do not serve and the terrain would allow. It always runs on this device, wherever the rest is computed: the compute server has no such output. The result shows in 3C (what to show) and 3C.c (stretches)." },
   "pair.budget":         { pt: "limite de energia por viagem (kJ)", en: "energy limit per trip (kJ)" },
   "pair.budget.title":   { pt: "Uma viagem entre dois pontos de referência conta quando sua energia (no modo do cálculo) é menor ou igual a este valor. Deve ser menor ou igual ao limite de energia do cálculo, senão a contagem fica incompleta.", en: "A trip between two reference points counts when its energy (in the run's mode) is at most this value. It should be no higher than the run's energy limit, otherwise the count is incomplete." },
   "pair.slack":          { pt: "folga do terreno ×", en: "terrain slack ×" },
   "pair.slack.title":    { pt: "Só para a demanda latente (cálculo com comparação). A rota pelo terreno livre é um ideal físico; uma ligação de verdade custa mais. Uma viagem conta como recuperável quando cabe em (limite de energia ÷ folga) pelo terreno e passa do limite pelas ruas. 1 = sem folga (o máximo físico); 1,2 é um bom começo.", en: "Latent demand only (a compare run). The free-terrain route is a physical ideal; a real link costs more. A trip counts as recoverable when it fits (energy limit ÷ slack) over the terrain and exceeds the limit along the streets. 1 = no slack (the physical maximum); 1.2 is a good start." },
   "pair.graph_off":      { pt: "Com “Seguir o traçado exato das ruas (grafo)” (1B) ligado e ruas carregadas, o cálculo segue o grafo e não soma as viagens entre os pontos. Desligue essa opção para usá-las.", en: "With “Follow the exact street lines (graph)” (1B) on and streets loaded, the run follows the graph and does not add up the trips between points. Turn that option off to use them." },
-  "pair.hint":           { pt: "O resultado aparece em 3C (o que mostrar) e 3C.c (trechos). Roda sempre neste aparelho.", en: "The result shows in 3C (what to show) and 3C.c (stretches). It always runs on this device." },
   "psrc.label":          { pt: "O que mostrar (densidade e busca de trechos)", en: "What to show (density and stretch search)" },
   "psrc.all":            { pt: "todos os trajetos (densidade)", en: "all routes (density)" },
   "psrc.pairs":          { pt: "viagens dentro do limite de energia (importância)", en: "trips within the energy limit (importance)" },
@@ -576,11 +577,12 @@ const STRINGS = {
   "compute.need_src": { pt: "Marque a partida no mapa", en: "Set the start on the map" },
   "compute.need_ref": { pt: "Marque ao menos 1 ponto de referência", en: "Place at least 1 reference point" },
   "help.modal_title":    { pt: "Simulador bici-geo-energético", en: "Bike-geo-energy simulator" },
-  "order.hint":          { pt: "O topo da lista é desenhado por cima. Marcadores e tooltips ficam sempre acima. Aplicado na hora; lembrado neste dispositivo.", en: "Top of the list is drawn on top. Markers and tooltips always stay above. Applied immediately; remembered on this device." },
+  "order.hint":          { pt: "O topo da lista é desenhado por cima.", en: "The top of the list is drawn on top." },
   "order.reset":         { pt: "Restaurar padrão", en: "Reset to default" },
   "order.relief": { pt: "Terreno carregado", en: "Loaded terrain" },
   "order.impassable": { pt: "Água e barreiras", en: "Water and barriers" },
   "order.energy": { pt: "Energia", en: "Energy" },
+  "order.reach": { pt: "Alcance (% dos pontos)", en: "Reach (% of points)" },
   "order.network": { pt: "Ruas", en: "Streets" },
   "order.passes": { pt: "Passagens (caminhos mais usados)", en: "Passes (most-used paths)" },
   "order.refgeom": { pt: "Trilha de referência (GPX)", en: "Reference track (GPX)" },
@@ -614,7 +616,7 @@ const STRINGS = {
   "btn.export_rendered": { pt: "Exportar imagens renderizadas (.zip)", en: "Export rendered images (.zip)" },
   "btn.export_refs":     { pt: "Exportar pontos de referência (GeoJSON)", en: "Export reference points (GeoJSON)" },
   "ref.export_empty":    { pt: "Nenhum ponto de referência para exportar.", en: "No reference points to export." },
-  "io.inputs_hint":      { pt: "Dados de entrada (terreno, ruas, água e pontes — 1A a 1D), no mesmo formato na ida e na volta:", en: "Input data (terrain, streets, water and bridges — 1A to 1D), same format both ways:" },
+  "io.inputs_hint":      { pt: "Dados de entrada (1A a 1D)", en: "Input data (1A to 1D)" },
   "io.export_dem":       { pt: "Exportar terreno (.tif)", en: "Export terrain (.tif)" },
   "io.import_dem":       { pt: "Importar terreno (.tif)", en: "Import terrain (.tif)" },
   "io.export_network":   { pt: "Exportar ruas (.gpkg)", en: "Export streets (.gpkg)" },
@@ -693,6 +695,7 @@ const STRINGS = {
   "help.p.pairflow":     { pt: "A densidade comum soma as rotas de cada ponto de referência até <em>todas as células</em> alcançáveis — pesa área, não gente. A opção <em>Viagens entre os pontos (fluxo par-a-par)</em> (2B) conta só as <em>viagens entre pontos de referência</em> que cabem num limite de energia e soma a rota ótima de cada uma; como a amostragem do censo dá a cada ponto a mesma população, o campo lê-se como “que fração das viagens que as pessoas conseguem fazer passa aqui”. Em 3C, em “O que mostrar”, escolha <em>viagens dentro do limite de energia</em> e use a busca de trechos (3C.c) para achar os trechos mais carregados. Uso alto é um <em>teto</em> da importância: retirar um trecho só prejudica quem passa por ele, mas uma rua paralela pode absorver o tráfego. Para confirmar, desenhe uma barreira sobre o trecho (1C), recalcule e compare as frases de “Quem alcança quem” (3B) — a queda no alcance é a importância.", en: "The usual density sums each reference point's routes to <em>every reachable cell</em> — it weighs area, not people. The <em>Trips between the points (pair flow)</em> option (2B) counts only the <em>trips between reference points</em> that fit an energy limit and sums each one's optimal route; since census sampling gives every point the same population, the field reads as “what share of the trips people can make passes here”. In 3C, under “What to show”, pick <em>trips within the energy limit</em> and use the stretch search (3C.c) to find the most loaded stretches. High use is a <em>ceiling</em> on importance: removing a stretch only hurts those who ride it, but a parallel street may absorb the traffic. To confirm, draw a barrier over the stretch (1C), re-run and compare the sentences under “Who can reach whom” (3B) — the drop in reach is the importance." },
   "help.p.pairflow_latent": { pt: "Com <em>Comparar com o terreno livre (sem as ruas)</em>, o cálculo roda também no terreno livre e o grupo 3B passa a mostrar o que o relevo sozinho permitiria: as mesmas frases sem as ruas, quanto desse alcance as ruas entregam, e quantas viagens só o terreno permite — o teto do que qualquer ligação nova pode acrescentar. A opção <em>viagens dentro do limite de energia — pelo terreno livre</em> é a mesma contagem da opção de importância, feita sem as ruas: todas as viagens que o limite de energia permite pelo relevo, sobre suas rotas de terreno — os corredores que o próprio terreno carregaria, para comparar com os que as ruas carregam. A opção <em>demanda latente</em> desenha só as viagens que faltam (cabem em limite de energia ÷ folga pelo terreno e não cabem no limite de energia pelas ruas) sobre suas rotas de terreno: os feixes mostram onde falta ligação, e a busca de trechos acha o corredor que serviria mais viagens. O terreno livre é um limite físico, não um projeto — atravessa quadras e terrenos privados; a <em>folga</em> desconta isso. Com a máscara de água ligada, rios são intransponíveis também no terreno: para ver a demanda por uma travessia, calcule sem a máscara ou desenhe a ponte (1D) e meça o ganho nas frases de 3B.", en: "With <em>Compare with free terrain (no streets)</em>, the run also computes on free terrain and group 3B shows what the relief alone would allow: the same sentences without the streets, how much of that reach the streets deliver, and how many trips only the terrain allows — the ceiling on what any new link can add. The <em>trips within the energy limit — over free terrain</em> option is the importance option's own count made without the streets: every trip the energy limit allows over the relief, along its terrain route — the corridors the terrain itself would load, to set against the ones the streets load. The <em>latent demand</em> option draws only the missing trips (they fit energy limit ÷ slack over the terrain and do not fit the energy limit along the streets) along their terrain routes: the bundles show where a link is missing, and the stretch search finds the corridor that would serve the most trips. Free terrain is a physical bound, not a design — it crosses blocks and private land; the <em>slack</em> discounts for that. With the water mask on, rivers are impassable on the terrain too: to see the demand for a crossing, run without the mask, or draw the bridge (1D) and measure the gain in the 3B sentences." },
   "help.p.density":      { pt: "Para K pontos de referência: para cada um, computa as passagens, normaliza por <code>H·W</code>, soma; depois divide por <code>H·W</code> de novo. O resultado destaca corredores comuns entre múltiplas origens — útil para mapear \"onde a topografia força a passagem\". A camada de energia neste modo é a média por célula sobre as referências que conseguem alcançá-la. Perto da fronteira do limite de energia (quando houver) ou da borda do terreno, o alcance de cada referência é cortado e as passagens ficam sistematicamente mais baixas ali; quando o limite de energia (ou a borda) satura a maioria das referências, a densidade tende à uniformidade e as diferenças se achatam.", en: "For K reference points: for each one, compute passes, normalise by <code>H·W</code>, sum; then divide by <code>H·W</code> again. The output highlights corridors common across multiple sources — useful for mapping \"where topography forces traffic to converge\". The energy layer in this mode is the per-cell mean across the references that can reach it. Near the energy limit frontier (when set) or the terrain border, each reference's reach is clipped and passes are systematically lower there; when the energy limit (or the border) saturates most references, density flattens toward uniform and differences wash out." },
+  "help.p.reach":        { pt: "<strong>Alcance.</strong> A camada <em>Alcance (% dos pontos)</em>, no botão de camadas do mapa, mostra em cada lugar a parcela dos pontos de referência que chegam até ele dentro do limite de energia — de 0% (nenhum) a 100% (todos), sempre na mesma escala. É a mesma contagem que divide a energia média; nada é recalculado ao ligar a camada. Sem limite de energia, todo lugar ligado aos pontos lê 100%. Depois de <em>Comparar com o terreno livre</em>, o seletor de cenário troca também esta camada: pelas ruas, pelo terreno livre, ou os pontos que só chegam pelo terreno. O valor é sempre o do cálculo: fora das ruas fica 0% mesmo com a interpolação ligada. A camada existe quando a densidade é calculada neste aparelho; um cálculo feito no servidor, ou seguindo o grafo das ruas, não traz essa contagem. No pacote (.zip) ela vai como <code>reach.tif</code>, em porcentagem.", en: "<strong>Reach.</strong> The <em>Reach (% of points)</em> layer, under the map's layers button, shows at each place the share of the reference points that can get there within the energy limit — from 0% (none) to 100% (all), always on the same scale. It is the same count that divides the mean energy; nothing is recomputed when the layer is switched on. With no energy limit, every connected place reads 100%. After <em>Compare with free terrain</em>, the scenario picker switches this layer too: along the streets, over free terrain, or the points that arrive only over the terrain. The value is always the run's own: off the streets it stays 0% even with the interpolation on. The layer exists when the density is computed on this device; a run done on the server, or following the street graph, carries no such count. In the bundle (.zip) it travels as <code>reach.tif</code>, in percent." },
   "help.h.network":      { pt: "Calcular só pelas ruas (arquivo .gpkg ou OpenStreetMap)", en: "Computing along the streets only (.gpkg file or OpenStreetMap)" },
   "help.p.network":      { pt: "Quando um arquivo de linhas vetoriais é carregado, toda a análise fica restrita às células tocadas por essas linhas — Dijkstra ignora qualquer célula fora da rede, e cliques no mapa \"agarram\" para a célula de rede mais próxima dentro do raio de snap configurado. O exemplo \"Viário RMSampa\" é dado © OpenStreetMap, licença ODbL.", en: 'When a vector-line file is loaded, the analysis is constrained to cells touched by those lines — Dijkstra ignores any cell outside the network, and map clicks "snap" to the nearest network cell within the configured snap radius. The "Viário RMSampa" example is data © OpenStreetMap, ODbL licence.' },
   "help.p.network_extra":{ pt: "<strong>Largura da linha</strong> (em células) controla a espessura do carimbo durante a rasterização. <strong>Raio de snap</strong> é a distância máxima (em células) que o clique procura uma célula de rede antes de desistir. As coordenadas das linhas são reprojetadas via <code>proj4js</code> para o CRS do terreno antes da rasterização.", en: "<strong>Line width</strong> (in cells) controls the stamp thickness during rasterisation. <strong>Snap radius</strong> is the maximum distance (in cells) a click searches for a network cell before giving up. Line coordinates are reprojected via <code>proj4js</code> to the terrain CRS before rasterising." },
@@ -710,7 +713,7 @@ const STRINGS = {
   "help.h.attribution":  { pt: "Atribuições", en: "Attributions" },
   "help.p.attribution":  { pt: "Mapa com <a href='https://leafletjs.com' target='_blank' rel='noopener'>Leaflet</a> e <a href='https://github.com/geoman-io/leaflet-geoman' target='_blank' rel='noopener'>Leaflet-Geoman</a>. Camadas base: © <a href='https://www.openstreetmap.org/copyright' target='_blank' rel='noopener'>OpenStreetMap</a> contribuidores, © <a href='https://carto.com/attributions' target='_blank' rel='noopener'>CARTO</a>, © Esri — Maxar, Earthstar Geographics. Hidrografia soterrada (rmsampa-v2): <a href='https://pedalhidrografi.co' target='_blank' rel='noopener'>pedalhidrografi.co</a>.", en: "Map with <a href='https://leafletjs.com' target='_blank' rel='noopener'>Leaflet</a> and <a href='https://github.com/geoman-io/leaflet-geoman' target='_blank' rel='noopener'>Leaflet-Geoman</a>. Base layers: © <a href='https://www.openstreetmap.org/copyright' target='_blank' rel='noopener'>OpenStreetMap</a> contributors, © <a href='https://carto.com/attributions' target='_blank' rel='noopener'>CARTO</a>, © Esri — Maxar, Earthstar Geographics. Buried hydrography (rmsampa-v2): <a href='https://pedalhidrografi.co' target='_blank' rel='noopener'>pedalhidrografi.co</a>." },
   // ---- v92: first-run path, plain wording, readable numbers ----------
-  "stats.max_e_density": { pt: "Maior custo médio (média entre os pontos de referência): <span class=\"v\">{0}</span>", en: "Highest mean cost (averaged over the reference points): <span class=\"v\">{0}</span>" },
+  "stats.max_e_density": { pt: "Maior custo médio: <span class=\"v\">{0}</span>", en: "Highest mean cost: <span class=\"v\">{0}</span>" },
   "stats.time_ms": { pt: "tempo de cálculo: <span class=\"v\">{0} ms</span>", en: "compute time: <span class=\"v\">{0} ms</span>" },
   "stats.scale": { pt: "escala de cores: de <span class=\"v\">{0}</span> a <span class=\"v\">{1}</span>", en: "colour scale: <span class=\"v\">{0}</span> to <span class=\"v\">{1}</span>" },
   "stats.engine": { pt: "motor: {0}", en: "engine: {0}" },
@@ -769,6 +772,16 @@ const STRINGS = {
   "legend.cap_round": { pt: "kJ para ir de A até cada lugar e voltar", en: "kJ to ride from A to each place and back" },
   "legend.cap_density": { pt: "kJ, em média, até os pontos de referência", en: "kJ, on average, to the reference points" },
   "legend.cap_diff": { pt: "kJ de diferença: ruas menos terreno livre", en: "kJ of difference: streets minus open terrain" },
+  // Reach layer (v94): the share of the run's reference points per cell.
+  "legend.cap_reach_from": { pt: "% dos pontos de referência que chegam a cada lugar", en: "% of the reference points that can reach each place" },
+  "legend.cap_reach_to": { pt: "% dos pontos de referência alcançados de cada lugar", en: "% of the reference points reachable from each place" },
+  "legend.cap_reach_round": { pt: "% dos pontos de referência que vão a cada lugar e voltam", en: "% of the reference points that can reach each place and get back" },
+  "legend.cap_reach_diff": { pt: "% dos pontos de referência que só chegam pelo terreno livre", en: "% of the reference points that arrive only over free terrain" },
+  "legend.read_reach": { pt: "{0} · {1} de {2} pontos", en: "{0} · {1} of {2} points" },
+  "legend.read_reach_none": { pt: "0% · nenhum ponto de referência", en: "0% · no reference point" },
+  "reach.none_yet": { pt: "O alcance aparece depois de um cálculo de densidade (2A).", en: "Reach shows after a density run (2A)." },
+  "reach.unavailable": { pt: "Este resultado não traz o alcance: ele é contado quando a densidade é calculada neste aparelho, sem seguir o grafo das ruas.", en: "This result carries no reach: it is counted when the density is computed on this device, without following the street graph." },
+  "reach.no_limit": { pt: "Sem limite de energia, todo lugar ligado aos pontos lê 100%. Para ver diferenças, defina um limite de energia (2A) e calcule de novo.", en: "With no energy limit every connected place reads 100%. To see differences, set an energy limit (2A) and compute again." },
   "legend.read": { pt: "≈ {0} até aqui", en: "≈ {0} to here" },
   "legend.read_from": { pt: "≈ {0} de A até aqui", en: "≈ {0} from A to here" },
   "legend.read_to": { pt: "≈ {0} daqui até A", en: "≈ {0} from here to A" },
@@ -875,6 +888,14 @@ export function t(key, ...args) {
   return s;
 }
 
+// Every language's version of a string — to recognise text that was written
+// before a language switch (see the empty-state lines in guide.js).
+export function tAll(key, ...args) {
+  const entry = STRINGS[key];
+  if (!entry) return [key];
+  return Object.values(entry).map((s) => (args.length ? s.replace(/\{(\d+)\}/g, (_, i) => args[+i] ?? "") : s));
+}
+
 // ---- Numbers as people read them ------------------------------------------
 // Display only: decimal mark by page language, a unit on every energy, and no
 // more digits than a person can use. Exports (GeoTIFF, CSV, bundle metadata)
@@ -893,6 +914,11 @@ export function fmtKJ(x) {
 export function fmtKJBare(x) {
   if (!Number.isFinite(x)) return "—";
   return fmtNum(x, Math.abs(x) < 100 ? 1 : 0);
+}
+// A share in percent, with the language's decimal mark: "73,3%".
+export function fmtPct(x, digits = 1) {
+  if (!Number.isFinite(x)) return "—";
+  return fmtNum(x, digits) + "%";
 }
 export function fmtKm(metres) {
   if (!Number.isFinite(metres)) return "—";

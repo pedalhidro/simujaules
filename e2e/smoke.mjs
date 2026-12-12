@@ -120,6 +120,12 @@ let STEP_TIMEOUT = NORMAL_TIMEOUT;
 const PT_SRC = [60, 50];
 const PT_DST = [130, 190];
 const PT_REFS = [[40, 40], [50, 200], [100, 120], [140, 60], [150, 170], [80, 160]];
+// Energy limit for the reach-layer steps: low enough that part of the fixture
+// terrain is out of reach of some reference points (without a limit every
+// connected cell reads 100 %).
+const REACH_EMAX = 60;
+// A cell between the reference points (not under a marker) for the pointer readout.
+const REACH_PROBE = [70, 100];
 
 // ---------------------------------------------------------------- helpers
 const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
@@ -484,6 +490,31 @@ async function digestZip(buf) {
   return files;
 }
 
+// The reach raster of a bundle as counts: every value must be 100·c/K for a
+// whole c in 0…K. Returns how many cells hold each count.
+function reachHistogram(pct, K, what) {
+  const hist = new Array(K + 1).fill(0);
+  for (let i = 0; i < pct.length; i++) {
+    const x = pct[i] * K / 100, c = Math.round(x);
+    if (!(c >= 0 && c <= K) || Math.abs(x - c) > 1e-3) throw new Error(`${what}: cell ${i} holds ${pct[i]} %, not a count of ${K} points`);
+    hist[c]++;
+  }
+  return hist;
+}
+
+// The reach overlay on the map (the layer's own pane), or null.
+async function reachImage(page) {
+  const imgs = (await mapDigest(page, { compact: true })).images.filter((i) => i.pane === "reachPane");
+  if (imgs.length > 1) throw new Error(`${imgs.length} reach overlays on the map`);
+  return imgs[0] || null;
+}
+
+// The key over the map: caption and the two ends of the scale.
+async function mapKey(page) {
+  const k = await uiText(page, ["map-legend-cap", "map-legend-lo", "map-legend-hi"]);
+  return { cap: k["map-legend-cap"], lo: k["map-legend-lo"], hi: k["map-legend-hi"] };
+}
+
 // Decode one GeoTIFF from two bundles and compare numerically: same shape,
 // same finite/infinite cells, max deviation <= 1e-6 of the field max (JS slices accumulate density in Float32, so re-partitioning the refs moves the ~7th digit).
 async function compareTifs(zipA, zipB, name) {
@@ -710,6 +741,18 @@ async function groupCore(browser, port, F) {
     });
 
     // e. "to" and "round" (passes/corridors always on)
+    // A single start point has no "share of the reference points": switched on
+    // over such a result, the reach layer draws nothing and says why (v94).
+    await step("d.reach-says-so", async () => {
+      await setChecked(page, "reach-visible", true);
+      await waitIdle(page);
+      const said = (await uiText(page, ["status"])).status;
+      const img = await reachImage(page);
+      await setChecked(page, "reach-visible", false);
+      if (img) throw new Error("a reach overlay over a single-source result");
+      if (!/não traz o alcance|carries no reach/.test(said)) throw new Error("no notice in the status line: " + said);
+      return { said };
+    });
     for (const mode of ["to", "round"]) {
       await step(`e.${mode}-field`, async () => {
         await setValue(page, "mode", mode);
@@ -796,6 +839,10 @@ async function groupCore(browser, port, F) {
           const cmp = {};
           for (const name of ["energy.tif", "passes.tif"]) cmp[name] = await compareTifs(b1.buf, b3.buf, name);
           for (const [n, c] of Object.entries(cmp)) if (!c.equivalent) throw new Error(`${n}: pool-3 deviates from pool-1 (${JSON.stringify(c)})`);
+          // The reach count (v94) is a whole number of points per cell: however
+          // the points are split among workers, the bytes are the same.
+          const reach = [b1, b3, b3b].map((b) => b.files["reach.tif"]?.sha256);
+          if (!reach[0] || reach[1] !== reach[0] || reach[2] !== reach[0]) throw new Error(`reach.tif differs between pool sizes or runs: ${reach.join(" / ")}`);
           if (spawned < 3) throw new Error(`pool-3 run spawned only ${spawned} worker(s)`);
           return {
             pool1Status: r1.status, pool3Status: r3.status, pool3SpawnedAtLeast3: true, compare: cmp,
@@ -803,6 +850,112 @@ async function groupCore(browser, port, F) {
           };
         });
       }
+      // Reach layer (v94): the share of the reference points that arrive at
+      // each place, drawn from the count the density engines already keep —
+      // a view over the cached result (no worker, no recompute), with its own
+      // 0–100 % key and pointer readout, and its raster in the bundle. Runs
+      // with an energy limit (without one there is nothing to tell apart) on
+      // both engines, which must count the same; the limit goes back to none
+      // for the steps that follow.
+      await step("g.reach-layer", async () => {
+        const K = PT_REFS.length;
+        await setValue(page, "n-dirs", "16");
+        await setValue(page, "e-max", REACH_EMAX);
+        const counted = {};
+        for (const wasm of [false, true]) {
+          await setChecked(page, "use-wasm", wasm);
+          await runCompute(page);
+          const b = await exportBundle(page, `g-reach-${wasm ? "wasm" : "js"}`);
+          const pct = await readTifFromZip(b.buf, "reach.tif"), energy = await readTifFromZip(b.buf, "energy.tif");
+          if (!pct || !energy || pct.length !== energy.length) throw new Error("the density bundle lacks reach.tif (or its shape is off)");
+          const hist = reachHistogram(pct, K, "reach.tif");
+          // A cell has a mean energy exactly when at least one point arrives.
+          let mism = 0;
+          for (let i = 0; i < pct.length; i++) if ((pct[i] > 0) !== Number.isFinite(energy[i])) mism++;
+          if (mism) throw new Error(`${mism} cell(s) where "some point arrives" and "has a mean energy" disagree`);
+          if (!hist.slice(1, K).some((n) => n > 0)) throw new Error(`limit ${REACH_EMAX} kJ leaves no partly reached cell: ${hist}`);
+          counted[wasm ? "wasm" : "js"] = { bundle: b, hist, sha: b.files["reach.tif"].sha256 };
+        }
+        if (counted.js.sha !== counted.wasm.sha) throw new Error(`the two engines count different reach: ${counted.js.hist} vs ${counted.wasm.hist}`);
+        const md = JSON.parse(await (await JSZip.loadAsync(counted.wasm.bundle.buf)).file("metadata.jsonld").async("string"));
+        const out = md.outputs?.reach;
+        if (!out || out.referencePoints !== K || out.energyLimited !== true || out.unit !== "percent") throw new Error("metadata.outputs.reach is off: " + JSON.stringify(out));
+
+        // Off by default: nothing drawn, the key is the energy one.
+        if (await reachImage(page)) throw new Error("reach overlay drawn while the layer is off");
+        const keyEnergy = await mapKey(page);
+        const c0 = await page.evaluate(() => ({ created: window.__smoke.created, writes: window.__smoke.metaWrites }));
+        await setChecked(page, "reach-visible", true);
+        await waitIdle(page);
+        const img = await reachImage(page);
+        if (!img) throw new Error("switching the reach layer on drew nothing");
+        const keyReach = await mapKey(page);
+        if (keyReach.lo !== "0%" || keyReach.hi !== "100%" || keyReach.cap === keyEnergy.cap) throw new Error("the map key did not turn into the 0–100 % one: " + JSON.stringify(keyReach));
+        // Pointer readout: a percentage and "c of K points".
+        const pt = await cellPoint(page, REACH_PROBE);
+        await page.mouse.move(pt.x - 6, pt.y - 6);
+        await page.mouse.move(pt.x, pt.y, { steps: 3 });
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const read = (await uiText(page, ["map-legend-read"]))["map-legend-read"];
+        const m = /^(\d+(?:[.,]\d+)?)% · (\d+) \D+ (\d+) /.exec(read) || (/^0% · /.test(read) ? ["", "0", "0", String(K)] : null);
+        if (!m || +m[3] !== K || Math.abs(parseFloat(m[1].replace(",", ".")) - 100 * m[2] / K) > 0.06) throw new Error("pointer readout is not a share of the points: " + read);
+        // The colormap restyles it (a repaint, not a compute).
+        const cm0 = await page.evaluate(() => document.getElementById("colormap").value);
+        await setValue(page, "colormap", "CET_L4");
+        await clickId(page, "refresh-style");
+        await waitIdle(page);
+        const recolored = await reachImage(page);
+        if (!recolored || recolored.srcSha === img.srcSha) throw new Error("the colormap did not restyle the reach overlay");
+        await setValue(page, "colormap", cm0);
+        await clickId(page, "refresh-style");
+        await waitIdle(page);
+        const back = await reachImage(page);
+        if (!back || back.srcSha !== img.srcSha) throw new Error("restoring the colormap did not restore the reach overlay");
+        // The key follows the colour field drawn on top: with reach moved
+        // under the energy layer it is the energy key again.
+        const moveReach = async (arrow) => {
+          await page.evaluate((arrow) => {
+            const b = [...document.querySelectorAll("#layer-order-list button")].find((b) => b.textContent === arrow && /Alcance|Reach/.test(b.getAttribute("aria-label") || ""));
+            if (!b) throw new Error("no " + arrow + " button on the reach row");
+            b.click();
+          }, arrow);
+          await waitIdle(page);
+        };
+        await clickId(page, "layer-ctrl-btn");
+        const rowName = await page.evaluate(() => [...document.querySelectorAll("#layer-order-list > div")].map((r) => r.textContent.trim()).find((t) => /Alcance|Reach/.test(t)) || null);
+        if (!rowName) throw new Error("no reach row in the layers dialog");
+        await moveReach("↓");
+        const keyUnder = await mapKey(page);
+        await moveReach("↑");
+        const keyOver = await mapKey(page);
+        await clickId(page, "layer-ctrl-btn");
+        if (keyUnder.cap !== keyEnergy.cap || keyOver.cap !== keyReach.cap) throw new Error("the map key does not follow the layer drawn on top: " + JSON.stringify({ keyUnder, keyOver }));
+        const c1 = await page.evaluate(() => ({ created: window.__smoke.created, writes: window.__smoke.metaWrites }));
+        if (c1.created !== c0.created || c1.writes !== c0.writes) throw new Error("the reach layer started a compute");
+
+        // Bundle round trip with the layer on: the count comes back exact (same
+        // overlay, same raster bytes on re-export) and the layer comes back on.
+        const b1 = await exportBundle(page, "g-reach-on");
+        await setChecked(page, "reach-visible", false);
+        await waitIdle(page);
+        if (await reachImage(page)) throw new Error("switching the reach layer off left its overlay");
+        const w0 = await page.evaluate(() => window.__smoke.metaWrites);
+        await page.setInputFiles("#bundle-file", b1.file);
+        await page.waitForFunction((w0) => window.__smoke.metaWrites > w0 || !!document.getElementById("status").querySelector('span[style*="ff6b6b"]'),
+          w0, { timeout: STEP_TIMEOUT, polling: 50 });
+        const err = await page.evaluate(() => document.getElementById("status").querySelector('span[style*="ff6b6b"]')?.textContent || null);
+        if (err) throw new Error("bundle import failed: " + err);
+        await waitIdle(page);
+        const restored = await reachImage(page);
+        if (!restored || restored.srcSha !== img.srcSha) throw new Error("the reach layer did not come back from the bundle as exported");
+        const b2 = await exportBundle(page, "g-reach-reexport");
+        if (b2.files["reach.tif"]?.sha256 !== b1.files["reach.tif"].sha256) throw new Error("reach.tif does not survive a bundle round trip");
+        // Back to the state the next steps start from.
+        await setChecked(page, "reach-visible", false);
+        await setValue(page, "e-max", 0);
+        await waitIdle(page);
+        return { hist: counted.wasm.hist, enginesAgree: true, reachSha: counted.wasm.sha, keyEnergy, keyReach, read, rowName, overlay: img, bundleRoundTrip: true };
+      });
       for (const [nDirs, wasm] of [["16", true], ["16", false], ["8", true], ["8", false]]) {
         await step(`g.density-ndirs${nDirs}-wasm-${wasm ? "on" : "off"}`, async () => {
           await setValue(page, "n-dirs", nDirs);
@@ -1484,6 +1637,45 @@ async function groupNet(browser, port, F) {
       await waitIdle(page);
       return { ...run, ui, flow, recoverable, views, segs, csvSha: sha(csv), slices: wasmRun.slices.length, enginesAgree: true };
     });
+    // Reach on a density COMPARE run (v94): one count over the streets, one
+    // over the free terrain, and "arrive only over the free terrain" — the
+    // scenario picker switches the layer between them, without a compute.
+    await step("m.net-density-reach", async () => {
+      const K = NET_REFS.length;
+      await setChecked(page, "vec-compare", true);
+      await setValue(page, "e-max", REACH_EMAX);
+      const run = await runCompute(page);
+      const b = await exportBundle(page, "m-reach");
+      const net = await readTifFromZip(b.buf, "reach.tif"), ter = await readTifFromZip(b.buf, "reach_unconstrained.tif");
+      if (!net || !ter || net.length !== ter.length) throw new Error("the compare bundle lacks reach.tif / reach_unconstrained.tif");
+      const hist = { streets: reachHistogram(net, K, "reach.tif"), terrain: reachHistogram(ter, K, "reach_unconstrained.tif") };
+      if (!hist.streets.slice(1, K).some((n) => n > 0)) throw new Error(`limit ${REACH_EMAX} kJ leaves no partly reached street cell: ${hist.streets}`);
+      // Off the streets nothing arrives in the streets scenario; the terrain reaches further.
+      let terrainOnly = 0, streetsOnly = 0;
+      for (let i = 0; i < net.length; i++) { if (ter[i] > net[i]) terrainOnly++; else if (ter[i] < net[i]) streetsOnly++; }
+      if (!terrainOnly) throw new Error("the free terrain reaches no cell better than the streets do");
+      await setChecked(page, "reach-visible", true);
+      const c0 = await page.evaluate(() => ({ created: window.__smoke.created, writes: window.__smoke.metaWrites }));
+      const views = {}, keys = {};
+      for (const v of ["unconstrained", "difference", "constrained"]) {
+        await setValue(page, "energy-source", v);
+        await waitIdle(page);
+        views[v] = await reachImage(page);
+        keys[v] = await mapKey(page);
+        if (!views[v]) throw new Error(`no reach overlay for the "${v}" scenario`);
+        if (keys[v].lo !== "0%" || keys[v].hi !== "100%") throw new Error(`"${v}": the key is not the 0–100 % one: ` + JSON.stringify(keys[v]));
+      }
+      const c1 = await page.evaluate(() => ({ created: window.__smoke.created, writes: window.__smoke.metaWrites }));
+      if (c1.created !== c0.created) throw new Error(`the scenario picker spawned ${c1.created - c0.created} worker(s) with the reach layer on`);
+      if (new Set(Object.values(views).map((v) => v.srcSha)).size !== 3) throw new Error("the three scenarios draw the same reach overlay");
+      if (keys.difference.cap === keys.constrained.cap) throw new Error("the difference view keeps the plain caption: " + keys.difference.cap);
+      // Back to the plain density state the next steps start from.
+      await setChecked(page, "reach-visible", false);
+      await setValue(page, "e-max", 0);
+      await setChecked(page, "vec-compare", false);
+      await waitIdle(page);
+      return { ...run, hist, terrainOnly, streetsOnly, views, keys, files: Object.keys(b.files).sort() };
+    });
     await step("m.net-path", async () => {
       await setChecked(page, "want-density", false);
       await setSrcDst(page, NET_SRC, NET_DST);
@@ -1599,6 +1791,18 @@ async function groupGraph(browser, port, F) {
       if (!hidden || !(await shown("pair-graph-note"))) throw new Error("the note does not follow the graph-mode checkbox");
       await setChecked(page, "want-pairflow", false);
       return { ...run, ...ui };
+    });
+    // The street-graph engine keeps no per-cell count: over a graph-mode
+    // density the reach layer draws nothing and says why (v94).
+    await step("n.graph-reach-says-so", async () => {
+      await setChecked(page, "reach-visible", true);
+      await waitIdle(page);
+      const said = (await uiText(page, ["status"])).status;
+      const img = await reachImage(page);
+      await setChecked(page, "reach-visible", false);
+      if (img) throw new Error("a reach overlay over a graph-mode result");
+      if (!/não traz o alcance|carries no reach/.test(said)) throw new Error("no notice in the status line: " + said);
+      return { said };
     });
     await step("n.graph-path", async () => {
       await setChecked(page, "want-density", false);
@@ -2106,6 +2310,26 @@ async function groupFirst(browser, port, F) {
         const w = await welcome(page);
         if (w.shown) throw new Error("the card came back on the second visit");
         return w;
+      });
+      // A layer order saved before the reach layer existed (v93 and earlier)
+      // keeps the person's arrangement: the new layer slots in right above
+      // the energy layer, and the map's panes stack in that order (v94).
+      await step("u.saved-layer-order-gains-reach", async () => {
+        const saved = ["relief", "energy", "impassable", "passes", "network", "refgeom", "routes"]; // bottom → top, not the default
+        await page.evaluate((o) => localStorage.setItem("simu-layer-order", JSON.stringify(o)), saved);
+        await loadApp(page, port);
+        const got = await page.evaluate(() => ({
+          order: JSON.parse(localStorage.getItem("simu-layer-order")),
+          stack: ["relief", "impassable", "energy", "reach", "network", "passes", "refgeom", "routes"]
+            .map((k) => [k, +document.querySelector(`.leaflet-${k}-pane`).style.zIndex])
+            .sort((a, b) => a[1] - b[1]).map((e) => e[0]),
+        }));
+        const want = ["relief", "energy", "reach", "impassable", "passes", "network", "refgeom", "routes"];
+        if (JSON.stringify(got.order) !== JSON.stringify(want) || JSON.stringify(got.stack) !== JSON.stringify(want)) {
+          throw new Error("saved layer order not kept with the reach layer added: " + JSON.stringify(got));
+        }
+        await page.evaluate(() => localStorage.removeItem("simu-layer-order"));
+        return got;
       });
     } finally {
       await ctx.close();

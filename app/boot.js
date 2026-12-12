@@ -42,7 +42,8 @@ import {
 } from "./points.js";
 import { recolorMaxsegStrokes } from "./maxseg.js";
 import {
-  applyImpassableOverlay, applyLayerControls, impassableOverlayOpacity, rerenderCachedResult,
+  applyImpassableOverlay, applyLayerControls, impassableOverlayOpacity, reachNotice,
+  rerenderCachedResult,
 } from "./render.js";
 import { loadRefGeometry } from "./refgeom.js";
 import { refreshBackendCores, syncComputeSourceUI } from "./engines.js";
@@ -200,6 +201,7 @@ document.addEventListener("DOMContentLoaded", () => {
     "tile-visible",   "tile-opacity",
     "relief-visible", "relief-opacity",
     "energy-visible", "energy-opacity",
+    "reach-visible",  "reach-opacity",
     "passes-visible", "passes-opacity",
     "refs-visible",
   ]) {
@@ -208,6 +210,9 @@ document.addEventListener("DOMContentLoaded", () => {
     el.addEventListener("input", applyLayerControls);
     el.addEventListener("change", applyLayerControls);
   }
+  // Switching the reach layer on with nothing to draw (or a run with no
+  // energy limit, where it is one flat colour) says why in the status line.
+  document.getElementById("reach-visible")?.addEventListener("change", reachNotice);
   // (Passes blend mode used to fire its own re-render here; that path
   // is now folded into the Refresh-style button along with all the
   // other heavy controls. The dirty-marker loop above already wires
@@ -689,6 +694,7 @@ document.addEventListener("DOMContentLoaded", () => {
     relief:     { vis: "relief-visible",  op: "relief-opacity"  },
     impassable: { vis: "imp-show",        op: "imp-opacity"     },
     energy:     { vis: "energy-visible",  op: "energy-opacity"  },
+    reach:      { vis: "reach-visible",   op: "reach-opacity"   },
     network:    { vis: "vec-render",      op: "vec-render-opacity" },
     passes:     { vis: "passes-visible",  op: "passes-opacity"  },
     refgeom:    { vis: "refgeom-visible", op: null, upload: true },
@@ -725,6 +731,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (j < 0 || j >= layerOrder.length) return;
           [layerOrder[i], layerOrder[j]] = [layerOrder[j], layerOrder[i]];
           applyLayerOrder();
+          applyLayerControls(); // the key on the map follows the field drawn on top
           renderOrderList();
         });
         return b;
@@ -808,6 +815,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("layer-order-reset")?.addEventListener("click", () => {
     setLayerOrder(DEFAULT_LAYER_ORDER.slice());
     applyLayerOrder();
+    applyLayerControls();
     renderOrderList();
   });
 

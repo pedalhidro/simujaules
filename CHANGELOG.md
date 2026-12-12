@@ -12,6 +12,99 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v94 — 2026-12-12
+
+> **Mapa de alcance, e um painel com menos texto.** Há uma camada nova no
+> botão de camadas do mapa: **Alcance (% dos pontos)**. Depois de um cálculo
+> de densidade com limite de energia, ela pinta em cada lugar quantos por
+> cento dos pontos de referência chegam até ali dentro do limite — de 0%
+> (nenhum) a 100% (todos), sempre na mesma escala. Passe o ponteiro (ou toque)
+> para ler "60,0% · 18 de 30 pontos". Sem limite de energia todo lugar ligado
+> aos pontos lê 100%, e o aplicativo avisa. No painel, as explicações longas
+> foram para trás do **?** ou para as dobras de detalhes: os fatos do terreno
+> cabem numa linha, as frases de "nada carregado ainda" somem até haver o que
+> dizer, e o texto visível caiu para menos da metade.
+
+**De onde vem o número.** A densidade por vários pontos já contava, em cada
+célula, quantos pontos de referência a alcançaram dentro do limite — é o
+`energyCount` que divide a energia média. A camada mostra essa contagem
+dividida pelo número de pontos do cálculo (K, incluindo os que não puderam
+ser usados). Nada é recalculado, e nenhum motor mudou: `energy-worker.js`, o
+wasm e o servidor em Rust seguem byte a byte como na v93. No modo ida e volta
+conta o ponto que faz as duas pernas dentro do limite.
+
+**Onde mora.** `lib/reach.js` (novo; puro, no precache): `packReachCount`
+(Uint8/16/32 conforme K), `reachDiffCount`, `reachPercent`,
+`reachPercentRaster`, `reachCountFromPercent`. `app/run.js` guarda
+`state.lastResult.reach = { refs, count, limited, unconstrained, difference }`
+— `null` quando o resultado não traz a contagem. `app/render.js`
+(`displayedReach`, `applyReachOverlay`, `reachNotice`) pinta a camada só
+enquanto ela está ligada, com a paleta escolhida, 0% transparente, escala
+fixa 0…K. Camada `reach`, pane `reachPane`, logo acima da energia na ordem
+padrão; uma ordem de camadas salva por uma versão anterior ganha a camada
+nova no lugar certo (`reconcileLayerOrder` em `app/map.js`), sem perder a
+ordem que a pessoa escolheu. Visibilidade e opacidade entram na configuração
+salva. A legenda sobre o mapa, o valor sob o ponteiro e a legenda da imagem
+de compartilhar seguem o campo de cor que está POR CIMA (energia ou alcance);
+a legenda do painel continua sendo a da energia.
+
+**Comparação ruas × terreno livre.** O cálculo guarda três contagens — pelas
+ruas, pelo terreno livre e a diferença (pontos que só chegam pelo terreno
+livre) — e a camada acompanha o seletor "o que mostrar". Pelas ruas o alcance
+NÃO é interpolado para fora delas: uma contagem interpolada deixaria de ser
+um número inteiro de pontos, então fora das ruas a camada fica em 0%.
+
+**Quando não há alcance.** Resultado de um ponto só (não há pontos de
+referência), densidade seguindo o grafo das ruas, cálculo feito no servidor
+de cálculo (o formato de resposta do `/density` não foi mexido) e pacote
+gravado antes da v94: a camada não desenha e a linha de estado diz por quê.
+Antes de qualquer resultado ela diz que o alcance vem depois de um cálculo de
+densidade.
+
+**Pacote e imagens.** O pacote ganha `reach.tif` (Float32, em porcento; e
+`reach_unconstrained.tif` nas comparações) e `outputs.reach` no
+`metadata.jsonld` (unidade, pontos de referência, se havia limite). Ao
+reabrir, a contagem é recuperada do porcento de forma exata até K = 65 535
+(conferido em todas as contagens de doze valores de K; `reachCountFromPercent`
+recusa um arquivo que não seja uma contagem inteira, e acima de 65 535 pontos
+o pacote reaberto fica sem a camada). A exportação das imagens renderizadas inclui
+`reach_rendered` quando a camada está ligada.
+
+**Painel mais enxuto** (só exibição — nenhum número mudou):
+
+- 2B, pontos: a explicação de como marcar partida e chegada foi para um **?**
+  ao lado das coordenadas.
+- 2C, par de pontos: a linha solta sobre onde o resultado aparece entrou no
+  **?** da própria opção.
+- 1A, terreno: uma linha ("4,77 × 3,01 km · célula 4,9 × 5,3 m") e uma dobra
+  *Detalhes do terreno* com o tamanho em células, a célula em graus e a
+  origem.
+- 3B, frases: a linha com os parâmetros usados foi para dentro da dobra de
+  detalhes; os avisos ficaram mais curtos, e o de "os pontos mudaram desde o
+  cálculo" passou a sair junto dos outros avisos.
+- Títulos dos grupos de arquivos (configuração, pacote, dados de entrada) e a
+  dica da janela de camadas encolheram para uma linha curta; "Maior custo
+  médio" perdeu o parêntese "(média entre os pontos de referência)".
+- Linhas de estado vazio ("nenhum terreno carregado", "nenhuma rua", "—"…)
+  ficam escondidas enquanto não têm nada a dizer (classe `.empty-note`, posta
+  por um observador em `app/guide.js`; o texto continua no HTML, para leitores
+  de tela e para o teste de ponta a ponta).
+- No celular todo **?** é um círculo de 28 px (era uma pílula de 28 × 44 px,
+  herdada da altura mínima dos botões); a área de toque segue com 44 px.
+
+Medido no desktop, em português, com todas as seções abertas depois de um
+cálculo de densidade: de 22 blocos de explicação à vista (1 293 caracteres,
+40 linhas) para 14 (605 caracteres, 21 linhas). Como a página fica depois do
+cálculo, sem abrir nada: de 875 para 437 caracteres.
+
+**Testes.** `test-pool-merge.mjs` ganhou a seção do alcance (contagem igual
+com 1 ou 3 fatias e entre JS e wasm32, limites da contagem, ida e volta do
+porcento). `e2e/smoke.mjs` ganhou `d.reach-says-so`, `g.reach-layer`,
+`m.net-density-reach`, `n.graph-reach-says-so` e
+`u.saved-layer-order-gains-reach`, e os passos de equivalência entre tamanhos
+de pool agora exigem `reach.tif` idêntico. Contra a v93, os arquivos de dados
+exportados que já existiam não mudaram.
+
 ## v93 — 2026-12-11
 
 > **Trechos a partir de um ponto que você escolhe.** Em *3C.c — Trecho que

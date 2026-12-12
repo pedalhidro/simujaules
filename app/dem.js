@@ -724,6 +724,9 @@ export async function loadDemFromArrayBuffer(buf, label, gen) {
   // we don't leave stale visuals from the previous DEM hanging around.
   if (state.energyOverlay)     { state.energyOverlay.remove();     state.energyOverlay = null; }
   if (state.passesOverlay)     { state.passesOverlay.remove();     state.passesOverlay = null; }
+  if (state.reachOverlay)      { state.reachOverlay.remove();      state.reachOverlay = null; }
+  state.reachDrawn = null;
+  state.reachDataUrl = null;
   if (state.demReliefOverlay)  { state.demReliefOverlay.remove();  state.demReliefOverlay = null; }
   state.demSlope = null;
   state.demReliefDataUrl = null;
@@ -789,10 +792,14 @@ export async function loadDemFromArrayBuffer(buf, label, gen) {
   const originLabel = isProbablyGeographic
     ? `${originX.toFixed(4)}°, ${originY.toFixed(4)}°`
     : `${originX.toFixed(1)}, ${originY.toFixed(1)}`;
+  // One line a person reads (how big, how fine); the grid's bookkeeping folds
+  // away. The <summary> keeps data-i18n so a language switch renames it.
+  const more = [t("dem.meta_size", W, H)];
+  if (cellLabel.degrees) more.push(t("dem.meta_deg", cellLabel.degrees));
+  more.push(t("dem.meta_origin", originLabel));
   demMeta.innerHTML = `
-    ${t("dem.meta_size", W, H, cellLabel)}<br/>
-    ${t("dem.meta_origin", originLabel)}<br/>
-    ${coverLabel}
+    ${t("dem.meta_line", coverLabel, cellLabel.metres)}
+    <details class="tech"><summary data-i18n="dem.meta_more">${t("dem.meta_more")}</summary>${more.join("<br/>")}</details>
   `;
   demMeta.removeAttribute("data-i18n"); // live content — don't let a lang toggle wipe it
   if (state.dem.isGeographic) {
