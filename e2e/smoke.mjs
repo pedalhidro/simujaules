@@ -1269,6 +1269,114 @@ async function groupCore(browser, port, F) {
         if (back.lines.join("|") !== free.lines.join("|") || (await vectorsNow()) !== freeVectors) throw new Error("the free search did not come back after the point was removed");
         return { free: free.lines, fixed: fixed.lines, display: fixed.display, startsWithinM: off, fixedSha: sha(fixedVectors) };
       });
+      // Fixed end (v97): with the start set, "and ending at" offers the same
+      // point (every stretch a circuit through it) or another point (every
+      // stretch joins the two; ONE map tap sets it, an inverted diamond holds
+      // it). Escape while choosing the end puts the choice back; "anywhere"
+      // brings the start-only search back to the bit; removing the start takes
+      // the end with it, and the free search comes back as the steps after
+      // this one expect.
+      await step("i.maxseg-ends", async () => {
+        const read = () => page.evaluate(() => {
+          const m = window.__smokeMap, ends = [], markers = {};
+          m.eachLayer((l) => {
+            if (l instanceof L.Polyline && !(l instanceof L.Polygon) && l.options.pane === "routesPane" && l.options.weight === 7 && l.options.color === "#1a1a1a") {
+              const ll = l.getLatLngs();
+              ends.push([[ll[0].lat, ll[0].lng], [ll[ll.length - 1].lat, ll[ll.length - 1].lng]]);
+            } else if (l instanceof L.Marker) {
+              const k = /data-maxseg-point="(\w+)"/.exec(String(l.options.icon?.options?.html || ""));
+              if (k) markers[k[1]] = [l.getLatLng().lat, l.getLatLng().lng];
+            }
+          });
+          const row = document.getElementById("maxseg-end-row"), sel = document.getElementById("maxseg-end-mode");
+          const ep = document.getElementById("maxseg-end-pick");
+          return { lines: document.getElementById("maxseg-meta").innerHTML.split(/<br\s*\/?>/), ends, markers,
+            rowShown: row.style.display !== "none", mode: sel.value, label: document.getElementById("maxseg-anchor-label").textContent,
+            endPickShown: ep.style.display !== "none", endPressed: ep.getAttribute("aria-pressed"),
+            picking: m.getContainer().classList.contains("picking-point"),
+            endDisplay: document.getElementById("maxseg-end-display").textContent };
+        });
+        const settled = async (act) => {
+          const w0 = await page.evaluate(() => window.__smoke.maxsegWrites);
+          await act();
+          await page.waitForFunction((w0) => {
+            const el = document.getElementById("maxseg-meta");
+            return window.__smoke.maxsegWrites > w0 && window.__smoke.live === 0 && /L = /.test(el.textContent);
+          }, w0, { timeout: STEP_TIMEOUT, polling: 50 });
+          await waitIdle(page);
+          return read();
+        };
+        const vectorsNow = async () => JSON.stringify((await mapDigest(page, { compact: true })).vectors);
+        const metres = (a, b) => Math.hypot((a[0] - b[0]) * 111320, (a[1] - b[1]) * 111320 * Math.cos(a[0] * Math.PI / 180));
+        // A free spot on the map at least `apart` px from `from` (container px).
+        const spot = (fracs, from = null, apart = 0) => page.evaluate(([fracs, from, apart]) => {
+          const m = window.__smokeMap, rect = m.getContainer().getBoundingClientRect();
+          for (const [fx, fy] of fracs) {
+            const x = rect.left + rect.width * fx, y = rect.top + rect.height * fy;
+            if (from && Math.hypot(x - from.x, y - from.y) < apart) continue;
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || !m.getContainer().contains(hit) || hit.closest(".leaflet-marker-icon, .leaflet-control")) continue;
+            const ll = m.containerPointToLatLng([x - rect.left, y - rect.top]);
+            return { x, y, lat: ll.lat, lng: ll.lng };
+          }
+          return null;
+        }, [fracs, from, apart]);
+        const pre = await read();
+        if (pre.rowShown) throw new Error("the end row shows with no start set");
+        // The start.
+        await clickId(page, "maxseg-anchor-pick");
+        const tapS = await spot([[0.45, 0.5], [0.5, 0.45], [0.4, 0.55], [0.55, 0.42]]);
+        if (!tapS) throw new Error("no free spot on the map for the start");
+        const started = await settled(() => page.mouse.click(tapS.x, tapS.y));
+        if (!started.rowShown || started.mode !== "free" || started.endPickShown) throw new Error("the end row after setting the start: " + JSON.stringify(started));
+        if (!/ou terminando/.test(started.label)) throw new Error("with no end the start reads " + started.label);
+        const startVectors = await vectorsNow();
+        const S = started.markers.start;
+        const cell = Number((/~(\d+) m/.exec(started.lines[0]) || [])[1]);
+        const near = (a, b) => metres(a, b) <= cell * Math.SQRT1_2 + 2;
+        // A circuit.
+        const loop = await settled(() => setValue(page, "maxseg-end-mode", "loop"));
+        if (loop.label !== "Começando em") throw new Error("with a circuit the start reads " + loop.label);
+        if (loop.markers.end) throw new Error("a circuit drew an end marker");
+        for (let i = 0; i < loop.lines.length; i++) {
+          if (!/circuito pelo ponto/.test(loop.lines[i]) || !/≥ \d+% do máximo possível num circuito/.test(loop.lines[i])) throw new Error("the circuit's result line: " + loop.lines[i]);
+          if (!near(loop.ends[i][0], S) || !near(loop.ends[i][1], S)) throw new Error(`circuit ${i + 1} does not start and end at the point`);
+        }
+        const loopVectors = await vectorsNow();
+        // Another point: choosing it waits for a tap; Escape puts "circuit" back.
+        await setValue(page, "maxseg-end-mode", "point");
+        let st = await read();
+        if (st.mode !== "point" || !st.picking || st.endPressed !== "true" || !st.endPickShown) throw new Error("choosing another point did not wait for a tap: " + JSON.stringify(st));
+        await page.keyboard.press("Escape");
+        st = await read();
+        if (st.mode !== "loop" || st.picking || st.markers.end) throw new Error("Escape did not put the circuit back: " + JSON.stringify(st));
+        if ((await vectorsNow()) !== loopVectors) throw new Error("cancelling the end changed the circuit on screen");
+        // Again, and tap a second point well away from the start.
+        await setValue(page, "maxseg-end-mode", "point");
+        const tapE = await spot([[0.7, 0.5], [0.3, 0.5], [0.5, 0.75], [0.5, 0.25], [0.68, 0.7], [0.3, 0.3]], tapS, 120);
+        if (!tapE) throw new Error("no free spot on the map for the end");
+        const between = await settled(() => page.mouse.click(tapE.x, tapE.y));
+        const E = between.markers.end;
+        if (!E || metres(E, [tapE.lat, tapE.lng]) > 1 || between.picking || between.mode !== "point") throw new Error("the tap did not set the end: " + JSON.stringify(between));
+        if (metres(between.markers.start, S) > 1) throw new Error("the end tap moved the start");
+        for (let i = 0; i < between.lines.length; i++) {
+          if (!/liga os dois pontos/.test(between.lines[i]) || !/≥ \d+% do máximo possível entre os dois pontos/.test(between.lines[i])) throw new Error("the result line between two points: " + between.lines[i]);
+          const [a, b] = between.ends[i];
+          if (!((near(a, S) && near(b, E)) || (near(a, E) && near(b, S)))) throw new Error(`stretch ${i + 1} does not join the two points`);
+        }
+        const betweenVectors = await vectorsNow();
+        if (betweenVectors === loopVectors || betweenVectors === startVectors) throw new Error("the line between the points drew the same strokes as another search");
+        // "Anywhere": the start-only search, to the bit; the end point is kept but hidden.
+        const anywhere = await settled(() => setValue(page, "maxseg-end-mode", "free"));
+        if (anywhere.markers.end || anywhere.lines.join("|") !== started.lines.join("|") || (await vectorsNow()) !== startVectors) throw new Error("\"anywhere\" did not bring the start-only search back");
+        const kept = await settled(() => setValue(page, "maxseg-end-mode", "point"));
+        if (!kept.markers.end || metres(kept.markers.end, E) > 1 || (await vectorsNow()) !== betweenVectors) throw new Error("the end point did not come back as it was");
+        // Removing the start takes the end with it; the free search comes back.
+        const gone = await settled(() => clickId(page, "maxseg-anchor-clear"));
+        if (gone.rowShown || gone.markers.start || gone.markers.end || gone.mode !== "free") throw new Error("the end outlived the start: " + JSON.stringify(gone));
+        if (gone.lines.join("|") !== pre.lines.join("|")) throw new Error("the free search did not come back after the start was removed");
+        return { loop: loop.lines, between: between.lines, endDisplay: between.endDisplay, loopSha: sha(loopVectors), betweenSha: sha(betweenVectors) };
+      });
     }
 
     // k. help modal + changelog

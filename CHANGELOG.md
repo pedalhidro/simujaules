@@ -12,6 +12,81 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v97 — 2026-12-12
+
+> **Trecho com ponto final — e circuitos.** Em *3C.c — Trecho que mais gente
+> usaria*, depois de marcar o ponto de partida aparece **E terminando em**:
+> *qualquer lugar* (como antes), *no mesmo ponto (um circuito)* — o trecho sai
+> do ponto e volta para ele sem passar duas vezes pelo mesmo lugar — ou
+> *outro ponto no mapa*: toque onde o trecho deve terminar, e a busca procura
+> o trecho de X km que liga os dois pontos e que mais gente usaria. O ponto
+> final é um losango preto que dá para arrastar, e a busca na tela se refaz
+> sozinha. A garantia de cada trecho passa a ser *do máximo possível entre os
+> dois pontos* (ou *num circuito*). Pontos longe demais para o comprimento
+> pedido, ou um circuito sem espaço para voltar, dão um aviso em vez de uma
+> linha.
+
+Sem ponto final, nada muda: a busca livre e a busca só com ponto de partida
+devolvem os mesmos trechos que na v96, bit a bit (160 de 160 buscas conferidas
+lado a lado, e a seção 12 do `test-maxseg.mjs`).
+
+**Motor (`energy-worker.js`, `maxDensitySegment`).** Novo campo opcional
+`anchorEnd` na mensagem `maxseg` (célula da grade de busca, só junto com
+`anchor`); igual a `anchor` = circuito. A busca cresce duas pernas, uma de cada
+ponto (no circuito, as duas do mesmo ponto), e só dá um passo se a linha ainda
+puder fechar dentro do comprimento (comprimento + passo + distância pelas
+células livres até a outra ponta ≤ o teto). As pontas são unidas por um A*
+pelas células que nenhuma perna usou, com o custo do passo abatido pelo calor
+(entre os caminhos quase mais curtos, ganha o mais quente); se a união não
+cabe, a perna mais longa recua 1, 2, 4… células e tenta de novo. Candidatos:
+o crescimento simples, os 8 primeiros passos de cada ponta, as travessias das
+árvores de menor resistência a partir dos dois pontos e as sementes. Cada nível
+de esforço guarda os seus 4 melhores, refaz a união deles com quatro pesos de
+calor (`MAXSEG_JOIN_KAPPAS`) e pole o melhor com trocas locais — trocar uma
+célula, desviar de um passo, cortar uma curva — sem passar do teto
+(`polishClosed`): é o que gasta a folga entre o comprimento pedido e o teto
+nas células quentes ao lado da linha. Como cada nível só acrescenta, mais
+esforço continua nunca pior pelo critério da própria busca.
+
+**Garantia.** Um teto próprio (`closedCeiling`), também uma prova (nota FIXED
+END no worker): uma célula a distâncias D_S e D_E dos pontos só cabe na linha
+entre as posições D_S e comprimento − D_E; vale o menor de três limites
+"quanto peso cabe a partir de d" (de cada ponta e das duas ao mesmo tempo),
+cada um resolvido exatamente pelo guloso dos mais quentes. Ele não sabe que um
+circuito precisa voltar por outro caminho, então num circuito ao longo de um
+corredor só o piso fica folgado — é garantia, não estimativa.
+
+**Qualidade, contra a enumeração exata** (grades 6×6, 24 campos por caso):
+entre dois pontos, pior caso 0,887 (células quadradas) e 0,842
+(retangulares), média 0,98; circuitos, pior 0,906 e 0,889, média 0,98 — antes
+do polimento e das uniões refeitas o pior caso entre dois pontos era 0,52.
+Tempo numa grade de 400×400 células de 30 m, esforço 1: 40–150 ms para 3 km,
+120–420 ms para 6 km; esforço 8, até ~1,6 s.
+
+**Erros** (cada um com a sua frase no painel, nunca uma volta silenciosa à
+busca sem ponto final): `anchor_end_alone`, `anchor_end_blocked`,
+`ends_too_far (X m)` (mostra as duas distâncias em km), `end_unreachable`,
+`no_circuit`.
+
+**Painel (`app/maxseg.js`, `index.html`, `app/i18n.js`).** A linha *E
+terminando em* só aparece com o ponto de partida marcado; o rótulo do
+ponto de partida vira *Começando em*. Escolher *outro ponto no mapa* espera o
+toque (no celular a folha sai da frente); Esc ou cancelar sem ter tocado volta
+ao que estava. O ponto final é levado à célula livre mais próxima como o de
+partida (o resultado avisa), segue o ponto de partida (sai junto com ele) e
+não entra em pacotes, arquivos de configuração nem links. Estado:
+`state.maxsegEndMode` (`free` | `loop` | `point`), `state.maxsegEnd`. A
+ajuda de 3C.c ganhou um parágrafo sobre o ponto final.
+
+**Testes.** `test-maxseg.mjs` seção 12: qualidade e teto contra a enumeração
+exata (entre pontos e circuitos, células quadradas e retangulares), os ajustes
+de forma ligados, dois corredores unidos, vários trechos com o tubo e a
+diversidade, esforço nunca pior (64 buscas) e teto que não depende do esforço,
+`anchorEnd` nulo igual à busca só com partida, todos os erros e comprimentos
+absurdos (1e7, Infinity). e2e: passo novo `i.maxseg-ends` (circuito, Esc
+voltando ao circuito, ponto final tocado, volta a "qualquer lugar", e o ponto
+final saindo junto com o de partida).
+
 ## v96 — 2026-12-12
 
 > **Mapas minimalistas de volta.** Os dois mapas de fundo da CARTO (*OSM

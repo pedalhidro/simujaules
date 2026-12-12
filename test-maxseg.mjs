@@ -43,6 +43,15 @@
 //      against brute force) through the peel and the diversity weight; more
 //      effort is never worse; a bad anchor is an error, never a silent free
 //      search; and no anchor / null is the free search to the bit.
+//  12. the FIXED END (msg.anchorEnd, v97) and CIRCUITS (end == start): every
+//      segment is a valid simple line from S to E within Lcap (a circuit
+//      closes on S through ≥ 2 other cells); quality against exact
+//      enumeration of those lines; whenever a line reaching 95 % of the
+//      target exists the result reaches it; the ceiling is never below the
+//      exact optimum and equals an independent recomputation through the
+//      peel and the diversity weight; more effort is never worse; a line
+//      between two points goes up to a far corridor and back; bad ends are
+//      errors; and no end / null is the start-only search to the bit.
 // Run: node test-maxseg.mjs
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
@@ -1255,6 +1264,360 @@ function refAnchoredBound(F, allowed, H, W, dx, dy, targetLenM, anchor) {
       assert(!error && seg && seg.path[0] === anchor && Math.abs(seg.bound - want) <= 1e-9 * want && seg.floor > 0 && seg.floor <= 1,
         `target ${targetLenM} m: bound = diag × Σ density − half a step at the anchor, floor ${seg ? (100 * seg.floor).toFixed(0) : "?"}%`);
     }
+  }
+}
+
+// ---- 12. fixed end (msg.anchorEnd) and circuits (anchorEnd == anchor) ----
+// Exact reference: every simple path from S to E (a circuit: S → ≥ 2 other
+// cells → S) no longer than Lcap = target + diag — the worker's hard cap.
+// Returns the best penalized (or raw) score among the lines that reach 95 %
+// of the target (the search takes those first), the best among all, and
+// the longest length. Exponential; small grids only.
+function exactClosed(density, allowed, H, W, dx, dy, targetLenM, S, E, raw = false) {
+  const lens = moveLens(dx, dy), diag = Math.hypot(dx, dy), Lcap = targetLenM + diag;
+  const tf = raw ? Array.from({ length: 8 }, () => new Array(8).fill(1)) : turnTable(dx, dy);
+  const er = (E / W) | 0, ec = E % W;
+  const oct = (r, c) => {
+    const ar = Math.abs(r - er), ac = Math.abs(c - ec), m = Math.min(ar, ac);
+    return m * diag + (ar - m) * dy + (ac - m) * dx;
+  };
+  const loop = S === E, visited = new Uint8Array(H * W);
+  let full = -Infinity, any = -Infinity, longest = 0;
+  const step = (r, c, prevK, len, val, cells) => {
+    for (let k = 0; k < 8; k++) {
+      const nr = r + DRS[k], nc = c + DCS[k];
+      if (nr < 0 || nr >= H || nc < 0 || nc >= W) continue;
+      const n = nr * W + nc;
+      if (!allowed[n]) continue;
+      const nl = len + lens[k];
+      if (nl + oct(nr, nc) > Lcap + 1e-9) continue;     // cannot reach E in time (walls only add)
+      const nv = val + 0.5 * (density[r * W + c] + density[n]) * lens[k] * (prevK < 0 ? 1 : tf[prevK][k]);
+      if (n === E) {
+        if (loop && cells < 2) continue;
+        if (nl >= 0.95 * targetLenM && nv > full) full = nv;
+        if (nv > any) any = nv;
+        if (nl > longest) longest = nl;
+        continue;
+      }
+      if (visited[n]) continue;
+      visited[n] = 1;
+      step(nr, nc, k, nl, nv, cells + 1);
+      visited[n] = 0;
+    }
+  };
+  visited[S] = 1;
+  step((S / W) | 0, S % W, -1, 0, 0, 0);
+  return { full, any, longest };
+}
+// A closed line's own audit: 8-neighbour steps over allowed cells, from S to
+// E, no cell twice (a circuit: only S, at both ends, and ≥ 3 cells), no
+// longer than Lcap; recomputed raw sum, penalized score and length.
+function auditClosed(m, density, allowed, H, W, dx, dy, targetLenM, S, E) {
+  const lens = moveLens(dx, dy), tf = turnTable(dx, dy), p = m.path, loop = S === E;
+  let ok = p.length >= 2 && p[0] === S && p[p.length - 1] === E;
+  const seen = new Set();
+  let sum = 0, pen = 0, len = 0, prevK = -1;
+  for (let i = 0; i < p.length; i++) {
+    if (!allowed[p[i]]) ok = false;
+    if (seen.has(p[i]) && !(loop && i === p.length - 1)) ok = false;
+    seen.add(p[i]);
+    if (i === 0) continue;
+    const ar = (p[i - 1] / W) | 0, ac = p[i - 1] - ar * W, br = (p[i] / W) | 0, bc = p[i] - br * W;
+    let k = -1;
+    for (let j = 0; j < 8; j++) if (DRS[j] === br - ar && DCS[j] === bc - ac) k = j;
+    if (k === -1) { ok = false; continue; }
+    const base = 0.5 * (density[p[i - 1]] + density[p[i]]) * lens[k];
+    sum += base; pen += base * (prevK < 0 ? 1 : tf[prevK][k]); len += lens[k]; prevK = k;
+  }
+  if (loop && seen.size < 3) ok = false;
+  if (len > targetLenM + Math.hypot(dx, dy) + 1e-9) ok = false;
+  return { ok, sum, pen, len };
+}
+// INDEPENDENT reference for the worker's closed ceiling, from its statement:
+// on a line S → E no longer than Lcap, a cell at geodesic distance D_S from
+// S and D_E from E sits at along-line position p with D_S ≤ p ≤ len − D_E.
+// So (cell weights w as in the anchored ceiling; diag/2 at S and at E, diag
+// at S on a circuit, where it is both ends):
+//   Σ_{min(D_S,D_E) ≥ d} w ≤ min(Lcap, Lcap − 2d + diag)
+//   Σ_{D_S ≥ d} w ≤ min(Lcap, Lcap − d + diag/2), and the same with D_E,
+// each family nested (a chain) plus the per-cell caps — laminar, so each
+// greedy is that relaxation's exact maximum; the ceiling is the smallest of
+// the three (a circuit: only the first, D_E = D_S). Only cells with
+// D_S + D_E ≤ Lcap can be on such a line.
+function refClosedBound(F, allowed, H, W, dx, dy, targetLenM, S, E) {
+  const diag = Math.hypot(dx, dy), Lcap = targetLenM + diag, delta = Math.min(dx, dy);
+  const DS = geodesicFrom(S, allowed, H, W, dx, dy, Lcap), DE = geodesicFrom(E, allowed, H, W, dx, dy, Lcap);
+  const loop = S === E;
+  const chain = (keyOf, slackAt) => {
+    const values = [], bins = [], caps = [];
+    let maxBin = 0;
+    for (let i = 0; i < H * W; i++) {
+      if (!(DS[i] + DE[i] <= Lcap) || !(F[i] > 0)) continue;
+      const bin = Math.floor(keyOf(i) * (1 - 1e-6) / delta);
+      values.push(F[i]); bins.push(bin);
+      caps.push(i === S ? (loop ? diag : diag / 2) : i === E ? diag / 2 : diag);
+      if (bin > maxBin) maxBin = bin;
+    }
+    const slack = [];
+    for (let b = 0; b <= maxBin; b++) slack.push(Math.max(0, slackAt(b * delta)));
+    return laminarGreedy(values, bins, caps, slack);
+  };
+  let ub = chain((i) => Math.min(DS[i], DE[i]), (d) => Math.min(Lcap, Lcap - 2 * d + diag));
+  if (!loop) {
+    ub = Math.min(ub,
+      chain((i) => DS[i], (d) => Math.min(Lcap, Lcap - d + diag / 2)),
+      chain((i) => DE[i], (d) => Math.min(Lcap, Lcap - d + diag / 2)));
+  }
+  return ub;
+}
+{
+  console.log("fixed end and circuits: quality and ceiling vs exact enumeration");
+  for (const loopMode of [false, true])
+    for (const { name, dx, dy } of [
+      { name: "square cells", dx: 100, dy: 100 },
+      { name: "anisotropic cells", dx: 60, dy: 100 },
+    ]) {
+      const label = `${loopMode ? "circuit" : "start → end"}, ${name}`;
+      let worst = 1, mean = 0, n = 0, valid = true, sums = true, bounds = true, refs = true, floors = true, fulls = true, tight = 0;
+      for (let seed = 1; seed <= 24; seed++) {
+        const H = 6, W = 6, N = H * W;
+        const rnd = prng(seed * 7919 + (loopMode ? 5 : 0));
+        const density = new Float32Array(N);
+        for (let i = 0; i < N; i++) density[i] = rnd() < 0.25 ? 0 : rnd() * 10;
+        const allowed = new Uint8Array(N).fill(1);
+        for (let k = 0; k < 3; k++) allowed[(rnd() * N) | 0] = 0;
+        let S; do { S = (rnd() * N) | 0; } while (!allowed[S]);
+        let E = S;
+        if (!loopMode) do { E = (rnd() * N) | 0; } while (!allowed[E] || E === S);
+        const targetLenM = 500 + ((rnd() * 3) | 0) * 100;
+        const go = (turnExp) => run({
+          kind: "maxseg", turnExp, elongExp: 0, anchor: S, anchorEnd: E,
+          density: new Float32Array(density), allowed: new Uint8Array(allowed), H, W, dx, dy, targetLenM,
+        }).done;
+        const ex = exactClosed(density, allowed, H, W, dx, dy, targetLenM, S, E);
+        const pen = go(0.5);
+        if (!pen) { valid = false; continue; }
+        const a = auditClosed(pen, density, allowed, H, W, dx, dy, targetLenM, S, E);
+        if (!a.ok) valid = false;
+        if (Math.abs(a.sum - pen.sum) > 1e-9 * Math.max(1, pen.sum) || Math.abs(a.len - pen.lengthM) > 1e-9 * a.len) sums = false;
+        // A line reaching 95 % of the target exists → the search found one.
+        if (ex.full > -Infinity && a.len < 0.95 * targetLenM) fulls = false;
+        const ref = ex.full > -Infinity ? ex.full : ex.any;
+        const ratio = ref > 0 ? a.pen / ref : 1;
+        if (ratio > 1 + 1e-9) valid = false;
+        worst = Math.min(worst, ratio); mean += ratio; n++;
+        const exRaw = exactClosed(density, allowed, H, W, dx, dy, targetLenM, S, E, true);
+        const seg = go(0).segments[0];
+        const want = refClosedBound(density, allowed, H, W, dx, dy, targetLenM, S, E);
+        if (!(seg.bound >= exRaw.any * (1 - 1e-12))) bounds = false;
+        if (Math.abs(seg.bound - want) > 1e-9 * Math.max(1, want)) refs = false;
+        if (seg.bound > 0 && !(seg.floor <= 1 && Math.abs(seg.floor - seg.searchSum / seg.bound) <= 1e-12)) floors = false;
+        if (exRaw.any > 0) tight += exRaw.any / seg.bound;
+      }
+      assert(valid, `${label}: every result is a valid simple line from S to E within Lcap, never above the exact optimum`);
+      assert(sums, `${label}: reported sum and length == the line's own recomputed values`);
+      assert(fulls, `${label}: whenever a line reaching 95 % of the target exists, the result reaches it`);
+      // Deterministic (fixed seeds). Measured: start → end worst 0.89 / 0.84,
+      // circuits 0.91 / 0.89; means 0.975–0.981.
+      assert(worst >= 0.80 && mean / n >= 0.95,
+        `${label}: close to the exact penalized optimum (worst ${worst.toFixed(3)}, mean ${(mean / n).toFixed(3)} over ${n} fields)`);
+      assert(bounds, `${label}: the ceiling is never below the exact raw optimum (on average the optimum is ${(100 * tight / n).toFixed(0)}% of it)`);
+      assert(refs, `${label}: the ceiling == the independent recomputation`);
+      assert(floors, `${label}: floor = searchSum ÷ bound, never above 1`);
+    }
+}
+{
+  console.log("fixed end and circuits: shape knobs on, still valid lines");
+  let valid = true, n = 0;
+  for (const loopMode of [false, true])
+    for (const { dx, dy } of [{ dx: 100, dy: 100 }, { dx: 60, dy: 100 }])
+      for (let seed = 1; seed <= 12; seed++) {
+        const H = 9, W = 9, N = H * W;
+        const rnd = prng(seed * 131 + (loopMode ? 7 : 0));
+        const density = new Float32Array(N);
+        for (let i = 0; i < N; i++) density[i] = rnd() < 0.3 ? 0 : rnd() * 10;
+        const allowed = new Uint8Array(N).fill(1);
+        for (let k = 0; k < 6; k++) allowed[(rnd() * N) | 0] = 0;
+        let S; do { S = (rnd() * N) | 0; } while (!allowed[S]);
+        const targetLenM = 700 + ((rnd() * 4) | 0) * 100;
+        // An end within reach (a farther one is the ends_too_far error, tested below).
+        const D = geodesicFrom(S, allowed, H, W, dx, dy, Infinity);
+        let E = S;
+        if (!loopMode) do { E = (rnd() * N) | 0; } while (!allowed[E] || E === S || !(D[E] <= 0.8 * targetLenM));
+        const { done } = run({
+          kind: "maxseg", turnExp: 0.5, elongExp: 0.5, elongLookbackM: targetLenM / 6, anchor: S, anchorEnd: E,
+          density: new Float32Array(density), allowed: new Uint8Array(allowed), H, W, dx, dy, targetLenM,
+        });
+        n++;
+        if (!done) { valid = false; continue; }
+        const a = auditClosed(done, density, allowed, H, W, dx, dy, targetLenM, S, E);
+        if (!a.ok || Math.abs(a.sum - done.sum) > 1e-9 * Math.max(1, a.sum)) valid = false;
+      }
+  assert(valid, `turn + elongation + halo on: ${n} lines, all valid from S to E (circuits close on S)`);
+}
+{
+  console.log("fixed end and circuits: two corridors, joined");
+  // Start and end 2 km apart in a zero field, a hot corridor 1.5 km north of
+  // both: the best 6 km line goes up, rides it and comes back down.
+  const H = 100, W = 160, N = H * W, dx = 50, dy = 50, targetLenM = 6000;
+  const density = new Float32Array(N);
+  for (let c = 20; c < 140; c++) density[30 * W + c] = 5;
+  const allowed = new Uint8Array(N).fill(1);
+  for (const [S, E, what] of [[60 * W + 60, 60 * W + 100, "start → end"], [60 * W + 80, 60 * W + 80, "circuit"]]) {
+    for (const [turnExp, elongExp] of [[0.5, 0.5], [0, 0]]) {
+      const { done, error } = run({
+        kind: "maxseg", turnExp, elongExp, elongLookbackM: targetLenM / 8, anchor: S, anchorEnd: E,
+        density: new Float32Array(density), allowed, H, W, dx, dy, targetLenM,
+      });
+      assert(!error && done, `${what}, knobs ${turnExp}/${elongExp}: a line`);
+      if (!done) continue;
+      const a = auditClosed(done, density, allowed, H, W, dx, dy, targetLenM, S, E);
+      const onRow = Array.from(done.path).filter((i) => ((i / W) | 0) === 30).length;
+      // Start → end: up 1.5 km and down 1.5 km leave ≈ 3 km for the
+      // corridor. A circuit must come back another way: the best is a V —
+      // up and down on diagonals, ≈ 2.1 km along the corridor.
+      const room = S === E ? 2100 : 3000;
+      assert(a.ok && onRow * dx >= 0.85 * room, `${what}, knobs ${turnExp}/${elongExp}: rides the corridor for ${(onRow * dx / 1000).toFixed(1)} km of the ≈ ${room / 1000} km the way there and back leaves`);
+      // The ceiling does not know the way back must be another way, so it is
+      // looser on a circuit: it lets the corridor take everything the climb
+      // leaves (≈ 3 km).
+      const seg = done.segments[0];
+      assert(seg.floor > (S === E ? 0.55 : 0.8) && seg.floor <= 1, `${what}, knobs ${turnExp}/${elongExp}: floor ${(100 * seg.floor).toFixed(0)}%`);
+    }
+  }
+}
+{
+  console.log("fixed end and circuits: several segments, the peel and the diversity weight");
+  for (const { name, dx, dy, divM, loopMode } of [
+    { name: "start → end, peel only", dx: 100, dy: 100, divM: 0, loopMode: false },
+    { name: "circuit, peel only", dx: 60, dy: 100, divM: 0, loopMode: true },
+    { name: "start → end, diversity 1.2 km", dx: 100, dy: 100, divM: 1200, loopMode: false },
+    { name: "circuit, diversity 0.9 km", dx: 60, dy: 100, divM: 900, loopMode: true },
+  ]) {
+    const H = 40, W = 50, N = H * W, targetLenM = 2000, nSegments = 4;
+    const rnd = prng(17);
+    const density = new Float32Array(N);
+    for (let i = 0; i < N; i++) density[i] = rnd();
+    for (let r = 8; r < 22; r++) for (let c = 8; c < 30; c++) density[r * W + c] += 3 * rnd();
+    const allowed = new Uint8Array(N).fill(1);
+    for (let r = 0; r < H; r++) allowed[r * W + 36] = r % 9 === 0 ? 1 : 0;
+    const S = 20 * W + 15, E = loopMode ? S : 14 * W + 24;
+    const { done, error } = run({
+      kind: "maxseg", turnExp: 0.5, elongExp: 0.5, elongLookbackM: targetLenM / 8, nSegments, diversityM: divM, anchor: S, anchorEnd: E,
+      density: new Float32Array(density), allowed: new Uint8Array(allowed), H, W, dx, dy, targetLenM,
+    });
+    assert(!error && done && done.segments.length === nSegments, `${name}: ${nSegments} segments`);
+    if (!done) continue;
+    const peeled = new Float32Array(density), found = [];
+    let worst = 0, valid = true, sumsOk = true, floorsOk = true;
+    for (const seg of done.segments) {
+      const F = divM > 0 ? diversityField(peeled, found, H, W, dx, dy, divM) : peeled;
+      const want = refClosedBound(F, allowed, H, W, dx, dy, targetLenM, S, E);
+      worst = Math.max(worst, Math.abs(seg.bound - want) / want);
+      const onF = auditClosed(seg, F, allowed, H, W, dx, dy, targetLenM, S, E), onRaw = auditClosed(seg, peeled, allowed, H, W, dx, dy, targetLenM, S, E);
+      if (!onF.ok) valid = false;
+      if (Math.abs(onF.sum - seg.searchSum) > 1e-5 * Math.max(1, onF.sum) || Math.abs(onRaw.sum - seg.sum) > 1e-5 * Math.max(1, onRaw.sum)) sumsOk = false;
+      if (!(seg.floor <= 1 && Math.abs(seg.floor - seg.searchSum / seg.bound) <= 1e-12)) floorsOk = false;
+      peelTube(peeled, seg.path, H, W);
+      found.push(seg.path);
+    }
+    assert(valid, `${name}: every segment is a valid line from S to E`);
+    assert(worst <= (divM > 0 ? 1e-5 : 1e-9), `${name}: every segment's ceiling == recomputed on the field it searched (max rel Δ ${worst.toExponential(1)})`);
+    assert(sumsOk, `${name}: sum == the line's integral of the peeled density, searchSum == of the search field`);
+    assert(floorsOk, `${name}: floor = searchSum ÷ bound, never above 1`);
+  }
+}
+{
+  console.log("fixed end and circuits: effort, the start-only search untouched, errors");
+  const mk = (seed, H, W) => {
+    const rnd = prng(seed);
+    const density = new Float32Array(H * W);
+    for (let i = 0; i < H * W; i++) density[i] = rnd() < 0.08 ? 5 + 5 * rnd() : rnd();
+    return density;
+  };
+  {
+    let ok = true, improved = 0, runs = 0, sameBound = true;
+    for (const loopMode of [false, true])
+      for (const { dx, dy } of [{ dx: 100, dy: 100 }, { dx: 60, dy: 100 }])
+        for (let seed = 1; seed <= 4; seed++) {
+          const H = 40, W = 50, targetLenM = 1600, S = (8 + seed * 5) * W + 9 + seed * 6;
+          const E = loopMode ? S : S + 6 * W + 5;
+          let prev = null, bound = null;
+          for (const effort of [1, 2, 4, 8]) {
+            const { done } = run({
+              kind: "maxseg", turnExp: 0.5, elongExp: 0.5, effort, anchor: S, anchorEnd: E,
+              density: mk(200 + seed, H, W), allowed: new Uint8Array(H * W).fill(1), H, W, dx, dy, targetLenM,
+            });
+            const sg = done.segments[0];
+            const key = [sg.lengthM >= 0.95 * targetLenM ? 1 : 0, sg.score];
+            if (prev && (key[0] < prev[0] || (key[0] === prev[0] && key[1] < prev[1]))) ok = false;
+            if (prev && key[1] > prev[1]) improved++;
+            if (bound !== null && sg.bound !== bound) sameBound = false;
+            prev = key; bound = sg.bound; runs++;
+          }
+        }
+    assert(ok, `more effort is never worse (${runs} runs; it strictly improved ${improved} times)`);
+    assert(sameBound, "the ceiling does not depend on the effort");
+  }
+  {
+    const H = 50, W = 64, dx = 100, dy = 100, targetLenM = 1500, S = 25 * W + 30;
+    const base = { kind: "maxseg", turnExp: 0.5, elongExp: 0.5, nSegments: 3, H, W, dx, dy, targetLenM, anchor: S };
+    const go = (extra) => run({ ...base, ...extra, density: mk(3, H, W), allowed: new Uint8Array(H * W).fill(1) }).done;
+    const ref = go({});
+    const same = (m) => m && m.segments.length === ref.segments.length && m.segments.every((sg, i) =>
+      sg.sum === ref.segments[i].sum && sg.score === ref.segments[i].score && sg.bound === ref.segments[i].bound &&
+      sg.path.length === ref.segments[i].path.length && sg.path.every((v, j) => v === ref.segments[i].path[j]));
+    assert(same(go({ anchorEnd: null })) && same(go({ anchorEnd: undefined })), "anchorEnd null / undefined == the start-only search (same paths, sums, scores, bounds)");
+    const E = 30 * W + 40;
+    const closedRun = go({ anchorEnd: E });
+    assert(closedRun && closedRun.segments.every((sg) => sg.path[0] === S && sg.path[sg.path.length - 1] === E), "with an end every segment starts at S and ends at E");
+    const circ = go({ anchorEnd: S });
+    assert(circ && circ.segments.every((sg) => sg.path[0] === S && sg.path[sg.path.length - 1] === S), "end == start: every segment is a circuit through S");
+  }
+  {
+    const H = 12, W = 14, N = H * W, dx = 100, dy = 100;
+    const allowed = new Uint8Array(N).fill(1);
+    allowed[150] = 0;
+    for (const k of [0, 1, 2, 14, 16, 28, 29, 30]) allowed[70 + k] = 0;   // ring around cell 85 (row 6, col 1)
+    // A one-cell corridor, walled on both long sides, open only at its east end.
+    for (let c = 6; c <= 12; c++) { allowed[1 * W + c] = 0; allowed[3 * W + c] = 0; }
+    allowed[2 * W + 5] = 0;
+    const go = (anchor, anchorEnd, targetLenM = 800) => run({
+      kind: "maxseg", turnExp: 0.5, elongExp: 0, anchor, anchorEnd,
+      density: new Float32Array(N).fill(1), allowed: new Uint8Array(allowed), H, W, dx, dy, targetLenM,
+    });
+    const errs = (res, re) => !res.done && !!res.error && re.test(res.error.message);
+    const S = 8 * W + 8;
+    assert(errs(go(S, 150), /anchor_end_blocked/), "an end on a blocked cell errors as anchor_end_blocked");
+    assert([N, -1, 2.5, NaN, "7", {}].every((e) => errs(go(S, e), /anchor_end_blocked/)), "out of range / fractional / NaN / not a number → anchor_end_blocked");
+    assert(errs(go(null, S), /anchor_end_alone/) && errs(go(undefined, S), /anchor_end_alone/), "an end without a start errors as anchor_end_alone");
+    assert(errs(go(S, 85), /end_unreachable/), "an end walled in on every side errors as end_unreachable");
+    const far = go(11 * W + 13, 0, 500);
+    const m = far.error && /ends_too_far \((\d+) m\)/.exec(far.error.message);
+    const geo = geodesicFrom(11 * W + 13, allowed, H, W, dx, dy, Infinity)[0];
+    assert(!far.done && m && Math.abs(+m[1] - geo) <= 0.5, `ends further apart than the target errors as ends_too_far with the distance (${m ? m[1] : "?"} m; geodesic ${geo.toFixed(0)} m)`);
+    assert(errs(go(2 * W + 8, 2 * W + 8, 500), /no_circuit/), "a circuit from inside a one-cell corridor errors as no_circuit");
+    const ok = go(2 * W + 8, 2 * W + 13, 500);
+    assert(ok.done && ok.done.path[0] === 2 * W + 8 && ok.done.path[ok.done.path.length - 1] === 2 * W + 13, "…while a line between two cells of the corridor is found");
+    assert(go(0, 0, 500).done && go(0, 1, 500).done, "cell 0 is a valid start and end");
+  }
+  {
+    // An over-long target: answers, every cell a line can use at most once.
+    const H = 12, W = 14, N = H * W, dx = 100, dy = 100, S = 5 * W + 6;
+    const rnd = prng(4);
+    const density = new Float32Array(N);
+    for (let i = 0; i < N; i++) density[i] = rnd();
+    for (const [E, what] of [[S, "circuit"], [9 * W + 2, "start → end"]])
+      for (const targetLenM of [1e7, Infinity]) {
+        const { done, error } = run({
+          kind: "maxseg", turnExp: 0, elongExp: 0, anchor: S, anchorEnd: E,
+          density: new Float32Array(density), allowed: new Uint8Array(N).fill(1), H, W, dx, dy, targetLenM,
+        });
+        const seg = done && done.segments[0];
+        const a = seg && auditClosed(seg, density, new Uint8Array(N).fill(1), H, W, dx, dy, Number.isFinite(targetLenM) ? targetLenM : 1e300, S, E);
+        assert(!error && seg && a.ok && seg.floor > 0 && seg.floor <= 1 && seg.lengthM > 0.5 * N * dx,
+          `${what}, target ${targetLenM} m: a valid line through ${seg ? seg.path.length : "?"} of ${N} cells, floor ${seg ? (100 * seg.floor).toFixed(0) : "?"}%`);
+      }
   }
 }
 
