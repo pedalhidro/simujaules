@@ -3,7 +3,7 @@
 // card with its one-tap example, and the phone's sheet-height variable.
 // Display only — nothing here feeds a computation.
 import "./bundle.js"; // evaluation order — see ../app.js
-import { fmtNum, t } from "./i18n.js";
+import { fmtNum, t, tAll } from "./i18n.js";
 import { setGroupOpen } from "./panel.js";
 import { map } from "./map.js";
 import { state } from "./state.js";
@@ -234,6 +234,52 @@ function wireTips() {
   }
 }
 
+// A "?" written in the markup, for a block that is neither a label nor a check
+// row (the A/B rows of 2B): <button class="tip-btn" data-tip="<id>"> beside a
+// <div class="tip-text" id="<id>" hidden data-i18n="…">.
+function wireStaticTips() {
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest?.(".tip-btn[data-tip]");
+    if (!btn) return;
+    const text = document.getElementById(btn.dataset.tip);
+    if (!text) return;
+    e.preventDefault();
+    const open = text.hidden;
+    text.hidden = !open;
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+}
+
+// ---- Empty-state lines -------------------------------------------------------
+// "Nenhuma rua carregada.", "0 portal(is) desenhado(s)", "nenhum ponto de
+// referência marcado": lines that only say nothing is there, under buttons that
+// already say what can be loaded. Each stays in the page with its text (the
+// modules that write them are untouched, and the harness reads them) and is
+// simply not shown while it holds its empty sentence — in either language,
+// since some of them are not rewritten on a language switch.
+const EMPTY_NOTES = [
+  ["dem-meta", () => tAll("dem.no_dem")],
+  ["vec-meta", () => tAll("net.no_network")],
+  ["imp-meta", () => tAll("imp.none")],
+  ["bridge-meta", () => tAll("bridge.none")],
+  ["draw-impassable-meta", () => tAll("draw.imp_meta", 0, 0)],
+  ["draw-portal-meta", () => tAll("draw.portal_meta", 0)],
+  ["ref-display", () => tAll("ref.none")],
+  ["maxseg-meta", () => ["—"]],
+];
+function wireEmptyNotes() {
+  for (const [id, empties] of EMPTY_NOTES) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const sync = () => {
+      const text = el.textContent.replace(/\s+/g, " ").trim();
+      el.classList.toggle("empty-note", text === "" || empties().includes(text));
+    };
+    new MutationObserver(sync).observe(el, { childList: true, characterData: true, subtree: true });
+    sync();
+  }
+}
+
 // ---- Welcome card + the one-tap example -------------------------------------
 const welcomeCard = document.getElementById("welcome-card");
 function hideWelcome(remember = true) {
@@ -360,6 +406,8 @@ document.addEventListener("DOMContentLoaded", () => {
   wireSteps();
   wireGroupMemory();
   wireTips();
+  wireStaticTips();
+  wireEmptyNotes();
   wireWelcome();
   syncSheetHeight();
   syncGuide();

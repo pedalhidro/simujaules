@@ -25,23 +25,38 @@ const LAYER_PANES = {
   relief:     "reliefPane",
   impassable: "impassablePane",
   energy:     "energyPane",
+  reach:      "reachPane",
   network:    "networkPane",
   passes:     "passesPane",
   refgeom:    "refgeomPane",
   routes:     "routesPane",
 };
-export const DEFAULT_LAYER_ORDER = ["relief", "impassable", "energy", "network", "passes", "refgeom", "routes"]; // bottom → top
+export const DEFAULT_LAYER_ORDER = ["relief", "impassable", "energy", "reach", "network", "passes", "refgeom", "routes"]; // bottom → top
+// An order saved before a layer existed (or carrying one that is gone) is
+// kept: the known keys stay where the person put them and each missing layer
+// is slotted in right above the layer it sits on by default. Returns null
+// for anything that is not a list of layer keys.
+export function reconcileLayerOrder(saved) {
+  if (!Array.isArray(saved)) return null;
+  const order = [];
+  for (const k of saved) if (DEFAULT_LAYER_ORDER.includes(k) && !order.includes(k)) order.push(k);
+  if (!order.length) return null;
+  DEFAULT_LAYER_ORDER.forEach((k, i) => {
+    if (order.includes(k)) return;
+    let at = 0; // default: the bottom
+    for (let j = i - 1; j >= 0; j--) {
+      const below = order.indexOf(DEFAULT_LAYER_ORDER[j]);
+      if (below >= 0) { at = below + 1; break; }
+    }
+    order.splice(at, 0, k);
+  });
+  return order;
+}
 export let layerOrder = DEFAULT_LAYER_ORDER.slice();
 export function setLayerOrder(order) { layerOrder = order; }
 try {
-  const saved = JSON.parse(localStorage.getItem("simu-layer-order") || "null");
-  if (
-    Array.isArray(saved) &&
-    saved.length === DEFAULT_LAYER_ORDER.length &&
-    DEFAULT_LAYER_ORDER.every((k) => saved.includes(k))
-  ) {
-    layerOrder = saved;
-  }
+  const saved = reconcileLayerOrder(JSON.parse(localStorage.getItem("simu-layer-order") || "null"));
+  if (saved) layerOrder = saved;
 } catch {}
 for (const pane of Object.values(LAYER_PANES)) map.createPane(pane);
 

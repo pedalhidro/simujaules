@@ -4,14 +4,14 @@
 // Display only: the image is composed from what is already drawn, and a link
 // re-runs the engine on open; no second "estimated" number exists anywhere.
 import "./legend.js"; // evaluation order — see ../app.js
-import { fmtKJ, t } from "./i18n.js";
+import { t } from "./i18n.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
 import { runBtn, status } from "./dom.js";
 import { DEM_EXAMPLES } from "./dem.js";
 import { latLngToPixel, pixelToLatLng } from "./network-view.js";
 import { scheduleStatusClear, setEndpoint, syncPointDisplays, updateRunButtonState } from "./points.js";
-import { readRangeInput } from "./render.js";
+import { mapKey } from "./legend.js";
 import { COLORMAPS, activeColormap } from "./colormaps.js";
 import { loadExampleThen, sheetHeightPx, showWelcomeIfNew } from "./guide.js";
 
@@ -384,8 +384,10 @@ async function composeShareImage() {
   ctx.font = `400 11px ${font}`;
   const credit = t("share.credit", mapCredits().join(" · ") || "—");
   const creditLines = wrapText(ctx, credit, textW);
-  const hasKey = !!state.energyOverlay && (document.getElementById("energy-visible")?.checked ?? true);
-  const keyCap = document.getElementById("map-legend-cap")?.textContent || "";
+  // The same key the map shows (energy in kJ, or the reach layer's 0–100 %).
+  const key = mapKey();
+  const hasKey = !!key;
+  const keyCap = key ? key.cap : "";
   const cardH = pad + capLines.length * 21 + (hasKey ? 46 : 0) + 4 + creditLines.length * 14 + pad - 4;
   const cx = pad, cy = H - cardH - pad;
   ctx.fillStyle = "rgba(20, 23, 28, 0.9)";
@@ -402,14 +404,11 @@ async function composeShareImage() {
     ctx.fillStyle = g;
     roundRect(ctx, cx + pad, y - 8, textW, 10, 3);
     ctx.fill();
-    const userMin = readRangeInput("vmin", null), userMax = readRangeInput("vmax", null);
-    const lo = userMin != null ? userMin : (state.lastAutoMin ?? 0);
-    const hi = userMax != null ? userMax : (state.lastAutoMax ?? 1);
     ctx.fillStyle = "#e6e8ec";
     ctx.font = `500 12px ${font}`;
-    ctx.fillText(fmtKJ(lo), cx + pad, y + 16);
+    ctx.fillText(key.lo, cx + pad, y + 16);
     ctx.textAlign = "right";
-    ctx.fillText((userMax == null ? "≥ " : "") + fmtKJ(hi), cx + pad + textW, y + 16);
+    ctx.fillText(key.hi, cx + pad + textW, y + 16);
     ctx.textAlign = "left";
     ctx.fillStyle = "#b9bfc9";
     ctx.font = `400 12px ${font}`;

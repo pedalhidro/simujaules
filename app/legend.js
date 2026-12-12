@@ -1,14 +1,16 @@
-// The key on the map: a colour bar with kJ at both ends, a caption saying what
+// The key on the map: a colour bar with its two ends labelled (kJ, or 0–100 %
+// when the reach layer is the colour field on top), a caption saying what
 // the colours measure, and a readout of the value under the pointer or the
 // last tap. Plus the result's arrival: a short reveal and, the first time, one
 // sentence about what the picture shows. Display only — every number is read
 // from the array the engine already produced (viewing ≡ routing).
 import "./guide.js"; // evaluation order — see ../app.js
-import { fmtKJ, t } from "./i18n.js";
-import { map } from "./map.js";
+import { fmtKJ, fmtNum, fmtPct, t } from "./i18n.js";
+import { layerOrder, map } from "./map.js";
 import { state } from "./state.js";
 import { latLngToPixel } from "./network-view.js";
-import { displayedEnergyField, readRangeInput } from "./render.js";
+import { displayedEnergyField, displayedReach, readRangeInput } from "./render.js";
+import { reachPercent } from "../lib/reach.js";
 
 const FIRST_RESULT_KEY = "simu-first-result";
 
@@ -27,6 +29,48 @@ function energyShown() {
   return document.getElementById("energy-visible")?.checked ?? true;
 }
 
+// The reach layer's overlay exists only while it is switched on and has
+// something to show (render.js applyReachOverlay).
+function reachShown() {
+  return !!state.reachOverlay && map.hasLayer(state.reachOverlay);
+}
+
+// Which colour field the key and the readout describe: with both on the map,
+// the one drawn on top (the stacking order of the layers dialog).
+function keyField() {
+  const e = energyShown(), r = reachShown();
+  if (e && r) return layerOrder.indexOf("reach") > layerOrder.indexOf("energy") ? "reach" : "energy";
+  return r ? "reach" : e ? "energy" : null;
+}
+
+// What the reach colours count, from the run that produced them.
+function reachKind(reach) {
+  if (reach && reach.kind === "difference") return "diff";
+  const mode = (state.lastResultKind && state.lastResultKind.mode) || "from";
+  return mode === "to" ? "to" : mode === "round" ? "round" : "from";
+}
+
+// The key as text — one answer for the box on the map and the card of the
+// shared picture: { cap, lo, hi }, or null when no colour field is shown.
+export function mapKey() {
+  const field = keyField();
+  if (field === "reach") {
+    const reach = displayedReach();
+    // A fixed scale: no point … every point of the run.
+    return { field, cap: t("legend.cap_reach_" + reachKind(reach)), lo: fmtPct(0, 0), hi: fmtPct(100, 0) };
+  }
+  if (field !== "energy") return null;
+  const userMin = readRangeInput("vmin", null);
+  const userMax = readRangeInput("vmax", null);
+  const lo = userMin != null ? userMin : (state.lastAutoMin ?? 0);
+  const hi = userMax != null ? userMax : (state.lastAutoMax ?? 1);
+  return {
+    field, cap: t("legend.cap_" + legendKind()), lo: fmtKJ(lo),
+    // The scale tops out at a percentile unless the person fixed it: say so with a "≥".
+    hi: (userMax == null ? "≥ " : "") + fmtKJ(hi),
+  };
+}
+
 // Called at the end of render.js's applyLayerControls() and
 // updateLegendTicks(): whenever a field is drawn, restyled, hidden or dropped.
 // Reads only the DOM and `state` (it can run before this module's own
@@ -34,6 +78,8 @@ function energyShown() {
 export function syncMapLegend() {
   const box = document.getElementById("map-legend");
   if (!box) return;
+  // The legend in the panel (3D) is where the ENERGY range is set: its
+  // caption always follows the energy field.
   const kind = legendKind();
   const cap = t("legend.cap_" + kind);
   const panelCap = document.getElementById("legend-cap");
@@ -41,18 +87,13 @@ export function syncMapLegend() {
     if (panelCap.dataset.i18n !== "legend.cap_" + kind) panelCap.dataset.i18n = "legend.cap_" + kind;
     if (panelCap.textContent !== cap) panelCap.textContent = cap;
   }
-  const show = energyShown();
-  if (box.hidden !== !show) box.hidden = !show;
-  if (!show) return;
-  const userMin = readRangeInput("vmin", null);
-  const userMax = readRangeInput("vmax", null);
-  const lo = userMin != null ? userMin : (state.lastAutoMin ?? 0);
-  const hi = userMax != null ? userMax : (state.lastAutoMax ?? 1);
+  const key = mapKey();
+  if (box.hidden !== !key) box.hidden = !key;
+  if (!key) return;
   const set = (id, txt) => { const el = document.getElementById(id); if (el && el.textContent !== txt) el.textContent = txt; };
-  set("map-legend-cap", cap);
-  set("map-legend-lo", fmtKJ(lo));
-  // The scale tops out at a percentile unless the person fixed it: say so with a "≥".
-  set("map-legend-hi", (userMax == null ? "≥ " : "") + fmtKJ(hi));
+  set("map-legend-cap", key.cap);
+  set("map-legend-lo", key.lo);
+  set("map-legend-hi", key.hi);
   box.setAttribute("aria-label", t("legend.aria"));
 }
 
@@ -60,12 +101,27 @@ export function syncMapLegend() {
 const readEl = document.getElementById("map-legend-read");
 function readAt(latlng) {
   if (!readEl) return;
-  if (!energyShown() || !state.dem) { if (readEl.textContent) readEl.textContent = ""; return; }
-  const field = displayedEnergyField();
-  const rc = field ? latLngToPixel(latlng) : null;
-  if (!rc) { if (readEl.textContent) readEl.textContent = ""; return; }
-  const v = field[rc[0] * state.dem.W + rc[1]];
-  const txt = Number.isFinite(v) ? t("legend.read_" + legendKind(), fmtKJ(v)) : t("legend.read_none");
+  const which = state.dem ? keyField() : null;
+  if (!which) { if (readEl.textContent) readEl.textContent = ""; return; }
+  let txt = "";
+  if (which === "reach") {
+    // The engine's own count for this cell, and the share it is.
+    const reach = displayedReach();
+    const rc = reach ? latLngToPixel(latlng) : null;
+    if (rc) {
+      const c = reach.count[rc[0] * state.dem.W + rc[1]];
+      txt = c > 0
+        ? t("legend.read_reach", fmtPct(reachPercent(c, reach.refs)), fmtNum(c), fmtNum(reach.refs))
+        : t("legend.read_reach_none");
+    }
+  } else {
+    const field = displayedEnergyField();
+    const rc = field ? latLngToPixel(latlng) : null;
+    if (rc) {
+      const v = field[rc[0] * state.dem.W + rc[1]];
+      txt = Number.isFinite(v) ? t("legend.read_" + legendKind(), fmtKJ(v)) : t("legend.read_none");
+    }
+  }
   if (readEl.textContent !== txt) readEl.textContent = txt;
 }
 let pendingLatLng = null;

@@ -162,6 +162,9 @@ hashes.
   DEM this is 1 worker (two won't fit 16 GB) — the honest ceiling. The
   optional network IDW fill runs AFTER the merge as a separate
   `kind: "interp"` worker message — never per-slice.
+  The merged `energyCount` is also what the reach layer shows (v94,
+  `lib/reach.js` — see THE REACH LAYER under Invariants); it is an integer
+  sum, so it is identical for every pool size and arrival order.
 - `densityPoolSize()` is shared by the runner AND `estimateRunTime()` — they
   must not drift.
 - `estimateRunTime()` is calibrated per-DEM: `startCalibrationProbe()` runs a
@@ -698,6 +701,58 @@ hashes.
     control has a 44 px target (small-look buttons get it from an invisible
     `::after`). Red errors stay exactly `<span style="color:#ff6b6b">` — the
     e2e harness and `loadExampleThen` look for that span.
+  - **Explainer text stays out of the way (v94).** The panel shows controls
+    and results; anything that EXPLAINS goes behind a "?" (`.tip-btn` +
+    `.tip-text`; a static one is `<button class="tip-btn" data-tip="<id>">`
+    next to a hidden `#<id>`, wired by `wireStaticTips()` in `app/guide.js`)
+    or inside a `details.tech` fold — not in a visible paragraph. A status
+    line that only says "nothing here yet" is listed in `EMPTY_NOTES`
+    (`app/guide.js`): a MutationObserver gives it `.empty-note`
+    (`display: none`) while its text is empty or equals its empty sentence in
+    either language (`tAll(key)` returns every language's version). The text
+    itself is never cleared — screen readers, the e2e harness and code that
+    reads these elements still see it — so a NEW empty-state line gets an
+    entry there, not an `if` around the `textContent`. `#dem-meta` is one
+    line (`dem.meta_line`) plus a `details.tech` with the rest; `#kpi-meta`
+    lives inside 3B's fold.
+- THE REACH LAYER (v94; "Alcance (% dos pontos)", layer key `reach`, pane
+  `reachPane`). In each cell, the share of the run's reference points whose
+  search settled it under the energy limit. Rules:
+  - **It is the count the engine already produced** — the density pool's
+    merged `energyCount` (the divisor of the mean energy), packed by
+    `packReachCount` (`lib/reach.js`) and divided by K = the number of
+    reference points the run was given (skipped points stay in the
+    denominator). Nothing is recomputed to show it and no engine changed:
+    the worker, the wasm and the Rust `/density` wire are as in v93. Do not
+    derive reach from `energy` finiteness or from `passes` — they are
+    different fields.
+  - `state.lastResult.reach = { refs, count, limited, unconstrained,
+    difference } | null`. It is `null` — and the layer says why on the
+    status line (`reachNotice()` in `app/render.js`) instead of drawing —
+    for single-source results, street-GRAPH density, compute-server runs and
+    bundles without `reach.tif`. Without an energy limit every connected
+    cell is 100%; that also gets a notice, not a hidden layer.
+  - **Never interpolated.** On a streets run the count exists on street
+    cells only; the IDW fill that spreads energy off the streets would turn
+    a whole number of points into a fraction. Off-street cells read 0%.
+  - **Compare runs** keep three counts (streets, free terrain,
+    `reachDiffCount` = points that arrive only over free terrain) and the
+    layer follows `#energy-source` like the energy field does.
+  - **Fixed scale 0…100%**, active palette, 0 transparent; it is a style
+    layer — toggling it, its opacity or the palette never starts a compute,
+    and the overlay is painted only while the layer is on
+    (`applyReachOverlay`). The key on the map, the value under the pointer
+    and the share image's key describe the colour field drawn ON TOP
+    (`mapKey()` in `app/legend.js`); the panel's own legend stays the
+    energy one.
+  - **Bundle:** `reach.tif` (+ `reach_unconstrained.tif` on compares) is
+    Float32 PERCENT, with `outputs.reach` in the metadata; on reload
+    `reachCountFromPercent` recovers the integer count exactly and refuses
+    a raster that is not a whole number of points (K ≤ 65 535).
+  - A layer added to `DEFAULT_LAYER_ORDER` must survive a saved order from
+    an older version: `reconcileLayerOrder()` (`app/map.js`) slots each
+    missing key right above its default predecessor and is the only reader
+    of `localStorage["simu-layer-order"]` and of an imported config's order.
 - **Viewing energy ≡ routing energy, by construction** (product requirement,
   `docs/energy-journal-2026-07-06-workorder.md`): never add a second
   "estimated energy" number for a routed path/cell — whatever is shown IS the
@@ -775,14 +830,14 @@ node test-water-raster.mjs                 # OSM water-mask rasterisation (areas
 node test-app-shell.mjs                    # imports ≡ sw.js precache ≡ deploy.sh staging + stamps (needs bash)
 node test-changelog.mjs                    # CHANGELOG.md parser + newest entry ≡ sw.js VERSION
 node test-run-message.mjs                  # run-message builder ≡ keys the worker reads; every sender uses it
-node test-pool-merge.mjs                   # density-pool merge: every arrival order gives the same bits
+node test-pool-merge.mjs                   # density-pool merge: every arrival order gives the same bits; reach count (lib/reach.js)
 node test-pair-flow.mjs                    # pair flow: lib/pair-flow.js + fields ≡ matrices on a compare run
 node census/test-census-sampler.mjs        # in-browser census sampler helpers (lib/census-sampler.js)
 node census/test-census-density.mjs        # census density harness end-to-end (needs npm install in census/)
 node mcp/test-mcp.mjs                      # MCP server over real stdio vs direct engine runs (needs npm install in census/ AND mcp/)
 cd backend && cargo build --release && node test-backend.mjs
 node wasm/test-wasm.mjs                    # wasm-worker.js + engine32/64.wasm vs energy-worker.js (after wasm/build.sh)
-(cd e2e && npm ci) && node e2e/smoke.mjs   # the real page in headless Chromium, ~80 steps, ~45 s (needs Playwright's Chromium)
+(cd e2e && npm ci) && node e2e/smoke.mjs   # the real page in headless Chromium, ~85 steps, ~50 s (needs Playwright's Chromium)
 ```
 
 `e2e/smoke.mjs --root <dir> --out <report.json>` on two trees + `diff` is the

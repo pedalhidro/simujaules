@@ -986,6 +986,17 @@
       font-size: var(--fs-s); line-height: 1.45; color: var(--text);
     }
     .tip-text[hidden] { display: none; }
+    /* A "?" for a block that is not a label or a check row (wired by its
+       data-tip in app/guide.js). Beside the A/B rows it spans both. */
+    .point-rows.with-tip { grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-items: center; }
+    .point-rows.with-tip > .point-cell { grid-column: 1; }
+    .point-rows.with-tip > .tip-btn { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
+    /* "Nenhuma rua carregada.", "0 portal(is) desenhado(s)"… — a line that only
+       says nothing is there. The text stays in the page (app/guide.js marks
+       it), it is just not shown until it has something to say. */
+    .empty-note { display: none !important; }
+    /* The terrain's facts: one line, the rest one tap away. */
+    #dem-meta details.tech { margin-top: 2px; }
     /* First-visit card, over the map. */
     .welcome-card {
       position: fixed; z-index: 1200;
@@ -1168,7 +1179,7 @@
       }
       .sheet-result[hidden] { display: none; }
       .step { min-height: 44px; font-size: 14px; }
-      .tip-btn { width: 28px; height: 28px; }
+      .tip-btn { width: 28px; height: 28px; min-height: 0; padding: 0; } /* round, not the 44 px pill of `button` */
       .tip-btn::after { inset: -8px; } /* 28 + 16 = a 44 px target */
       details.tech > summary { padding-block: 14px; }
       .welcome-card {
@@ -1589,11 +1600,12 @@
       <details class="group" id="pick-points-group">
         <summary><span data-i18n="group.pick_points">2B. Partida e chegada</span><span class="group-sum" id="sum-points"></span></summary>
         <div id="pick-points-srcdst">
-          <div class="point-rows">
+          <div class="point-rows with-tip">
             <div class="point-cell"><span class="point-label" data-i18n="pts.label_src">A · Partida</span><span class="point-display" id="src-display" data-i18n="pts.click_map">toque no mapa</span></div>
             <div class="point-cell"><span class="point-label" data-i18n="pts.label_dst">B · Chegada</span><span class="point-display" id="dst-display" data-i18n="pts.optional">opcional</span></div>
+            <button type="button" class="tip-btn" data-tip="tip-pts" data-i18n-aria="tip.open" aria-label="Explicar esta opção" aria-expanded="false" aria-controls="tip-pts">?</button>
           </div>
-          <div class="hint" data-i18n="pts.hint" style="margin-top: 4px;">Toque no mapa para marcar. Arraste A ou B para ajustar; um novo toque move o ponto mais próximo.</div>
+          <div class="tip-text" id="tip-pts" data-i18n="pts.hint" hidden>Toque no mapa para marcar. Arraste A ou B para ajustar; um novo toque move o ponto mais próximo.</div>
           <button class="secondary" id="clear-points" data-i18n="pts.clear" style="margin-top: 5px;">Limpar partida e chegada</button>
         </div>
         <div class="row" id="ref-actions-row" style="display: none; margin-top: 5px;">
@@ -1640,7 +1652,6 @@
                 <input type="number" id="pair-slack" value="1.2" min="1" max="5" step="0.05" />
               </div>
             </div>
-            <div class="hint" data-i18n="pair.hint" style="margin-top: 3px;">O resultado aparece em 3C (o que mostrar) e 3C.c (trechos). Roda sempre neste aparelho.</div>
           </div>
         </div>
       </details>
@@ -1759,10 +1770,10 @@
                of the terrain's reach the streets deliver, and the trips only
                the terrain allows. -->
           <div class="meta" id="kpi-terrain" style="margin-top: 4px; display: none;"></div>
-          <div class="meta" id="kpi-meta" style="color: var(--muted);"></div>
           <div class="meta" id="kpi-warn" style="color: #ffb86b; display: none;"></div>
           <details class="tech">
             <summary data-i18n="kpi.more">Como funciona e ajuste fino</summary>
+            <div class="meta" id="kpi-meta" style="color: var(--muted);"></div>
             <div class="meta" data-i18n="kpi.intro" style="margin: 6px 0;">Cada ponto de referência representa uma parte igual das pessoas da área. As frases acima leem a tabela de energia entre todos os pares de pontos do último cálculo de densidade — mudar os números refaz a conta na hora, sem calcular de novo.</div>
             <!-- Grid-bias correction (docs/grid-connectivity-sensitivity §10):
                  inflates the two thresholds by c (equivalent to deflating the
@@ -2570,6 +2581,7 @@
           <details class="help-topic">
             <summary data-i18n="help.h.density">Densidade a partir de vários pontos de referência</summary>
           <p data-i18n-html="help.p.density"></p>
+          <p data-i18n-html="help.p.reach"></p>
           <p data-i18n-html="help.p.sampling"></p>
           <p data-i18n-html="help.p.ref_file"></p>
           <p data-i18n-html="help.p.ref_direction"></p>
@@ -2736,6 +2748,9 @@
         <input type="range"    id="relief-opacity" min="0" max="1" step="0.05" value="0.85" />
         <input type="checkbox" id="energy-visible" checked />
         <input type="range"    id="energy-opacity" min="0" max="1" step="0.05" value="0.85" />
+        <!-- Reach (v94): off until asked for; painted only while on. -->
+        <input type="checkbox" id="reach-visible" />
+        <input type="range"    id="reach-opacity"  min="0" max="1" step="0.05" value="0.85" />
         <input type="checkbox" id="passes-visible" checked />
         <input type="range"    id="passes-opacity" min="0" max="1" step="0.05" value="0.7" />
         <input type="checkbox" id="refs-visible"   checked />

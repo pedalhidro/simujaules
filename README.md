@@ -76,7 +76,9 @@ first load).
   network, with IDW interpolation for off-network cells. An OSM water mask can
   mark impassable areas (areas, sea, rivers).
 - **Outputs** — a reproducible bundle (`.zip`) of georeferenced GeoTIFFs
-  (`energy.tif` f32, `passes.tif` f64, `network.tif` u8), route/path GeoJSON, and
+  (`energy.tif` f32, `passes.tif` f64, `network.tif` u8; density runs also write
+  `reach.tif` f32 — the percentage of reference points that reach each cell
+  within the energy limit), route/path GeoJSON, and
   a `metadata.jsonld` capturing every parameter (vocabulary in
   [`vocab/simujoules.jsonld`](vocab/simujoules.jsonld)). Rendered map layers
   export as PNG + world file. Everything opens directly in QGIS.
@@ -175,7 +177,7 @@ CI (`.github/workflows/deploy.yml`) runs these on PRs and on pushes to `deploy`;
     node test-app-shell.mjs                   # imports ≡ sw.js precache ≡ deploy.sh staging
     node test-changelog.mjs                   # CHANGELOG.md parser, newest entry ≡ sw.js VERSION
     node test-run-message.mjs                 # the engine's run message: one builder, keys ≡ what the worker reads
-    node test-pool-merge.mjs                  # density-pool merge is arrival-order independent
+    node test-pool-merge.mjs                  # density-pool merge is arrival-order independent; reach count
     node test-pair-flow.mjs                   # pair flow: helpers + fields ≡ matrices on a compare run
     node test-graph-engine.mjs                # graph-mode engine
     node test-dem-smoothing.mjs               # DEM pre-smoothing transform (lib/dem-smoothing.js)

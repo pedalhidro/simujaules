@@ -5,6 +5,7 @@ import { fmtKJ, fmtKJBare, fmtKm, fmtNum, t } from "./i18n.js";
 import { clearStyleDirty } from "./boot.js";
 import { map } from "./map.js";
 import { state } from "./state.js";
+import { status } from "./dom.js";
 import { applyDensityChannelGroups, networkConstraintActive } from "./network-view.js";
 import {
   NET_ORANGE_CSS, TERR_BLUE_CSS, bindRouteCompare, graphModeActive, removeGraphLayers,
@@ -122,6 +123,76 @@ export function displayedEnergyField() {
   const r = state.lastResult;
   if (!r) return null;
   return (r.energyAlt && sel !== "constrained" && r.energyAlt[sel]) ? r.energyAlt[sel] : r.energy;
+}
+
+// ---- Reach layer (v94) -------------------------------------------------------
+// How many of the run's reference points arrive at each cell under the run's
+// energy limit, as a share of all of them — the count every density run
+// already made (the divisor of the mean-energy field; lib/reach.js). Shown on
+// a FIXED 0–100 % scale, so two runs read against the same key. After a
+// compare the scenario picker switches it like the other layers: along the
+// streets, over the open terrain, or how many more points arrive over the
+// terrain. Returns { count, refs, kind, limited } or null when the result on
+// screen carries no count for what is selected: a run the compute server
+// did, a street-graph run, a single start point, an older bundle.
+// A view over cached arrays — never a recompute.
+export function displayedReach(r = state.lastResult) {
+  if (!r || !r.reach) return null;
+  if (state.lastGraphResult && graphModeActive()) return null;
+  const sel = document.getElementById("energy-source")?.value || "constrained";
+  const alt = sel === "unconstrained" || sel === "difference";
+  const count = alt ? (r.energyAlt ? r.reach[sel] : r.reach.count) : r.reach.count;
+  if (!count) return null;
+  const kind = (alt && r.energyAlt) ? sel : "constrained";
+  return { count, refs: r.reach.refs, kind, limited: !!r.reach.limited };
+}
+
+// Draw, restyle or drop the reach overlay. Its image exists only while the
+// layer is switched on (the two colour fields are never both needed, and a
+// full-size canvas is not free on a large terrain): switching it on paints
+// it, switching it off releases it. `repaint` forces a new image (colormap
+// or scenario changed, new result); otherwise the one on the map is kept
+// while it still shows the same count.
+export function applyReachOverlay(repaint = false) {
+  const want = document.getElementById("reach-visible")?.checked ?? false;
+  const reach = (want && state.dem && state.dem.isGeographic) ? displayedReach() : null;
+  if (!reach) {
+    if (state.reachOverlay) { state.reachOverlay.remove(); state.reachOverlay = null; }
+    state.reachDrawn = null;
+    state.reachDataUrl = null;
+    return;
+  }
+  if (repaint || !state.reachOverlay || state.reachDrawn !== reach.count) {
+    const { H, W, originX, originY, dx, dy } = state.dem;
+    const out = renderFieldToDataURL(reach.count, W, H, {
+      // Fixed bounds: 0 points … every point. A cell no point arrives at is
+      // left clear, like a cell out of reach on the energy layer.
+      usePercentileBounds: false, autoMin: 0, autoMax: reach.refs,
+      useGreyscale: false, treatZeroAsTransparent: true,
+    });
+    if (state.reachOverlay) state.reachOverlay.remove();
+    const { stride, outW, outH } = overlayCanvasDims(W, H);
+    const bounds = [[originY - outH * stride * dy, originX], [originY, originX + outW * stride * dx]];
+    state.reachOverlay = L.imageOverlay(out.url, bounds, { opacity: 0.85, pane: "reachPane" }).addTo(map);
+    state.reachDrawn = reach.count;
+    state.reachDataUrl = out.url;
+  }
+  const opacity = parseFloat(document.getElementById("reach-opacity")?.value);
+  state.reachOverlay.setOpacity(Number.isFinite(opacity) ? opacity : 0.85);
+}
+
+// The person switched the reach layer on: when there is nothing to draw, or
+// the picture will be one flat colour, say why — once, in the status line.
+export function reachNotice() {
+  if (!(document.getElementById("reach-visible")?.checked)) return;
+  const reach = displayedReach();
+  let key = null;
+  if (!reach) {
+    key = (state.lastResult || (state.lastGraphResult && graphModeActive())) ? "reach.unavailable" : "reach.none_yet";
+  } else if (!reach.limited && reach.kind !== "difference") {
+    key = "reach.no_limit";
+  }
+  if (key && status) status.textContent = t(key);
 }
 
 export function rerenderCachedResult() {
@@ -275,6 +346,7 @@ export function rerenderCachedResult() {
   // Apply both overlays to the map (creates / updates Leaflet layers).
   applyEnergyOverlay();
   applyPassesOverlay();
+  applyReachOverlay(true); // new result, scenario or colormap: repaint if shown
   applyLayerControls(); // visibility/opacity/blend
 
   // Clear existing route polylines before redrawing
@@ -1075,6 +1147,7 @@ export function applyLayerControls() {
     // não blends de CSS — compõem normal.
     if (el) el.style.mixBlendMode = (blend === "energy" || blend === "sum-data") ? "normal" : blend;
   }
+  applyReachOverlay(); // painted when switched on, released when switched off
   // Reference-point markers: show/hide the whole set as a layer toggle.
   if (state.refMarkers) {
     const visible = document.getElementById("refs-visible")?.checked ?? true;

@@ -33,6 +33,7 @@ import {
 import { buildComputeGrid, buildPortals, stampBridgeDeckPasses } from "./grid.js";
 import { addDensityPartial, createSlotMerger } from "../lib/pool-merge.js";
 import { maskRows, pairExcludeMask, pairFlowShare } from "../lib/pair-flow.js";
+import { packReachCount, reachDiffCount } from "../lib/reach.js";
 import { revealResult, syncMapLegend } from "./legend.js";
 
 // ------- Run -------
@@ -484,6 +485,16 @@ runBtn.addEventListener("click", async () => {
       matrixAlt: alt?.matrixAlt || null,
       kpi: kpiSnapshot,
       pairFlow: alt?.pairFlow || src?.pairFlowResult || null,
+      // Reach (v94): how many of the run's K reference points arrive at each
+      // cell — the divisor of the mean above, kept instead of dropped. Only
+      // the browser's pool hands it over (see computeDensityField); null on
+      // a run the compute server did. NEVER filled by the street
+      // interpolation below: off-street cells stay "no point arrives".
+      reach: src?.reach ? {
+        refs: K, count: src.reach, limited: eMax > 0,
+        unconstrained: alt?.reachUnconstrained || null,
+        difference: alt?.reachDifference || null,
+      } : null,
     });
     if (wantNetworkInterp && constrainNet) {
       const t = performance.now();
@@ -623,7 +634,10 @@ runBtn.addEventListener("click", async () => {
               for (let i = 0; i < N; i++) {
                 energy[i] = energyCount[i] > 0 ? energySum[i] / energyCount[i] : Infinity;
               }
-              resolve({ energy, passes: density, matrix, pairFlow, pairCount, pairFlow2, pairCount2 });
+              // The merged count is what the reach layer shows (v94): packed
+              // into 1–2 bytes per cell, the Int32 accumulator is released.
+              const reach = packReachCount(energyCount, K);
+              resolve({ energy, passes: density, reach, matrix, pairFlow, pairCount, pairFlow2, pairCount2 });
             }
           } else if (m.kind === "engine-fallback") {
             stopTicker();
@@ -1148,6 +1162,10 @@ runBtn.addEventListener("click", async () => {
       passesAlt: { unconstrained: B.passes },
       matrixAlt: B.matrix || null,
       pairFlow: pairFlowResult(A, B),
+      // Reach of the terrain scenario, and how many more points arrive over
+      // the open terrain than along the streets (raw counts, never filled).
+      reachUnconstrained: (A.reach && B.reach) ? B.reach : null,
+      reachDifference: (A.reach && B.reach) ? reachDiffCount(A.reach, B.reach) : null,
     }, A);
   };
 
@@ -1485,7 +1503,7 @@ runBtn.addEventListener("click", async () => {
 });
 
 // ------- Render -------
-export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, routes, elapsedMs, energyAlt, passesAlt, pathAlt, pathAltEnergy, pathAltLengthM, runMode, matrix, matrixOutdated, matrixAlt, kpi, pairFlow, stringPulled }) {
+export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, routes, elapsedMs, energyAlt, passesAlt, pathAlt, pathAltEnergy, pathAltLengthM, runMode, matrix, matrixOutdated, matrixAlt, kpi, pairFlow, stringPulled, reach }) {
   // A grid result supersedes any graph-mode overlay.
   removeGraphLayers();
   state.lastGraphResult = null;
@@ -1504,6 +1522,10 @@ export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, ro
     // a compare) the trips only the terrain allows. Analysis layers of THIS
     // run — never exported in a bundle, gone with the result.
     pairFlow: pairFlow || null,
+    // Reach (v94): { refs, count, unconstrained, difference } — how many of
+    // the run's reference points arrive at each cell. Density runs computed
+    // in this browser (and bundles saved from one); null otherwise.
+    reach: reach || null,
   };
   syncPassesSourceUI();
 
