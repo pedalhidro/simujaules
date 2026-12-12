@@ -12,6 +12,26 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v96 — 2026-12-12
+
+> **Mapas minimalistas de volta.** Os dois mapas de fundo da CARTO (*OSM
+> minimalista preto* e *OSM minimalista branco*) passaram a mostrar só um
+> aviso "API KEY REQUIRED" no lugar das ruas: desde 25 de setembro de 2026 a
+> CARTO só serve esses mapas com uma chave. O simujaules agora manda a chave
+> e as ruas voltam.
+
+- `app/map.js`: `CARTO_KEY` (uma chave do plano gratuito) vai como `?key=` nas
+  URLs de `carto-dark` e `carto-light`. Sem ela a CARTO responde 200 com um
+  PNG de aviso — nada falha, por isso o problema não aparecia em erro nenhum.
+  Conferido nos dois estilos, em tile normal e `@2x`: com a chave vem o mapa,
+  e o `Access-Control-Allow-Origin: *` continua lá (a imagem de compartilhar
+  recarrega cada tile pela própria URL, chave inclusa).
+- A chave é pública por natureza (vai em toda requisição de tile, como em
+  qualquer mapa no navegador). Os outros mapas de fundo (OSM, Esri) não
+  mudam; a CSP já permitia `*.basemaps.cartocdn.com`.
+- Tiles antigos com o aviso que estejam no cache do navegador não voltam: a
+  URL nova (com `?key=`) é outra.
+
 ## v95 — 2026-12-12
 
 > **Faixa de cores do alcance em 3D.** Com a camada *Alcance (% dos

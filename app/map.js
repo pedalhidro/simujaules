@@ -307,13 +307,19 @@ geoSearchInput?.addEventListener("keydown", (e) => {
 // tile layer; "none-*" entries remove it and paint the map container a
 // solid colour (overlays, markers and the optional rmsampa-v2 tiles are
 // unaffected — they live in higher panes).
+//
+// CARTO's raster basemaps need a key since 25 Sep 2026: without one every
+// tile is a grey "API KEY REQUIRED" card (HTTP 200, so nothing errors). It
+// goes in the URL, so it is public by nature — every tile request carries it.
+// A free-tier key (carto.com/basemaps/apikey); replacing it = this one line.
+const CARTO_KEY = "cb1_54ck_1_1bac283d4ab69b96419c55d6";
 const BASEMAPS = {
   "osm": {
     url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
     options: { attribution: "© OpenStreetMap contributors", maxZoom: 19 },
   },
   "carto-dark": {
-    url: "https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png",
+    url: `https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`,
     options: {
       attribution: "© OpenStreetMap contributors © CARTO",
       subdomains: "abcd",
@@ -321,7 +327,7 @@ const BASEMAPS = {
     },
   },
   "carto-light": {
-    url: "https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png",
+    url: `https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`,
     options: {
       attribution: "© OpenStreetMap contributors © CARTO",
       subdomains: "abcd",
