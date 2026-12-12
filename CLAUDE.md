@@ -828,6 +828,12 @@ hashes.
   corpora) vs the validated local IGC survey, and `v2Edge` amplifies it
   (journal Entry 19). Do not substitute FABDEM for energy work without
   accounting for this wherever the app's FABDEM loader is documented/used.
+- **CARTO basemaps need `?key=` (v96).** Since 25 Sep 2026 CARTO serves its
+  raster basemaps (`carto-dark` / `carto-light` in `app/map.js`) only with a
+  key; without one it answers HTTP 200 with a grey "API KEY REQUIRED" tile, so
+  nothing errors and only a look at the map shows it. The key is
+  `CARTO_KEY` in `app/map.js` — a free-tier key, public by nature (every tile
+  request carries it). A new CARTO style or URL keeps the `?key=`.
 
 ## Testing & verification
 
