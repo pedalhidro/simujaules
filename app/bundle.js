@@ -262,6 +262,11 @@ function buildMetadata(result, withOutputs = true) {
       gamma:      parseFloat(document.getElementById("passes-gamma")?.value),
       meanWindow: parseInt(document.getElementById("passes-mean-window")?.value, 10) || 1,
     },
+    // The reach layer's colour range in percent (null = that end of 0 … 100).
+    reach: {
+      min: readRangeInput("reach-min", null),
+      max: readRangeInput("reach-max", null),
+    },
     tile: {
       url:     RMSAMPA_URL,
       opacity: parseFloat(document.getElementById("tile-opacity")?.value),
@@ -909,6 +914,10 @@ export function applyMetadataToUI(md, bin = {}) {
     set("passes-blend", v.passes.blend);
     set("passes-gamma", v.passes.gamma);
     set("passes-mean-window", v.passes.meanWindow);
+  }
+  if (v.reach) {
+    set("reach-min", v.reach.min);
+    set("reach-max", v.reach.max);
   }
   if (v.tile) {
     set("tile-opacity", v.tile.opacity);

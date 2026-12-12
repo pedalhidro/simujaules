@@ -116,7 +116,10 @@ export function syncGuide() {
   }
   setText("sum-points", pts);
   setText("sum-exec", t("sum.exec_" + computeMode()));
-  const pinned = ["vmin", "vmax"].some((id) => (document.getElementById(id)?.value || "").trim() !== "");
+  // The reach range counts only while 3D shows it (the reach layer is on).
+  const reachRow = document.getElementById("reach-range-row");
+  const rangeIds = reachRow && !reachRow.hidden ? ["vmin", "vmax", "reach-min", "reach-max"] : ["vmin", "vmax"];
+  const pinned = rangeIds.some((id) => (document.getElementById(id)?.value || "").trim() !== "");
   setText("sum-legend", hasResult ? t(pinned ? "sum.scale_fixed" : "sum.scale_auto") : "");
 
   // -- sharing appears with a result
@@ -411,7 +414,7 @@ document.addEventListener("DOMContentLoaded", () => {
   wireWelcome();
   syncSheetHeight();
   syncGuide();
-  for (const id of ["mass", "pflat", "vmin", "vmax", "vec-constrain", "imp-enabled", "bridge-enabled"]) {
+  for (const id of ["mass", "pflat", "vmin", "vmax", "reach-min", "reach-max", "vec-constrain", "imp-enabled", "bridge-enabled"]) {
     document.getElementById(id)?.addEventListener("change", syncGuide);
   }
   document.querySelectorAll('input[name="compute-source"]').forEach((el) => el.addEventListener("change", syncGuide));

@@ -509,6 +509,27 @@ async function reachImage(page) {
   return imgs[0] || null;
 }
 
+// The reach overlay's pixels (RGBA, row-major, one pixel per cell on the
+// small test terrains), decoded in the page from the image on the map.
+async function reachPixels(page) {
+  const r = await page.evaluate(async () => {
+    let src = null;
+    window.__smokeMap.eachLayer((l) => { if (l instanceof L.ImageOverlay && l.options.pane === "reachPane") src = l._url; });
+    if (!src) return null;
+    const im = new Image();
+    await new Promise((ok, ko) => { im.onload = ok; im.onerror = ko; im.src = src; });
+    const c = document.createElement("canvas");
+    c.width = im.naturalWidth; c.height = im.naturalHeight;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(im, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let bin = "";
+    for (let i = 0; i < d.length; i += 0x8000) bin += String.fromCharCode.apply(null, d.subarray(i, i + 0x8000));
+    return { w: c.width, h: c.height, b64: btoa(bin) };
+  });
+  return r ? { w: r.w, h: r.h, px: new Uint8Array(Buffer.from(r.b64, "base64")) } : null;
+}
+
 // The key over the map: caption and the two ends of the scale.
 async function mapKey(page) {
   const k = await uiText(page, ["map-legend-cap", "map-legend-lo", "map-legend-hi"]);
@@ -881,8 +902,10 @@ async function groupCore(browser, port, F) {
         const out = md.outputs?.reach;
         if (!out || out.referencePoints !== K || out.energyLimited !== true || out.unit !== "percent") throw new Error("metadata.outputs.reach is off: " + JSON.stringify(out));
 
-        // Off by default: nothing drawn, the key is the energy one.
+        // Off by default: nothing drawn, the key is the energy one, and 3D
+        // does not offer the reach range.
         if (await reachImage(page)) throw new Error("reach overlay drawn while the layer is off");
+        if (!(await page.evaluate(() => document.getElementById("reach-range-row").hidden))) throw new Error("3D shows the reach range while the layer is off");
         const keyEnergy = await mapKey(page);
         const c0 = await page.evaluate(() => ({ created: window.__smoke.created, writes: window.__smoke.metaWrites }));
         await setChecked(page, "reach-visible", true);
@@ -911,6 +934,73 @@ async function groupCore(browser, port, F) {
         await waitIdle(page);
         const back = await reachImage(page);
         if (!back || back.srcSha !== img.srcSha) throw new Error("restoring the colormap did not restore the reach overlay");
+        // 3D narrows the reach colours (a repaint, not a compute): the key
+        // marks the fixed ends with ≤ / ≥, every cell beyond an end takes the
+        // end colour, a cell no point reaches stays clear, and the readout
+        // under the pointer still reads the run's own share.
+        const range = await (async () => {
+          const pct = await readTifFromZip(counted.wasm.bundle.buf, "reach.tif");
+          const rowShown = () => page.evaluate(() => !document.getElementById("reach-range-row").hidden);
+          if (!(await rowShown())) throw new Error("3D does not show the reach range while the layer is on");
+          const apply = async (lo, hi) => {
+            await setValue(page, "reach-min", lo);
+            await setValue(page, "reach-max", hi);
+            await clickId(page, "refresh-style");
+            await waitIdle(page);
+            return { img: await reachImage(page), key: await mapKey(page), pix: await reachPixels(page) };
+          };
+          const base = await reachPixels(page);
+          if (!base || base.w * base.h !== pct.length) throw new Error("the reach overlay is not one pixel per cell on this terrain");
+          const rgb = (pix, i) => (pix.px[4 * i] << 16) | (pix.px[4 * i + 1] << 8) | pix.px[4 * i + 2];
+          const colours = (pix, pred) => {
+            const set = new Set();
+            for (let i = 0; i < pct.length; i++) if (pred(pct[i])) set.add(rgb(pix, i));
+            return set;
+          };
+          const sameClear = (pix) => {
+            let bad = 0;
+            for (let i = 0; i < pct.length; i++) if ((pix.px[4 * i + 3] > 0) !== (pct[i] > 0)) bad++;
+            return bad;
+          };
+          if (sameClear(base)) throw new Error("the 0–100 % overlay is not clear exactly where no point arrives");
+          const topColour = [...colours(base, (v) => v >= 99.99)];
+          if (topColour.length !== 1) throw new Error("cells every point reaches do not share one colour");
+
+          const hi30 = await apply("", "30");
+          if (!hi30.img || hi30.img.srcSha === img.srcSha) throw new Error("reach max 30 % did not restyle the overlay");
+          if (hi30.key.lo !== "0%" || hi30.key.hi !== "≥ 30%") throw new Error("key for reach max 30 %: " + JSON.stringify(hi30.key));
+          if (sameClear(hi30.pix)) throw new Error("reach max 30 % changed which cells are clear");
+          const above30 = [...colours(hi30.pix, (v) => v >= 30)];
+          if (above30.length !== 1 || above30[0] !== topColour[0]) throw new Error("cells at or above 30 % do not all take the top colour");
+          const read30 = (await uiText(page, ["map-legend-read"]))["map-legend-read"];
+
+          const mid = await apply("20", "60");
+          if (mid.key.lo !== "≤ 20%" || mid.key.hi !== "≥ 60%") throw new Error("key for reach 20–60 %: " + JSON.stringify(mid.key));
+          if (sameClear(mid.pix)) throw new Error("reach 20–60 % changed which cells are clear");
+          const low = [...colours(mid.pix, (v) => v > 0 && v <= 20)], high = [...colours(mid.pix, (v) => v >= 60)];
+          const inside = [...colours(mid.pix, (v) => v > 20 && v < 60)];
+          if (low.length !== 1 || high.length !== 1 || low[0] === high[0]) throw new Error("the ends of reach 20–60 % do not each take one colour");
+          if (inside.some((c) => c === low[0] || c === high[0])) throw new Error("a share inside 20–60 % took an end colour");
+
+          // A range that does not go up is ignored: the whole scale again.
+          const upside = await apply("50", "30");
+          if (upside.img.srcSha !== img.srcSha || upside.key.lo !== "0%" || upside.key.hi !== "100%") throw new Error("an upside-down reach range was not ignored: " + JSON.stringify(upside.key));
+          // "Voltar ao automático" clears it as well.
+          await setValue(page, "reach-max", "30");
+          await clickId(page, "refresh-style");
+          await waitIdle(page);
+          await clickId(page, "range-reset");
+          await waitIdle(page);
+          const cleared = await page.evaluate(() => [document.getElementById("reach-min").value, document.getElementById("reach-max").value]);
+          const reset = await reachImage(page);
+          if (cleared.join("") !== "" || reset.srcSha !== img.srcSha) throw new Error("Voltar ao automático did not clear the reach range");
+          const keyReset = await mapKey(page);
+          if (keyReset.lo !== "0%" || keyReset.hi !== "100%") throw new Error("key after the reset: " + JSON.stringify(keyReset));
+          return { rowShownWithLayer: true, key30: hi30.key, key2060: mid.key, read30,
+            colours2060: { low: low.length, inside: inside.length, high: high.length }, upsideIgnored: true, resetClears: true };
+        })();
+        if (range.read30 !== read) throw new Error("the readout changed with the colour range: " + range.read30 + " vs " + read);
+
         // The key follows the colour field drawn on top: with reach moved
         // under the energy layer it is the energy key again.
         const moveReach = async (arrow) => {
@@ -933,12 +1023,21 @@ async function groupCore(browser, port, F) {
         const c1 = await page.evaluate(() => ({ created: window.__smoke.created, writes: window.__smoke.metaWrites }));
         if (c1.created !== c0.created || c1.writes !== c0.writes) throw new Error("the reach layer started a compute");
 
-        // Bundle round trip with the layer on: the count comes back exact (same
-        // overlay, same raster bytes on re-export) and the layer comes back on.
+        // Bundle round trip with the layer on and a narrowed range: the count
+        // comes back exact (same overlay, same raster bytes on re-export), the
+        // layer comes back on and the range with it.
+        await setValue(page, "reach-max", "30");
+        await clickId(page, "refresh-style");
+        await waitIdle(page);
+        const img30 = await reachImage(page);
         const b1 = await exportBundle(page, "g-reach-on");
+        const vizReach = JSON.parse(await (await JSZip.loadAsync(b1.buf)).file("metadata.jsonld").async("string")).viz?.reach;
+        if (!vizReach || vizReach.max !== 30 || vizReach.min !== null) throw new Error("metadata.viz.reach is off: " + JSON.stringify(vizReach));
+        await setValue(page, "reach-max", "");
         await setChecked(page, "reach-visible", false);
         await waitIdle(page);
         if (await reachImage(page)) throw new Error("switching the reach layer off left its overlay");
+        if (!(await page.evaluate(() => document.getElementById("reach-range-row").hidden))) throw new Error("the reach range stayed in 3D with the layer off");
         const w0 = await page.evaluate(() => window.__smoke.metaWrites);
         await page.setInputFiles("#bundle-file", b1.file);
         await page.waitForFunction((w0) => window.__smoke.metaWrites > w0 || !!document.getElementById("status").querySelector('span[style*="ff6b6b"]'),
@@ -947,14 +1046,17 @@ async function groupCore(browser, port, F) {
         if (err) throw new Error("bundle import failed: " + err);
         await waitIdle(page);
         const restored = await reachImage(page);
-        if (!restored || restored.srcSha !== img.srcSha) throw new Error("the reach layer did not come back from the bundle as exported");
+        if (!restored || restored.srcSha !== img30.srcSha) throw new Error("the reach layer did not come back from the bundle as exported");
+        if ((await mapKey(page)).hi !== "≥ 30%") throw new Error("the reach range did not come back from the bundle");
         const b2 = await exportBundle(page, "g-reach-reexport");
         if (b2.files["reach.tif"]?.sha256 !== b1.files["reach.tif"].sha256) throw new Error("reach.tif does not survive a bundle round trip");
         // Back to the state the next steps start from.
+        await setValue(page, "reach-max", "");
+        await clickId(page, "refresh-style");
         await setChecked(page, "reach-visible", false);
         await setValue(page, "e-max", 0);
         await waitIdle(page);
-        return { hist: counted.wasm.hist, enginesAgree: true, reachSha: counted.wasm.sha, keyEnergy, keyReach, read, rowName, overlay: img, bundleRoundTrip: true };
+        return { hist: counted.wasm.hist, enginesAgree: true, reachSha: counted.wasm.sha, keyEnergy, keyReach, read, rowName, overlay: img, range, bundleRoundTrip: true };
       });
       for (const [nDirs, wasm] of [["16", true], ["16", false], ["8", true], ["8", false]]) {
         await step(`g.density-ndirs${nDirs}-wasm-${wasm ? "on" : "off"}`, async () => {

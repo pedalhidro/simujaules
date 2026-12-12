@@ -75,6 +75,9 @@ export const state = {
   reachOverlay: null,
   reachDrawn: null,
   reachDataUrl: null,
+  // The colour range that image was painted with (render.js reachRangePct):
+  // the key on the map reads this, so it describes what is drawn.
+  reachRange: null,
   pathLine: null,
   routeLines: [],
   srcMarker: null,

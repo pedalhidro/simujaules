@@ -157,7 +157,7 @@ const PERSIST_IDS = [
   // Visualization
   "basemap-select", "tile-visible", "tile-opacity", "relief-visible", "relief-opacity",
   "energy-visible", "energy-opacity", "energy-source", "vmin", "vmax",
-  "reach-visible", "reach-opacity",
+  "reach-visible", "reach-opacity", "reach-min", "reach-max",
   "passes-visible", "passes-opacity", "passes-source", "passes-vmin", "passes-vmax",
   "passes-gamma", "passes-mean-window", "passes-blend",
   "passes-vmin-b", "passes-vmax-b", "passes-gamma-b", "passes-mean-window-b",

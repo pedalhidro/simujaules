@@ -1,5 +1,6 @@
-// The key on the map: a colour bar with its two ends labelled (kJ, or 0–100 %
-// when the reach layer is the colour field on top), a caption saying what
+// The key on the map: a colour bar with its two ends labelled (kJ, or % —
+// 0–100 unless 3D narrows it — when the reach layer is the colour field on
+// top), a caption saying what
 // the colours measure, and a readout of the value under the pointer or the
 // last tap. Plus the result's arrival: a short reveal and, the first time, one
 // sentence about what the picture shows. Display only — every number is read
@@ -56,8 +57,16 @@ export function mapKey() {
   const field = keyField();
   if (field === "reach") {
     const reach = displayedReach();
-    // A fixed scale: no point … every point of the run.
-    return { field, cap: t("legend.cap_reach_" + reachKind(reach)), lo: fmtPct(0, 0), hi: fmtPct(100, 0) };
+    // No point … every point of the run, unless 3D narrowed the range: then
+    // the end the person fixed reads ≤ / ≥ (everything beyond it takes the
+    // end colour). The range is the one the image on the map was painted with.
+    const rg = state.reachRange || { lo: 0, hi: 100, userLo: false, userHi: false };
+    const pct = (v) => fmtPct(v, Number.isInteger(v) ? 0 : 1);
+    return {
+      field, cap: t("legend.cap_reach_" + reachKind(reach)),
+      lo: (rg.userLo ? "≤ " : "") + pct(rg.lo),
+      hi: (rg.userHi ? "≥ " : "") + pct(rg.hi),
+    };
   }
   if (field !== "energy") return null;
   const userMin = readRangeInput("vmin", null);

@@ -98,6 +98,8 @@ function styleSnapshot() {
     pbM: document.getElementById("passes-vmax-b")?.value || "",
     gb:  document.getElementById("passes-gamma-b")?.value || "",
     wb:  document.getElementById("passes-mean-window-b")?.value || "",
+    rm:  document.getElementById("reach-min")?.value || "",
+    rM:  document.getElementById("reach-max")?.value || "",
   });
 }
 function markStyleDirty() {
@@ -163,6 +165,7 @@ document.addEventListener("DOMContentLoaded", () => {
     "passes-vmin-b", "passes-vmax-b",
     "passes-gamma-b", "passes-mean-window-b",
     "passes-blend",
+    "reach-min", "reach-max",
   ]) {
     const el = document.getElementById(id);
     if (!el) continue;
@@ -187,7 +190,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const reset = document.getElementById("range-reset");
   if (reset) {
     reset.addEventListener("click", () => {
-      for (const id of ["vmin", "vmax", "passes-vmin", "passes-vmax"]) {
+      for (const id of ["vmin", "vmax", "passes-vmin", "passes-vmax", "reach-min", "reach-max"]) {
         const el = document.getElementById(id);
         if (el) el.value = "";
       }

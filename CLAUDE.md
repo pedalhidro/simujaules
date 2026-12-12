@@ -738,10 +738,21 @@ hashes.
   - **Compare runs** keep three counts (streets, free terrain,
     `reachDiffCount` = points that arrive only over free terrain) and the
     layer follows `#energy-source` like the energy field does.
-  - **Fixed scale 0…100%**, active palette, 0 transparent; it is a style
-    layer — toggling it, its opacity or the palette never starts a compute,
-    and the overlay is painted only while the layer is on
-    (`applyReachOverlay`). The key on the map, the value under the pointer
+  - **Scale 0…100% unless 3D narrows it** (v95: `#reach-min`/`#reach-max`,
+    in percent, in `#reach-range-row`, which 3D shows only while the layer
+    is on with something to show — `syncReachRangeRow`). `reachRangePct()`
+    is the one reader: values clamp to 0…100, a range with max ≤ min is
+    ignored as a whole, and the painter turns the percent into points (× K /
+    100) for `renderFieldToDataURL`'s `userMin`/`userMax`. A count of 0 stays
+    transparent whatever the range; shares beyond a fixed end take the end
+    colour, and the key marks that end "≤"/"≥". The key reads the range the
+    image was PAINTED with (`state.reachRange`), not the inputs — like the
+    energy range, the inputs wait for Aplicar (`styleSnapshot`) and
+    "Voltar ao automático" clears them. Active palette; it is a style
+    layer — toggling it, its opacity, palette or range never starts a
+    compute, and the overlay is painted only while the layer is on
+    (`applyReachOverlay`). The range persists (`PERSIST_IDS`) and travels in
+    the bundle as `viz.reach = {min, max}`. The key on the map, the value under the pointer
     and the share image's key describe the colour field drawn ON TOP
     (`mapKey()` in `app/legend.js`); the panel's own legend stays the
     energy one.

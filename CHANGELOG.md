@@ -12,6 +12,41 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v95 — 2026-12-12
+
+> **Faixa de cores do alcance em 3D.** Com a camada *Alcance (% dos
+> pontos)* ligada, *3D. Cores e legenda* mostra dois campos novos,
+> **alcance mín. (%)** e **alcance máx. (%)**. Com máx. 30, por exemplo,
+> todas as cores vão de 0% a 30% e o que passa disso fica com a cor do topo
+> — bom para ver diferenças entre lugares que poucos pontos alcançam. A
+> legenda sobre o mapa diz "≥ 30%". Como a faixa da energia, vale depois de
+> **Aplicar**, e **Voltar ao automático** volta a 0–100%.
+
+Só exibição: nenhum cálculo é refeito e nenhum número muda — o valor sob o
+ponteiro continua sendo a parcela que o cálculo contou.
+
+- `reachRangePct()` (`app/render.js`) lê os dois campos: valores presos a
+  0…100, vazio = a ponta da escala inteira, e uma faixa que não sobe (máx. ≤
+  mín.) é ignorada inteira — o mapa e a legenda voltam a 0–100%. A faixa vira
+  pontos (× K / 100) para o `userMin`/`userMax` do pintor de campos. Um lugar
+  que nenhum ponto alcança continua transparente com qualquer faixa; os que
+  passam de uma ponta fixada ficam com a cor dessa ponta, e a legenda marca a
+  ponta com "≤" ou "≥".
+- A legenda sobre o mapa (e a da imagem de compartilhar) lê a faixa com que a
+  imagem foi PINTADA (`state.reachRange`), não os campos — o que está escrito
+  é o que está desenhado, mesmo antes de Aplicar.
+- Os campos ficam em `#reach-range-row`, que só aparece com a camada ligada e
+  com o que mostrar; com a camada desligada a linha some e os valores ficam
+  guardados. Entram na configuração salva, no resumo "escala fixa" de 3D e no
+  pacote (`metadata.jsonld` → `viz.reach = {min, max}`).
+
+**Testes.** `e2e/smoke.mjs` `g.reach-layer` agora confere, pixel a pixel na
+imagem do mapa: com máx. 30% todo lugar a partir de 30% tem a cor do topo;
+com 20–60% as duas pontas têm uma cor cada e o meio nenhuma delas; os lugares
+transparentes não mudam; a legenda e o valor sob o ponteiro; a faixa
+invertida ignorada; "Voltar ao automático"; a linha escondida com a camada
+desligada; e a faixa indo e voltando num pacote.
+
 ## v94 — 2026-12-12
 
 > **Mapa de alcance, e um painel com menos texto.** Há uma camada nova no
