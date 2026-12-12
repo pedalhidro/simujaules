@@ -147,6 +147,29 @@ export function displayedReach(r = state.lastResult) {
   return { count, refs: r.reach.refs, kind, limited: !!r.reach.limited };
 }
 
+// The reach layer's colour range, in percent of the reference points, from
+// 3D's "alcance mín./máx. (%)". Empty = the whole scale (0 … 100 %); a
+// value is clamped to 0 … 100, and a range that does not go up (max ≤ min)
+// is ignored as a whole — what is drawn is always what the key says.
+// `userLo`/`userHi` say which end the person fixed (the key marks it ≤ / ≥:
+// the colours stop there and everything beyond gets the end colour).
+export function reachRangePct() {
+  const clamp = (v) => Math.min(100, Math.max(0, v));
+  let lo = readRangeInput("reach-min", null), hi = readRangeInput("reach-max", null);
+  if (lo != null) lo = clamp(lo);
+  if (hi != null) hi = clamp(hi);
+  const L = lo ?? 0, Hh = hi ?? 100;
+  if (!(Hh > L)) return { lo: 0, hi: 100, userLo: false, userHi: false };
+  return { lo: L, hi: Hh, userLo: lo != null && lo > 0, userHi: hi != null && hi < 100 };
+}
+
+// 3D shows the reach range only while the reach layer is on with something
+// to show — it is the one place it matters, and the panel stays short.
+function syncReachRangeRow(shown) {
+  const row = document.getElementById("reach-range-row");
+  if (row && row.hidden === shown) row.hidden = !shown;
+}
+
 // Draw, restyle or drop the reach overlay. Its image exists only while the
 // layer is switched on (the two colour fields are never both needed, and a
 // full-size canvas is not free on a large terrain): switching it on paints
@@ -156,20 +179,27 @@ export function displayedReach(r = state.lastResult) {
 export function applyReachOverlay(repaint = false) {
   const want = document.getElementById("reach-visible")?.checked ?? false;
   const reach = (want && state.dem && state.dem.isGeographic) ? displayedReach() : null;
+  syncReachRangeRow(!!reach);
   if (!reach) {
     if (state.reachOverlay) { state.reachOverlay.remove(); state.reachOverlay = null; }
     state.reachDrawn = null;
     state.reachDataUrl = null;
+    state.reachRange = null;
     return;
   }
   if (repaint || !state.reachOverlay || state.reachDrawn !== reach.count) {
     const { H, W, originX, originY, dx, dy } = state.dem;
+    const range = reachRangePct();
     const out = renderFieldToDataURL(reach.count, W, H, {
-      // Fixed bounds: 0 points … every point. A cell no point arrives at is
-      // left clear, like a cell out of reach on the energy layer.
+      // Bounds in points: 0 … every point unless 3D narrows them (the
+      // percent range × K). A cell no point arrives at is left clear, like
+      // a cell out of reach on the energy layer — whatever the range.
       usePercentileBounds: false, autoMin: 0, autoMax: reach.refs,
+      userMin: range.userLo ? (range.lo * reach.refs) / 100 : null,
+      userMax: range.userHi ? (range.hi * reach.refs) / 100 : null,
       useGreyscale: false, treatZeroAsTransparent: true,
     });
+    state.reachRange = range;
     if (state.reachOverlay) state.reachOverlay.remove();
     const { stride, outW, outH } = overlayCanvasDims(W, H);
     const bounds = [[originY - outH * stride * dy, originX], [originY, originX + outW * stride * dx]];

@@ -538,6 +538,8 @@
     button:disabled { background: #555; cursor: not-allowed; }
     button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); font-weight: 500; }
     .row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .row[hidden] { display: none; }
+    #reach-range-row { margin-top: 6px; }
     /* SRC and DST share one line, two equal cells side by side. The
        label is a 22 px monospaced tag and the value takes the rest of
        its cell — a four-line stack compressed to one line. */
@@ -1994,6 +1996,19 @@
             </div>
           </div>
         </div>
+          </div>
+          <!-- The reach layer's colour range, in % of the reference points.
+               Shown only while that layer is on with something to show
+               (render.js syncReachRangeRow). -->
+          <div class="row" id="reach-range-row" hidden>
+            <div>
+              <label data-i18n="reach.min_label">alcance mín. (%)</label>
+              <input type="number" id="reach-min" placeholder="0" min="0" max="100" step="any" />
+            </div>
+            <div>
+              <label data-i18n="reach.max_label">alcance máx. (%)</label>
+              <input type="number" id="reach-max" placeholder="100" min="0" max="100" step="any" />
+            </div>
           </div>
           <div class="row" style="margin-top: 6px;">
             <button type="button" id="refresh-style" class="secondary" data-i18n="btn.refresh_style">Aplicar</button>
