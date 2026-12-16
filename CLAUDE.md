@@ -18,7 +18,7 @@ hashes.
 
 - `app.js` + `app/` — all UI. Until v82 `app.js` was ONE 13,000-line module;
   it is now only the entry (a module map + imports) and the code lives in
-  30 modules under `app/`, one per concern, in the original order: `i18n`
+  31 modules under `app/`, one per concern, in the original order: `i18n`
   (PT/EN `STRINGS` table + `t()`), `panel` (parameter persistence,
   `readCost`, config I/O), `boot` (worker URLs + the DOMContentLoaded
   wiring), `map`, `state`, `compute-source`, `dom` (shared DOM handles),
@@ -208,7 +208,7 @@ hashes.
   are hoisted across module cycles exactly as inside one file — so the order
   is pinned by a chain instead: every module's FIRST import is the bare
   `import "./<predecessor>.js";` and `app.js` imports the LAST module
-  (`app/share.js` since v92) first. Remove or reorder a chain import and top-level
+  (`app/attention.js` since v98) first. Remove or reorder a chain import and top-level
   code runs in a different order (typically a TDZ `ReferenceError` on a
   `const` such as `map` or `state` at page load — or, worse, listeners
   registering in a different order with no error at all). To add a module:
@@ -709,6 +709,11 @@ hashes.
     (~2 MB), sets the start at the valid cell nearest the centre and clicks
     the ordinary run button. The same tour opens the help window.
     `localStorage["simu-groups"]` remembers which groups are open.
+  - **Usage counting** (`app/attention.js`, v98). Last in the chain; only reads
+    `state` and the DOM. `lib/atencao.js` is a copy of
+    `client/atencao.js` in pedalhidro/atencao plus one `export` line (the one
+    file in `lib/` that is not a pure module): change it there and copy. Nothing about the terrain,
+    the points or the result may ever be sent.
   - **Share** (`app/share.js`). The image is composed from what is on screen
     (layers in their stacking order and opacity, markers, route, legend,
     figure, data credits). The link exists ONLY for the hosted example
