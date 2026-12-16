@@ -47,9 +47,10 @@
 //   28  app/guide.js           first-run path: steps, group summaries, "?" tips, welcome card
 //   29  app/legend.js          the key on the map, the readout under the pointer, the reveal
 //   30  app/share.js           share image (PNG of the map as shown) and share link
+//   31  app/attention.js       usage counting: what the person is doing (anonymous daily totals)
 
 // Walks the chain down to app/i18n.js and evaluates the modules in list order.
-import "./app/share.js";
+import "./app/attention.js";
 
 // Already evaluated by the line above — listed so the browser fetches them in
 // parallel instead of discovering them one import at a time.
@@ -82,3 +83,4 @@ import "./app/grid.js";
 import "./app/bundle.js";
 import "./app/guide.js";
 import "./app/legend.js";
+import "./app/share.js";

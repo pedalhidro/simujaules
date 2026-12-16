@@ -12,6 +12,21 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v98 — 2026-12-16
+
+> **Contagem de uso.** O Simujaules passa a somar quanto tempo cada parte é
+> usada, em totais por dia, sem cookie nem identificador. O terreno, os pontos
+> e o resultado não são enviados. Para não participar, abra a ajuda (**?**) →
+> *Contagem de uso*.
+
+`app/attention.js` (fim da cadeia, só lê o estado) diz o que a pessoa está
+fazendo; `lib/atencao.js` soma e envia para `atencao.pedalhidrografi.co`
+(liberado no `connect-src`). `lib/atencao.js` é cópia de `client/atencao.js` do
+repositório pedalhidro/atencao, mais uma linha de `export`: mudar lá e copiar. Só conta em
+`simujaules.pedalhidrografi.co`. O cálculo não muda.
+
+Os links da ajuda ganham a cor de destaque (eram azul-escuro sobre fundo escuro).
+
 ## v97 — 2026-12-12
 
 > **Trecho com ponto final — e circuitos.** Em *3C.c — Trecho que mais gente
