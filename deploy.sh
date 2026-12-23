@@ -75,6 +75,12 @@ cp wasm-worker.js engine32.wasm engine64.wasm "$STAGE/"
 mkdir -p "$STAGE/app" "$STAGE/lib"
 cp app/*.js "$STAGE/app/"
 cp lib/*.js "$STAGE/lib/"
+# The public-credits widget (app/credits.js) is two files copied from
+# pedalhidro/atencao: lib/creditos.js — a CLASSIC script index.html loads with
+# its own <script> tag (it travels with lib/*.js above) — and its stylesheet,
+# the one .css file the site ships. Neither is rewritten by the stamping below
+# (they import nothing); only the URLs that point AT them are stamped.
+cp lib/creditos.css "$STAGE/lib/"
 # Explicit glob rather than `cp -r dem/ ...` — BSD and GNU cp disagree on
 # trailing-slash semantics (GNU nests a second dem/ level, breaking the
 # example-DEM URLs hardcoded in app.js).
@@ -153,6 +159,11 @@ stamp() { # stamp <sed-script> <arquivo>
   rm -f "$tmp"
 }
 stamp "s|src=\"./app.js\"|src=\"./app.js?v=${V}\"|" "$STAGE/index.html"
+# The classic scripts and stylesheets index.html loads from lib/ (today: the
+# public-credits widget, lib/creditos.js + lib/creditos.css). Same reason as
+# app.js: .js and .css are Cloudflare default-cacheable, so each release needs
+# a fresh cache key — and it must be the very URL sw.js precaches.
+stamp "s|src=\"\(\./lib/[^\"]*\.js\)\"|src=\"\1?v=${V}\"|g; s|href=\"\(\./lib/[^\"]*\.css\)\"|href=\"\1?v=${V}\"|g" "$STAGE/index.html"
 # Every staged ES module (app.js, plus app/ and lib/ when present): each
 # relative static import gets the stamp — `from "./x.js"` and the bare
 # `import "./x.js"` form — and so do the worker / engine URL constants,
@@ -168,11 +179,14 @@ for f in "${MODULES[@]}"; do
 done
 stamp "s|importScripts(\"graph-engine.js\")|importScripts(\"graph-engine.js?v=${V}\")|" "$STAGE/energy-worker.js"
 stamp "s|importScripts(\"energy-worker.js\")|importScripts(\"energy-worker.js?v=${V}\")|" "$STAGE/wasm-worker.js"
-# sw.js: every .js / .wasm entry of PRECACHE_URLS (and only inside that
+# sw.js: every .js / .wasm / .css entry of PRECACHE_URLS (and only inside that
 # array), so the SW caches exactly the URLs the pages request.
 stamp "/^const PRECACHE_URLS = \[/,/^\];/ s|\"\(\./[^\"]*\.js\)\",|\"\1?v=${V}\",|" "$STAGE/sw.js"
 stamp "/^const PRECACHE_URLS = \[/,/^\];/ s|\"\(\./[^\"]*\.wasm\)\",|\"\1?v=${V}\",|" "$STAGE/sw.js"
+stamp "/^const PRECACHE_URLS = \[/,/^\];/ s|\"\(\./[^\"]*\.css\)\",|\"\1?v=${V}\",|" "$STAGE/sw.js"
 grep -q "app\.js?v=${V}" "$STAGE/index.html"        || { echo "stamp failed: index.html" >&2; exit 1; }
+grep -q "src=\"\./lib/creditos\.js?v=${V}\"" "$STAGE/index.html"   || { echo "stamp failed: index.html (lib/creditos.js)" >&2; exit 1; }
+grep -q "href=\"\./lib/creditos\.css?v=${V}\"" "$STAGE/index.html" || { echo "stamp failed: index.html (lib/creditos.css)" >&2; exit 1; }
 grep -q "energy-worker\.js?v=${V}" "${MODULES[@]}"  || { echo "stamp failed: WORKER_URL" >&2; exit 1; }
 grep -q "wasm-worker\.js?v=${V}" "${MODULES[@]}"    || { echo "stamp failed: WASM_WORKER_URL" >&2; exit 1; }
 grep -q "engine64\.wasm?v=${V}" "${MODULES[@]}"     || { echo "stamp failed: WASM_ENGINE_URLS" >&2; exit 1; }
@@ -180,14 +194,18 @@ grep -q "graph-engine\.js?v=${V}" "$STAGE/energy-worker.js" || { echo "stamp fai
 grep -q "energy-worker\.js?v=${V}" "$STAGE/wasm-worker.js" || { echo "stamp failed: wasm-worker.js" >&2; exit 1; }
 grep -q "app\.js?v=${V}" "$STAGE/sw.js"             || { echo "stamp failed: sw.js" >&2; exit 1; }
 grep -q "engine32\.wasm?v=${V}" "$STAGE/sw.js"      || { echo "stamp failed: sw.js (wasm)" >&2; exit 1; }
-# Nothing left unstamped: a relative import in a module, or a .js/.wasm
-# precache entry, without the version would be a second cache key / a second
-# module instance.
+grep -q "creditos\.css?v=${V}" "$STAGE/sw.js"       || { echo "stamp failed: sw.js (css)" >&2; exit 1; }
+# Nothing left unstamped: a relative import in a module, a .js/.wasm/.css
+# precache entry, or a same-origin script / stylesheet tag of index.html,
+# without the version would be a second cache key / a second module instance.
 if grep -nE "(from|^import) \"\.\.?/[^\"]*\.js\"" "${MODULES[@]}"; then
   echo "stamp failed: unstamped relative import(s) above" >&2; exit 1
 fi
-if sed -n '/^const PRECACHE_URLS = \[/,/^\];/p' "$STAGE/sw.js" | grep -nE "\.(js|wasm)\","; then
+if sed -n '/^const PRECACHE_URLS = \[/,/^\];/p' "$STAGE/sw.js" | grep -nE "\.(js|wasm|css)\","; then
   echo "stamp failed: unstamped precache entry above" >&2; exit 1
+fi
+if grep -nE "<script[^>]* src=\"\./[^\"]*\.js\"|<link rel=\"stylesheet\" href=\"\./[^\"]*\.css\"" "$STAGE/index.html"; then
+  echo "stamp failed: unstamped script / stylesheet tag(s) in index.html above" >&2; exit 1
 fi
 
 if [[ -n "${DEPLOY_STAGE_ONLY:-}" ]]; then
@@ -276,6 +294,11 @@ gcloud storage objects update \
 gcloud storage objects update "$BUCKET/app/*.js" "$BUCKET/lib/*.js" \
   --cache-control="public, max-age=3600" \
   || echo "WARNING: could not set Cache-Control on app/*.js and lib/*.js (they keep the bucket default)." >&2
+# The one stylesheet (the public-credits widget). Same standing as the line
+# above: its URL is version-stamped, so this only restates the default.
+gcloud storage objects update "$BUCKET/lib/creditos.css" \
+  --content-type="text/css; charset=utf-8" --cache-control="public, max-age=3600" \
+  || echo "WARNING: could not set headers on lib/creditos.css (it keeps the bucket default)." >&2
 # WebAssembly modules: application/wasm is what lets the page compile them
 # while they download (WebAssembly.compileStreaming); app.js falls back to
 # compiling the downloaded bytes if the type is ever wrong.

@@ -15,6 +15,7 @@ import { kpiInvalidate } from "./points.js";
 import { applyImpassableOverlay } from "./render.js";
 import { estimateRunTime, startCalibrationProbe } from "./estimate.js";
 import { readMaskGeoTIFF, recomputeCorridors, resampleMaskToDem } from "./grid.js";
+import { creditsRefuse } from "./credits.js";
 
 // ---- Optional impassable mask (water bodies, etc.) ------------------------
 // Upload a binary GeoTIFF (1=impassable); it's resampled onto the DEM grid by
@@ -318,6 +319,7 @@ function noSeaHtml(reason) {
 // state.osmWaterGeom cache and reuses rebuildOsmWaterMask(), so the
 // #imp-rivers toggle re-applies without re-querying, exactly like OSM.
 export async function loadFgbWater() {
+  if (creditsRefuse()) return; // public credits empty
   if (!state.dem) { status.innerHTML = `<span style="color:#ff6b6b">${t("status.load_dem_first")}</span>`; return; }
   if (!state.dem.isGeographic) { status.innerHTML = `<span style="color:#ff6b6b">${t("status.water_geographic")}</span>`; return; }
   if (typeof flatgeobuf === "undefined") { status.innerHTML = `<span style="color:#ff6b6b">${t("census.lib_missing")}</span>`; return; }
@@ -390,7 +392,7 @@ export async function loadFgbWater() {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.water_fgb_failed")}</span>`;
   } finally {
     progress.classList.remove("active");
-    if (btn) btn.disabled = false;
+    if (btn) btn.disabled = !!state.creditsEmpty; // may have run out during the pull
   }
 }
 

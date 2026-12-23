@@ -10,6 +10,7 @@ import { FGB_PULL_MAX_DEG2, OVERPASS_URL, VIARIO_FGB_URL, fgbStream } from "./ne
 import { applyBridgeOverlay, reappendDrawnPortals, updateDrawMeta } from "./draw.js";
 import { kpiInvalidate } from "./points.js";
 import { estimateRunTime, startCalibrationProbe } from "./estimate.js";
+import { creditsRefuse } from "./credits.js";
 
 // ---- OSM bridges & tunnels (level decks → portal edges) -------------------
 // Pull bridge/tunnel ways from OSM and model each as a level deck spanning its
@@ -122,6 +123,7 @@ export async function loadOsmBridges() {
 // abutment cells) and highway-only coverage (railway decks absent). Same
 // #bridge-tunnels checkbox semantics, same installBridgesFromWays tail.
 export async function loadFgbBridges() {
+  if (creditsRefuse()) return; // public credits empty
   if (!state.dem) { status.innerHTML = `<span style="color:#ff6b6b">${t("status.load_dem_first")}</span>`; return; }
   if (!state.dem.isGeographic) {
     status.innerHTML = `<span style="color:#ff6b6b">${t("bridges.osm_need_geographic")}</span>`;
@@ -187,7 +189,7 @@ export async function loadFgbBridges() {
     status.innerHTML = `<span style="color:#ff6b6b">${t("bridges.pull_failed", escapeHtml(err.message))}</span>`;
   } finally {
     progress.classList.remove("active");
-    if (btn) btn.disabled = false;
+    if (btn) btn.disabled = !!state.creditsEmpty; // may have run out during the pull
   }
 }
 

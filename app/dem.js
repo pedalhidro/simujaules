@@ -31,6 +31,7 @@ import { writeRasterAsGeoTIFF } from "./geotiff.js";
 import { applyMetadataToUI, bundleDemMatch } from "./bundle.js";
 import { fitAboveSheet, sheetAsideForMapTap } from "./guide.js";
 import { clearMaxsegAnchor } from "./maxseg.js";
+import { creditsRefuse } from "./credits.js";
 
 // ------- DEM loading -------
 // Construct the rmsampa-v2 XYZ tile layer once. Add/remove on visibility
@@ -229,6 +230,7 @@ async function fabdemTileMissing(url) {
 }
 
 export async function loadFabdemForView() {
+  if (creditsRefuse()) return; // public credits empty — before the load generation moves
   const gen = ++state.demLoadGen;
   if (!map) {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.map_not_ready")}</span>`;
@@ -439,7 +441,7 @@ export async function loadFabdemForView() {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.fabdem_failed")}</span>`;
   } finally {
     progress.classList.remove("active");
-    if (fabBtn) fabBtn.disabled = false;
+    if (fabBtn) fabBtn.disabled = !!state.creditsEmpty; // may have run out during the load
   }
 }
 

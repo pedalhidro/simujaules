@@ -18,7 +18,7 @@ hashes.
 
 - `app.js` + `app/` — all UI. Until v82 `app.js` was ONE 13,000-line module;
   it is now only the entry (a module map + imports) and the code lives in
-  31 modules under `app/`, one per concern, in the original order: `i18n`
+  32 modules under `app/`, one per concern, in the original order: `i18n`
   (PT/EN `STRINGS` table + `t()`), `panel` (parameter persistence,
   `readCost`, config I/O), `boot` (worker URLs + the DOMContentLoaded
   wiring), `map`, `state`, `compute-source`, `dom` (shared DOM handles),
@@ -33,7 +33,8 @@ hashes.
   the three steps, group summaries, "?" tips, the welcome card and the
   one-tap example, the phone sheet's height), `legend` (the key on the map,
   the value under the pointer, the result's arrival) and `share` (share
-  image + share link). `app.js`'s header lists
+  image + share link); then `attention` (usage counting, v98) and, last,
+  `credits` (the public credits widget, v99). `app.js`'s header lists
   them with one line each. Older comments, the changelog and many rules
   below still say "`app.js`" for code that now sits in one of these files
   — read it as "the app's UI code" and grep `app/` for the function.
@@ -208,7 +209,7 @@ hashes.
   are hoisted across module cycles exactly as inside one file — so the order
   is pinned by a chain instead: every module's FIRST import is the bare
   `import "./<predecessor>.js";` and `app.js` imports the LAST module
-  (`app/attention.js` since v98) first. Remove or reorder a chain import and top-level
+  (`app/credits.js` since v99) first. Remove or reorder a chain import and top-level
   code runs in a different order (typically a TDZ `ReferenceError` on a
   `const` such as `map` or `state` at page load — or, worse, listeners
   registering in a different order with no error at all). To add a module:
@@ -629,7 +630,10 @@ hashes.
   `?v=` stamp their importers use (two spellings of one module URL = two
   module instances). A new shipped `.js` file therefore needs three edits —
   the import, `PRECACHE_URLS`, and (if it is in a new directory) `deploy.sh`
-  — and that test fails until all three agree.
+  — and that test fails until all three agree. Since v99 the same holds for
+  what `index.html` loads by tag from the site itself — one classic script
+  and one stylesheet (`lib/creditos.js`, `lib/creditos.css`): unstamped in
+  the repo, stamped by `deploy.sh` in the tag and in the precache.
 - The changelog lives in ONE place: `CHANGELOG.md` (since v82 — it used to be
   a hand-synced trio with the help modal and a `sw.js` comment). Each entry
   is a `## vNN — date` heading followed by a Markdown BLOCKQUOTE: that
@@ -709,11 +713,59 @@ hashes.
     (~2 MB), sets the start at the valid cell nearest the centre and clicks
     the ordinary run button. The same tour opens the help window.
     `localStorage["simu-groups"]` remembers which groups are open.
-  - **Usage counting** (`app/attention.js`, v98). Last in the chain; only reads
+  - **Usage counting** (`app/attention.js`, v98). Only reads
     `state` and the DOM. `lib/atencao.js` is a copy of
     `client/atencao.js` in pedalhidro/atencao plus one `export` line (the one
     file in `lib/` that is not a pure module): change it there and copy. Nothing about the terrain,
     the points or the result may ever be sent.
+  - **Public credits** (`app/credits.js`, v99; last in the chain). The pool
+    that pays for the cloud behind these sites, read from
+    `atencao.pedalhidrografi.co/pool`.
+    - `lib/creditos.js` and `lib/creditos.css` are BYTE-IDENTICAL copies of
+      `client/creditos.js` / `.css` in pedalhidro/atencao: never edit them
+      here — change them there and copy both (`cmp` must say nothing).
+      `creditos.js` is a CLASSIC script (it sets `window.Creditos`), loaded
+      by its own `<script src>` in `index.html` before `app.js`; the
+      stylesheet is linked AFTER the inline `<style>`, so the widget wins
+      ties. What the site changes about the widget's look or place is in
+      the inline style's "Public credits" block (`body`-prefixed selectors;
+      the site's global `button`/`label`/`input` rules reach the widget).
+      Its texts are Portuguese only.
+    - Both ship like a module: `PRECACHE_URLS`, staged by `deploy.sh` (the
+      `.css` by its own `cp` line), `?v=` stamped in the two tags and in
+      the precache. `test-app-shell.mjs` checks all of it.
+    - `sw.js` does not touch that host (next to the Photon exemption): a
+      cached balance would be a wrong balance.
+    - At level `"empty"` — and only then; an unknown or unreadable balance
+      switches nothing off — what costs money goes off: the four pulls
+      from `fabdem.pedalhidrografi.co` (`loadFabdemForView`,
+      `loadFgbNetwork`, `loadFgbWater`, `loadFgbBridges`) and a run on the
+      collective's cloud. Nothing else: this device, a local server, the
+      examples, Overpass, files, the census, sharing all stay. The state is
+      `state.creditsEmpty`; the gate is `creditsRefuse()`, the FIRST line
+      of each loader and of the cloud branch of the Run handler (the
+      example tour and a share link press Calcular without the person),
+      which writes the reason as the usual red span. The controls are also
+      disabled (`OFF_IDS`), each with a note that shows only while empty
+      (reason + a button that opens the recharge dialog), and each
+      loader's `finally` restores `disabled` from `state.creditsEmpty`,
+      not `false`. A NEW paid path needs all three: gate, `OFF_IDS`,
+      `finally`. Everything is back the moment the level changes — no
+      reload.
+    - The widget starts at DOMContentLoaded, after `boot.js`: the restore
+      of "where to compute" skips a disabled radio, so disabling the cloud
+      option earlier would turn a remembered "cloud" into "this device".
+    - Places. The badge is ONE button moved at 860 px between
+      `#credits-badge-run` (under Calcular's estimate) and
+      `#credits-badge-sheet` (sheet head; the peek is re-measured with a
+      `resize` event). The alert bar: on a wide screen above the status
+      pill, centred on the map minus the key's column; on a phone just
+      above the sheet (`--sheet-h`), hidden at `body.sheet-full`, with the
+      key and the welcome card stacked above it. `--credits-bar-h` and
+      `--credits-status-h` (set by `app/credits.js`) feed those rules.
+    - The e2e harness aborts the pool host, so there the widget shows
+      nothing and nothing is off; a check of the widget itself needs the
+      pool stubbed (`context.route`), never the real one.
   - **Share** (`app/share.js`). The image is composed from what is on screen
     (layers in their stacking order and opacity, markers, route, legend,
     figure, data credits). The link exists ONLY for the hosted example

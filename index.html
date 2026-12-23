@@ -32,8 +32,9 @@
                          stylesheet below references).
          img-src      — 'self' + data:/blob: (canvas.toDataURL() energy/
                          passes overlays, Leaflet-Geoman's inline SVG toolbar
-                         icons) + the four basemap tile hosts and the
-                         rmsampa-v2 XYZ tiles host.
+                         icons, the Pix QR code of the public-credits dialog —
+                         an <img> with a data: URL) + the four basemap tile
+                         hosts and the rmsampa-v2 XYZ tiles host.
          connect-src  — 'self' + every fetch() target: Overpass, the census
                          .fgb bucket, the simujaules example DEM/vector/mask
                          bucket, the Cloud orchestrator (both the orch.simujaules
@@ -45,6 +46,10 @@
                          no longer lives there), cdnjs (sql-wasm.wasm),
                          the Photon geocoder (photon.komoot.io — the 🔍
                          address search; exempted from the SW runtime cache),
+                         atencao.pedalhidrografi.co (the usage counter, and
+                         the pool of public credits: its balance and the Pix
+                         recharge — lib/creditos.js; also exempted from the
+                         SW runtime cache),
                          and http://127.0.0.1:*/http://localhost:* for the
                          optional native backend. NOTE: a user who points
                          "Localhost URL" at a custom self-hosted backend
@@ -1044,6 +1049,51 @@
     details.help-topic > :not(summary):last-child { margin-bottom: 10px; }
     /* Share sheet (image + link). */
     .share-preview { display: block; max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; }
+    /* ==== Public credits (lib/creditos.css + app/credits.js) =============
+       The widget's stylesheet is loaded AFTER this block and is a copy that is
+       never edited: what this page changes about it is here, with selectors
+       that out-specify the widget's own (0,1,0) ones. Two kinds of rule:
+       undoing this page's general `button` / `label` rules where they leak
+       into the widget, and placing its pieces. */
+    body .creditos-bar, body .creditos-dialog { font-family: var(--font-text); }
+    button.creditos-go, button.creditos-link { width: auto; }
+    button.creditos-shut, button.creditos-close { padding: 0; }
+    .creditos-dialog label { color: inherit; }
+    body .creditos-code { font-size: 13px; } /* the widget's 12 px: no text under 13 here */
+    /* The balance badge, under Calcular: quiet, the sum in the text colour. */
+    .credits-badge-slot { font-family: var(--font-text); font-size: var(--fs-s); line-height: 1.3; color: var(--muted); }
+    .credits-badge-slot button.creditos-badge { width: auto; min-height: 0; margin-top: 6px; position: relative; }
+    .credits-badge-slot .creditos-badge-sum { color: var(--text); }
+    /* Under a control the empty pool switched off: why, and how to recharge. */
+    .credits-note { margin: 4px 0 2px; font-size: var(--fs-s); line-height: 1.35; color: var(--warn); }
+    .credits-note[hidden] { display: none; }
+    button.credits-recharge {
+      display: inline; width: auto; min-height: 0; padding: 0; position: relative;
+      background: none; border: none; border-radius: 0;
+      font: inherit; font-weight: 600; color: var(--accent-2); text-decoration: underline; cursor: pointer;
+    }
+    body.credits-empty #cs-cloud:disabled + span { opacity: 0.5; }
+    @media (min-width: 861px) {
+      /* The alert bar. The widget puts it at the bottom centre of the WINDOW,
+         16 px up: exactly where the status pill is (#status-float, 14 px).
+         Here it sits above the pill — 100 px up, which clears three lines of
+         status, and higher while the pill is taller than that
+         (--credits-status-h: the pill's height while it shows, kept by
+         app/credits.js) — centred on the part of the MAP that the key
+         (.map-legend: the right-hand 232 px) does not use, and never wider
+         than it: it covers neither the sidebar's Calcular nor the key. The
+         text takes the room the buttons leave and wraps inside it; where even
+         that is too narrow, the buttons go under the text. */
+      body .creditos-bar {
+        --credits-map-left: calc(var(--sidebar-cols, 1) * 320px);
+        --creditos-bottom: calc(max(100px, var(--credits-status-h, 0px) + 24px) + env(safe-area-inset-bottom, 0px));
+        left: calc((var(--credits-map-left) + 100vw - 232px) / 2);
+        max-width: max(260px, calc(100vw - var(--credits-map-left) - 256px));
+        flex-wrap: wrap; justify-content: flex-end;
+      }
+      body .creditos-bar .creditos-text { flex: 1 1 0%; min-width: 196px; }
+      #app.panel-collapsed ~ .creditos-bar { --credits-map-left: 0px; }
+    }
     /* ==== Phone rules ====================================================
        These two blocks sit AFTER the base rules on purpose: they have the
        same specificity as the rules they override, so source order decides.
@@ -1194,6 +1244,35 @@
       }
       .map-legend { right: 8px; bottom: calc(var(--sheet-h, 52vh) + 8px); width: 172px; }
       body.sheet-full .map-legend, body.sheet-full .welcome-card { display: none; }
+
+      /* ---- Public credits on the phone -------------------------------------
+         The alert bar sits just above the sheet (--sheet-h is the sheet's
+         whole height, safe-area padding included). The key on the map goes
+         above the bar and the welcome card stops short of it
+         (--credits-bar-h: the bar's height, kept by app/credits.js). With the
+         sheet at full height the map is covered and the 56 px strip left at
+         the top belongs to the status pill: the bar steps aside like the key
+         (the badge in the sheet head and the notes in the panel still say it). */
+      body .creditos-bar { --creditos-bottom: calc(var(--sheet-h, 52vh) + 8px); }
+      body.sheet-full .creditos-bar { display: none; }
+      body.credits-bar-on .map-legend { bottom: calc(var(--sheet-h, 52vh) + 16px + var(--credits-bar-h, 0px)); }
+      body.credits-bar-on .welcome-card {
+        max-height: calc(100vh - var(--sheet-h, 52vh) - 28px - var(--credits-bar-h, 0px));
+        max-height: calc(100dvh - var(--sheet-h, 52vh) - 28px - var(--credits-bar-h, 0px));
+      }
+      /* The badge: one centred line under Calcular's note, in the sheet head
+         (visible at peek too); small look, 44 px target. */
+      #credits-badge-sheet { text-align: center; }
+      #credits-badge-sheet button.creditos-badge { margin-top: 4px; font-size: var(--fs-s); }
+      #credits-badge-sheet button.creditos-badge::after { content: ""; position: absolute; inset: -12px -8px; }
+      .credits-note { font-size: var(--fs-m); }
+      button.credits-recharge { font-size: inherit; }
+      button.credits-recharge::after { content: ""; position: absolute; inset: -14px -8px; }
+      /* Touch targets: the widget's own controls are 36–42 px; here every
+         one is 44 (this site's rule), in the bar and in the dialog. */
+      body .creditos-go, body .creditos-dialog button, .creditos-dialog input { min-height: 44px; }
+      body .creditos-shut, body .creditos-close { flex: 0 0 44px; width: 44px; height: 44px; }
+      body .creditos-dialog summary { padding: 13px 0; }
     }
     /* Phones in portrait: help modal uses the whole viewport (its two-column
        layout already collapses below 720 px). */
@@ -1206,6 +1285,14 @@
       *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
     }
   </style>
+  <!-- Public credits widget (alert bar, balance badge, Pix dialog): a
+       byte-for-byte copy of client/creditos.css in pedalhidro/atencao — see
+       app/credits.js. AFTER the inline <style> on purpose: where one of its
+       rules ties with a general rule above (inputs, buttons), the widget's
+       own wins; what this page changes about it is in that <style>, under
+       "Public credits", with selectors that out-specify the widget's.
+       deploy.sh stamps this URL (?v=NN) like the scripts. -->
+  <link rel="stylesheet" href="./lib/creditos.css" />
 </head>
 <body>
   <!-- Mobile drawer controls. Hidden by CSS above 860 px — they only show
@@ -1274,6 +1361,10 @@
       <div class="sheet-head" id="sheet-head">
         <div class="sheet-handle" role="button" tabindex="0" data-i18n-aria="sheet.handle" aria-label="Expandir/recolher painel"></div>
         <div id="sheet-actions"></div>
+        <!-- Phone home of the public-credits badge ("🪙 restam R$ …");
+             app/credits.js moves the one button between here and
+             #credits-badge-run at 860 px. -->
+        <div id="credits-badge-sheet" class="credits-badge-slot"></div>
         <div id="sheet-result" class="sheet-result" aria-live="polite" hidden></div>
       </div>
       <div class="panel-body" id="panel-body">
@@ -2078,6 +2169,10 @@
       <div id="run-slot">
       <button id="run" data-i18n="btn.compute" disabled>Calcular</button>
       <div id="time-estimate" class="run-note" aria-live="polite"></div>
+      <!-- Public credits: the balance badge (lib/creditos.js fills it once the
+           pool has been read; app/credits.js). Stays here, in the pinned foot,
+           on a wide screen; on a phone it lives in #credits-badge-sheet. -->
+      <div id="credits-badge-run" class="credits-badge-slot"></div>
       </div>
       </div><!-- /.panel-body -->
     </aside>
@@ -2494,6 +2589,12 @@
     }
   </script>
 
+  <!-- Public credits widget: a classic script (a byte-for-byte copy of
+       client/creditos.js in pedalhidro/atencao) that only defines
+       window.Creditos. app/credits.js — a module, so it runs after this —
+       starts it. Same-origin: script-src 'self' covers it; deploy.sh stamps
+       the URL (?v=NN) and sw.js precaches it under the same one. -->
+  <script src="./lib/creditos.js"></script>
   <script type="module" src="./app.js"></script>
 
   <div class="modal-backdrop" id="help-modal" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
@@ -2663,6 +2764,11 @@
             <summary data-i18n="help.h.usage">Contagem de uso</summary>
           <p data-i18n-html="help.p.usage"></p>
           <p><label><input type="checkbox" data-atencao-contar checked /> <span data-i18n="help.usage.switch">Contar meu uso neste aparelho</span></label></p>
+          </details>
+
+          <details class="help-topic" id="help-credits">
+            <summary data-i18n="help.h.credits">Créditos públicos</summary>
+          <p data-i18n-html="help.p.credits"></p>
           </details>
 
           <!-- Changelog: collapsed by default. CHANGELOG.md is the single
