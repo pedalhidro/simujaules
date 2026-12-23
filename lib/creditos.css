@@ -1,0 +1,85 @@
+/* creditos — the alert, the balance badge and the recharge dialog of the pool of public credits
+   (see creditos.js). A site can move the alert with --creditos-bottom, or restyle .creditos-bar
+   itself; the badge takes the type and colour of where the site puts it. */
+.creditos-bar, .creditos-dialog {
+  --creditos-ink: #191919; --creditos-ink-2: #5c5c5c; --creditos-surface: #ffffff; --creditos-line: rgba(0, 0, 0, .16);
+  --creditos-accent: #1b64be; --creditos-accent-ink: #ffffff;
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--creditos-ink);
+}
+@media (prefers-color-scheme: dark) {
+  .creditos-dialog { --creditos-ink: #efefef; --creditos-ink-2: #a8a8a8; --creditos-surface: #1f2226; --creditos-line: rgba(255, 255, 255, .2); --creditos-accent: #6aabf1; --creditos-accent-ink: #10151b; }
+}
+
+.creditos-bar {
+  position: fixed; z-index: 1100; left: 50%; transform: translateX(-50%);
+  bottom: var(--creditos-bottom, calc(16px + env(safe-area-inset-bottom, 0px)));
+  display: flex; align-items: center; gap: 10px; box-sizing: border-box;
+  width: max-content; max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  padding: 8px 8px 8px 14px; border-radius: 12px; border: 1px solid transparent; box-shadow: 0 4px 18px rgba(0, 0, 0, .28);
+}
+.creditos-bar[hidden], .creditos-bar [hidden], .creditos-dialog [hidden] { display: none; }
+.creditos-bar[data-level="yellow"] { background: #ffe9a8; border-color: #b98600; color: #2e2300; }
+.creditos-bar[data-level="red"], .creditos-bar[data-level="empty"] { background: #b3261e; border-color: #7d120c; color: #ffffff; }
+.creditos-ico { font-size: 17px; line-height: 1; }
+.creditos-text { font-weight: 600; min-width: 0; }
+.creditos-go {
+  flex: 0 0 auto; font: inherit; font-weight: 700; cursor: pointer; white-space: nowrap;
+  min-height: 36px; padding: 6px 12px; border-radius: 8px; border: 1px solid currentColor; background: transparent; color: inherit;
+}
+.creditos-bar[data-level="yellow"] .creditos-go { background: #2e2300; color: #ffe9a8; border-color: #2e2300; }
+.creditos-bar[data-level="red"] .creditos-go, .creditos-bar[data-level="empty"] .creditos-go { background: #ffffff; color: #8c1a14; border-color: #ffffff; }
+.creditos-shut { flex: 0 0 auto; font: inherit; font-size: 15px; width: 36px; height: 36px; border-radius: 8px; border: 0; background: transparent; color: inherit; cursor: pointer; }
+.creditos-go:focus-visible, .creditos-shut:focus-visible, .creditos-dialog :focus-visible { outline: 3px solid #6aabf1; outline-offset: 2px; }
+@media (max-width: 520px) {
+  .creditos-bar { flex-wrap: wrap; justify-content: flex-end; width: auto; transform: none; max-width: none; left: calc(12px + env(safe-area-inset-left, 0px)); right: calc(12px + env(safe-area-inset-right, 0px)); }
+  .creditos-text { flex: 1 1 60%; }
+}
+
+/* The balance, where the site puts it: quiet, in the site's own type; the level shows on its edge. */
+.creditos-badge {
+  font: inherit; font-variant-numeric: tabular-nums; color: inherit; white-space: nowrap; cursor: pointer;
+  margin: 0; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--creditos-badge-line, currentColor); background: var(--creditos-badge-bg, transparent);
+}
+.creditos-badge[hidden] { display: none; }
+.creditos-badge-sum { font-weight: 700; }
+.creditos-badge[data-level="yellow"] { border-color: #b98600; box-shadow: inset 0 0 0 1px #b98600; }
+.creditos-badge[data-level="red"], .creditos-badge[data-level="empty"] { border-color: #b3261e; box-shadow: inset 0 0 0 1px #b3261e; }
+.creditos-badge:focus-visible { outline: 3px solid #6aabf1; outline-offset: 2px; }
+
+.creditos-dialog {
+  box-sizing: border-box; width: min(420px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto;
+  padding: 18px 20px 20px; border: 1px solid var(--creditos-line); border-radius: 14px; background: var(--creditos-surface); color: var(--creditos-ink);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .4);
+}
+.creditos-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+.creditos-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.creditos-dialog h2 { font-size: 18px; margin: 0; }
+.creditos-close { font: inherit; font-size: 16px; width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--creditos-line); background: transparent; color: inherit; cursor: pointer; }
+.creditos-dialog p { margin: 8px 0; }
+.creditos-balance { font-size: 16px; }
+.creditos-balance strong { font-variant-numeric: tabular-nums; }
+.creditos-missing { font-weight: 600; }
+.creditos-what, .creditos-hint, .creditos-wait { color: var(--creditos-ink-2); font-size: 13px; }
+.creditos-form { display: grid; gap: 6px; margin-top: 12px; }
+.creditos-form label { font-weight: 600; font-size: 13px; margin-top: 6px; }
+.creditos-dialog input, .creditos-code {
+  box-sizing: border-box; width: 100%; font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--creditos-line); background: transparent; color: inherit;
+}
+.creditos-quick { display: flex; gap: 8px; }
+.creditos-quick button { flex: 1; font: inherit; font-weight: 600; min-height: 36px; border-radius: 8px; border: 1px solid var(--creditos-line); background: transparent; color: inherit; cursor: pointer; }
+.creditos-dialog details { margin-top: 6px; }
+.creditos-dialog details > *:not(summary) { display: block; margin-top: 6px; }
+.creditos-dialog summary { cursor: pointer; font-size: 13px; color: var(--creditos-accent); font-weight: 600; }
+.creditos-note { font-weight: 600; color: #b3261e; }
+@media (prefers-color-scheme: dark) { .creditos-note { color: #ff8a80; } }
+.creditos-primary {
+  font: inherit; font-weight: 700; min-height: 42px; margin-top: 8px; padding: 8px 14px; border-radius: 10px; border: 0; cursor: pointer;
+  background: var(--creditos-accent); color: var(--creditos-accent-ink); width: 100%;
+}
+.creditos-primary:disabled { opacity: .55; cursor: default; }
+.creditos-pay { display: grid; gap: 8px; justify-items: center; margin-top: 12px; text-align: center; }
+.creditos-qr { background: #ffffff; padding: 8px; border-radius: 8px; image-rendering: pixelated; }
+.creditos-code { font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; resize: none; word-break: break-all; }
+.creditos-link { font: inherit; font-size: 13px; background: none; border: 0; padding: 6px; color: var(--creditos-accent); text-decoration: underline; cursor: pointer; }
+.creditos-done-text { font-size: 16px; font-weight: 600; margin-top: 16px; }

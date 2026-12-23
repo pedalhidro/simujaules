@@ -14,6 +14,7 @@ import { applyNetworkLinesOverlay } from "./network-view.js";
 import { kpiInvalidate } from "./points.js";
 import { writeRasterAsGeoTIFF } from "./geotiff.js";
 import { WGS84_WKT } from "./bundle.js";
+import { creditsRefuse } from "./credits.js";
 
 // ------- Vector network loader (GeoPackage) -------
 // Reads a .gpkg via sql.js, finds the (first) geometry table, reprojects
@@ -842,6 +843,7 @@ export async function fgbStream(url, rect, onFeature) {
 }
 
 export async function loadFgbNetwork() {
+  if (creditsRefuse()) return; // public credits empty
   if (!state.dem) {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.load_dem_first")}</span>`;
     return;
@@ -924,6 +926,6 @@ export async function loadFgbNetwork() {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.fgb_failed")}</span>`; // the cause is in the console
   } finally {
     progress.classList.remove("active");
-    if (fgbBtn) fgbBtn.disabled = false;
+    if (fgbBtn) fgbBtn.disabled = !!state.creditsEmpty; // may have run out during the pull
   }
 }

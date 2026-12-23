@@ -213,6 +213,11 @@ export const state = {
   // second wiped everything the bundle had just restored (src/dst, refs)
   // and the rasters were lost, making bundle-then-DEM order useless.
   pendingBundle: null,
+  // The pool of public credits is empty (app/credits.js, from what
+  // lib/creditos.js reads): the four loaders that read the cloud elevation
+  // store and a compute on the collective's cloud refuse until it is
+  // recharged. False whenever the pool cannot be read.
+  creditsEmpty: false,
 };
 
 // Escape user-derived text (file parse errors, worker messages, …) before

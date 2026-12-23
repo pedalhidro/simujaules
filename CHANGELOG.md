@@ -12,6 +12,46 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v99 — 2026-12-23
+
+> **Créditos públicos.** O Simujaules passa a mostrar o saldo da caixa comum
+> que paga a nuvem destes sites (🪙, embaixo de **Calcular**), a avisar quando
+> ele está acabando e a oferecer a recarga por Pix. Com o saldo esgotado, só o
+> que gasta nuvem fica desligado até alguém recarregar: as buscas de relevo,
+> ruas, água e pontes desta área e o cálculo na nuvem do coletivo. Calcular
+> neste aparelho, abrir arquivos, os exemplos, ver e exportar resultados
+> continuam. Detalhes na ajuda (**?**) → *Créditos públicos*.
+
+`lib/creditos.js` e `lib/creditos.css` são cópias byte a byte de
+`client/creditos.js` e `client/creditos.css` do repositório pedalhidro/atencao
+(mudar lá e copiar). O script é clássico (define `window.Creditos`), carregado
+pelo `index.html` antes dos módulos; `app/credits.js`, novo último módulo da
+cadeia, liga o componente e guarda em `state.creditsEmpty` se a caixa está
+vazia. Os textos do componente (aviso, selo do saldo, janela do Pix) existem só
+em português.
+
+Com a caixa vazia (`creditsRefuse()`): `loadFabdemForView`, `loadFgbNetwork`,
+`loadFgbWater` e `loadFgbBridges` (o que lê `fabdem.pedalhidrografi.co`) e o
+ramo do `Calcular` que ligaria a VM recusam, com o motivo na linha de status;
+os quatro botões e a opção *Na nuvem do coletivo* ficam desabilitados, com o
+motivo e um atalho para a recarga embaixo de cada um. Um cálculo que rodaria
+neste aparelho mesmo com a nuvem escolhida (rotas, grafo) segue. A escolha *Na
+nuvem do coletivo* lembrada não é trocada: o cálculo recusa dizendo para
+escolher *Neste aparelho* em 2C. Desligar a VM continua funcionando. Quando o nível deixa de ser "vazio" (um Pix confirmado),
+tudo volta na hora, sem recarregar a página. Sem leitura do saldo, nada é
+desligado.
+
+O selo do saldo fica no rodapé fixo da barra lateral e, no celular, na cabeça
+da folha (visível com ela recolhida). O aviso fica acima da linha de status,
+centrado na parte do mapa que a legenda não usa; no celular, logo acima da
+folha, com a legenda e o cartão de boas-vindas acima dele.
+
+Entrega: o `deploy.sh` copia o `lib/creditos.css` e carimba com `?v=NN` as duas
+URLs no `index.html` e a entrada `.css` do precache; o `test-app-shell.mjs`
+passa a cobrir scripts clássicos e folhas de estilo do `index.html`. O service
+worker deixa de responder por `atencao.pedalhidrografi.co` (o cache-first
+congelaria o saldo e a confirmação do Pix).
+
 ## v98 — 2026-12-16
 
 > **Contagem de uso.** O Simujaules passa a somar quanto tempo cada parte é

@@ -30,7 +30,7 @@
 // lingering until manual reload.
 // The per-version history lives in CHANGELOG.md only (its newest heading
 // must equal VERSION — test-changelog.mjs checks it).
-const VERSION  = "v98";
+const VERSION  = "v99";
 const PRECACHE = `simu-precache-${VERSION}`;
 const RUNTIME  = `simu-runtime-${VERSION}`;
 
@@ -142,6 +142,7 @@ const PRECACHE_URLS = [
   "./app/legend.js",
   "./app/share.js",
   "./app/attention.js",
+  "./app/credits.js",
   // Pure helpers shared with the tests and headless tools.
   "./lib/atencao.js",
   "./lib/changelog.js",
@@ -155,6 +156,10 @@ const PRECACHE_URLS = [
   "./lib/ref-energy.js",
   "./lib/run-message.js",
   "./lib/water-raster.js",
+  // The public-credits widget (see app/credits.js): a classic script and its
+  // stylesheet, both loaded by index.html, both stamped by deploy.sh.
+  "./lib/creditos.js",
+  "./lib/creditos.css",
   "./energy-worker.js",
   "./graph-engine.js",
   "./wasm-worker.js",
@@ -219,6 +224,14 @@ self.addEventListener("fetch", (event) => {
   // entry per keystroke. Straight to the network; offline search is useless
   // anyway.
   if (url.hostname === "photon.komoot.io") return;
+
+  // Skip atencao.pedalhidrografi.co — the pool of public credits (GET /pool:
+  // the balance; GET /pool/pix/<ref>: has this Pix been paid?) and the usage
+  // counter. handle()'s cache-first would answer both with the first reading
+  // forever: a frozen balance, switched-off loaders that never come back, a
+  // paid Pix that never confirms. lib/creditos.js keeps its own last reading
+  // (localStorage) for the offline case.
+  if (url.hostname === "atencao.pedalhidrografi.co") return;
 
   // For top-level navigation requests, try the network first so deploys
   // propagate quickly; fall back to the cached shell for offline launch

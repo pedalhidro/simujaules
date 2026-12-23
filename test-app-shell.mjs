@@ -11,9 +11,11 @@
 // This derives the truth from the sources and checks the lists against it:
 //   1. every PRECACHE_URLS entry, and every same-origin asset index.html
 //      references, exists on disk;
-//   2. the ES-module graph reachable from index.html, the workers, and what the
-//      workers importScripts are all precached — and no precached script is
-//      orphaned;
+//   2. the ES-module graph reachable from index.html, the workers, what the
+//      workers importScripts, and the same-origin classic scripts and
+//      stylesheets index.html loads with their own tags (the public-credits
+//      widget, lib/creditos.js + lib/creditos.css) are all precached — and no
+//      precached script or stylesheet is orphaned;
 //   3. every named import resolves to an export of its target module;
 //   3b. the evaluation-order chain of app/ holds (see app.js): the entry
 //      imports the last module first and lists every module, each module's
@@ -21,7 +23,8 @@
 //   4. deploy.sh's real staging + version stamping (its DEPLOY_STAGE_ONLY
 //      hook; needs bash): every staged precache URL resolves to a staged file,
 //      every import carries the sw.js VERSION stamp and resolves, the URLs the
-//      page requests are exactly the URLs precached, and no dev file is staged.
+//      page requests are exactly the URLs precached, the vendored classic files
+//      come out of the stamping byte-for-byte, and no dev file is staged.
 import { readFileSync, existsSync, mkdtempSync, rmSync, readdirSync, statSync } from "fs";
 import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
@@ -123,7 +126,12 @@ function readSw(base) {
 function entryOf(base) {
   const html = readFileSync(join(base, "index.html"), "utf8");
   const scripts = [...html.matchAll(/<script type="module" src="([^"]+)"><\/script>/g)].map((m) => m[1]);
-  return { html, scripts };
+  // Same-origin files index.html loads with a tag of their own, outside the
+  // module graph: classic scripts (`<script src="./x.js"></script>`, no
+  // type="module") and stylesheets. CDN tags never match (absolute URLs).
+  const classic = [...html.matchAll(/<script src="(\.\/[^"]+)"><\/script>/g)].map((m) => m[1]);
+  const styles = [...html.matchAll(/<link rel="stylesheet" href="(\.\/[^"]+)"\s*\/?>/g)].map((m) => m[1]);
+  return { html, scripts, classic, styles };
 }
 const rel = (u) => posix.normalize(u); // "./x/y.js" -> "x/y.js"
 
@@ -136,8 +144,16 @@ ok(new Set(sw.urls).size === sw.urls.length, "PRECACHE_URLS has no duplicates");
 ok(sw.urls.every((u) => u.startsWith("./") && !u.includes("?")), "PRECACHE_URLS entries are relative and unstamped in the repo");
 for (const u of sw.urls) ok(existsSync(join(root, rel(u))), `precached file exists: ${u}`);
 
-const { html, scripts } = entryOf(root);
+const { html, scripts, classic, styles } = entryOf(root);
 ok(scripts.length === 1 && scripts[0] === "./app.js", `index.html loads exactly one module script, ./app.js (${scripts.join(", ")})`);
+// The public-credits widget: one classic script and one stylesheet, in lib/.
+// (A new tag of either kind must be listed here on purpose — deploy.sh stamps
+// only ./lib/ paths, and a classic script is invisible to the module checks.)
+const tagged = [...classic, ...styles];
+ok(classic.length === 1 && classic[0] === "./lib/creditos.js", `index.html loads exactly one same-origin classic script, ./lib/creditos.js (${classic.join(", ")})`);
+ok(styles.length === 1 && styles[0] === "./lib/creditos.css", `index.html loads exactly one same-origin stylesheet, ./lib/creditos.css (${styles.join(", ")})`);
+ok(tagged.every((u) => !u.includes("?")), "index.html's script / stylesheet tags are unstamped in the repo");
+ok(html.indexOf('<script src="./lib/creditos.js">') < html.indexOf('<script type="module" src="./app.js">'), "the classic script comes before the module entry (app/credits.js reads window.Creditos)");
 // Same-origin assets index.html points at (manifest, icons, favicon…).
 const assets = new Set([...html.matchAll(/(?:src|href)="(\.\/[^"#?]+)"/g)].map((m) => m[1]));
 for (const a of assets) ok(existsSync(join(root, rel(a))), `index.html asset exists: ${a}`);
@@ -208,9 +224,10 @@ const precached = new Set(sw.urls.map(rel));
 // engine64.wasm is deliberately NOT precached: only DEMs past 4 GiB need it,
 // and the fetch handler runtime-caches it on first use.
 const RUNTIME_ONLY = new Set(["engine64.wasm"]);
-const shell = new Set(["index.html", ...graph.keys(), ...workerFiles.keys(), ...wasm.map(rel).filter((w) => !RUNTIME_ONLY.has(w))]);
+const shell = new Set(["index.html", ...graph.keys(), ...workerFiles.keys(), ...wasm.map(rel).filter((w) => !RUNTIME_ONLY.has(w)), ...tagged.map(rel)]);
 for (const p of shell) ok(precached.has(p), `precached: ${p}`);
-for (const p of precached) if (/\.(js|wasm)$/.test(p)) ok(shell.has(p), `precached script is actually loaded by the page: ${p}`);
+for (const p of precached) if (/\.(js|wasm|css)$/.test(p)) ok(shell.has(p), `precached script / stylesheet is actually loaded by the page: ${p}`);
+for (const u of classic) ok(!graph.has(rel(u)), `classic script is not also imported as a module: ${u}`);
 for (const p of RUNTIME_ONLY) ok(!precached.has(p), `${p} stays runtime-cached (not in PRECACHE_URLS)`);
 
 // ============================================================================
@@ -233,12 +250,26 @@ try {
       ok(ssw.urls.length === sw.urls.length, "staged PRECACHE_URLS has the same number of entries");
       for (const u of ssw.urls) {
         ok(stagedSet.has(rel(stripQuery(u))), `staged precache URL resolves to a staged file: ${u}`);
-        ok(queryOf(u) === (/\.(js|wasm)$/.test(stripQuery(u)) ? Q : ""), `staged precache URL stamp: ${u}`);
+        ok(queryOf(u) === (/\.(js|wasm|css)$/.test(stripQuery(u)) ? Q : ""), `staged precache URL stamp: ${u}`);
       }
       const sprecached = new Set(ssw.urls.map(rel));
 
-      const sEntry = entryOf(stage).scripts;
+      const sIndex = entryOf(stage);
+      const sEntry = sIndex.scripts;
       ok(sEntry.length === 1 && sEntry[0] === `./app.js${Q}`, `staged index.html loads ./app.js${Q} (${sEntry.join(", ")})`);
+      // The tags outside the module graph: same files as in the repo, each
+      // requested under the stamp and precached under that very URL, and the
+      // files themselves untouched by the stamping (they are vendored copies).
+      const sTagged = [...sIndex.classic, ...sIndex.styles];
+      ok(sTagged.length === tagged.length && tagged.every((u) => sTagged.includes(u + Q)), `staged index.html's script / stylesheet tags are the repo's, stamped (${sTagged.join(", ")})`);
+      for (const u of sTagged) {
+        ok(stagedSet.has(rel(stripQuery(u))), `staged tag file exists: ${u}`);
+        ok(sprecached.has(rel(u)), `tag URL is precached verbatim: ${u}`);
+      }
+      for (const u of tagged) {
+        const a = join(root, rel(u)), b = join(stage, rel(u));
+        ok(existsSync(b) && readFileSync(a).equals(readFileSync(b)), `staged copy is byte-identical to the repo's: ${u}`);
+      }
 
       const sgraph = moduleGraph(stage, "app.js");
       ok(sgraph.size === graph.size && [...graph.keys()].every((p) => sgraph.has(p)), `staged module graph is the repo's (${sgraph.size} vs ${graph.size} modules)`);
@@ -269,7 +300,9 @@ try {
       // few that are deliberately public.
       const DEV = /(^|\/)(test-[^/]*\.mjs|package(-lock)?\.json|README\.md|CLAUDE\.md|[^/]*\.sh|[^/]*\.rs|Cargo\.[a-z]+|\.env[^/]*|\.gitignore)$/;
       for (const f of staged) ok(!DEV.test(f), `no dev file staged: ${f}`);
-      for (const f of staged) if (/^(app|lib)\/.*\.js$/.test(f) || f === "app.js") ok(sgraph.has(f), `staged module is reachable from app.js: ${f}`);
+      const sClassic = new Set(sIndex.classic.map((u) => rel(stripQuery(u))));
+      for (const f of staged) if (/^(app|lib)\/.*\.js$/.test(f) || f === "app.js") ok(sgraph.has(f) || sClassic.has(f), `staged module is reachable from app.js (or is a classic script of index.html): ${f}`);
+      for (const f of staged) if (/\.css$/.test(f)) ok(sIndex.styles.some((u) => rel(stripQuery(u)) === f), `staged stylesheet is linked by index.html: ${f}`);
     }
   }
 } finally {

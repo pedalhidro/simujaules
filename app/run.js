@@ -35,6 +35,7 @@ import { addDensityPartial, createSlotMerger } from "../lib/pool-merge.js";
 import { maskRows, pairExcludeMask, pairFlowShare } from "../lib/pair-flow.js";
 import { packReachCount, reachDiffCount } from "../lib/reach.js";
 import { revealResult, syncMapLegend } from "./legend.js";
+import { creditsRefuse } from "./credits.js";
 
 // ------- Run -------
 runBtn.addEventListener("click", async () => {
@@ -1457,6 +1458,14 @@ runBtn.addEventListener("click", async () => {
     // URL is irrelevant for such a run, so don't require it either.
     state.cloud.mode = "browser";
     dispatchCompute(false);
+  } else if (creditsRefuse("credits.run_here")) {
+    // Public credits empty: no VM is started (it is what costs). The reason is
+    // on the status line, with where the same run still works — on this
+    // device (or a local server), picked in 2C. Reached by the example tour
+    // and by a share link too, when "cloud" is the remembered choice.
+    cancelActiveCompute();
+    runBtn.disabled = false;
+    progress.classList.remove("active");
   } else if (!backendUrl) {
     status.innerHTML = `<span style="color:#ff6b6b">${t("cloud.need_orch_url")}</span>`;
     cancelActiveCompute();
