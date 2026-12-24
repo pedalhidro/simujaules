@@ -2739,6 +2739,46 @@ async function groupPhone(browser, port, F) {
       await ctx.close();
     }
   }
+  {
+    // With the public credits at zero the red bar takes a third of the phone:
+    // the key and the result must still have the rest. (The pool host is
+    // aborted here; the balance comes from what "this browser last saw".)
+    const { ctx, page } = await freshPage(browser, port, "v.phone-empty", { device: { ...touch, viewport: { width: 393, height: 659 } }, firstVisit: true });
+    await ctx.addInitScript(() => localStorage.setItem("creditos-publicos-v1", JSON.stringify({ level: "empty", balance: 0, in: 5, pix: true, at: Date.now() })));
+    try {
+      await step("v.phone-example-with-credits-empty", async () => {
+        await loadApp(page, port);
+        await clickId(page, "welcome-try");
+        await page.waitForFunction(() => {
+          if (document.getElementById("status").querySelector('span[style*="ff6b6b"]')) return true;
+          return !document.getElementById("map-legend-src").hidden && !document.getElementById("progress").classList.contains("active");
+        }, null, { timeout: 180_000, polling: 100 });
+        await waitIdle(page);
+        const r = await page.evaluate(async () => {
+          const { state } = await import("./app/state.js");
+          const bar = document.querySelector(".creditos-bar").getBoundingClientRect();
+          const at = (lat, lng) => window.__smokeMap.latLngToContainerPoint([lat, lng]);
+          const b = state.demRect.getBounds();
+          return {
+            error: document.getElementById("status").querySelector('span[style*="ff6b6b"]')?.textContent || null,
+            ariquemesOff: document.getElementById("ex-ariquemes").disabled, bar: Math.round(bar.height),
+            covered: [...document.querySelectorAll("#map-legend-src button")].filter((x) => {
+              const q = x.getBoundingClientRect();
+              return document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2) !== x;
+            }).map((x) => x.textContent.trim()),
+            above: at(b.getSouth(), b.getWest()).y <= bar.top,
+          };
+        });
+        if (r.error) throw new Error("the example failed: " + r.error);
+        if (!r.ariquemesOff || !(r.bar > 0)) throw new Error("the credits did not count as empty: " + JSON.stringify(r));
+        if (r.covered.length) throw new Error("scenario buttons under something else: " + r.covered.join(", "));
+        if (!r.above) throw new Error("the terrain runs under the credits bar");
+        return { ariquemesOff: r.ariquemesOff };
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
   for (const [name, viewport] of [["phone-sideways", { width: 852, height: 393 }], ["tablet", { width: 1180, height: 820 }]]) {
     const { ctx, page } = await freshPage(browser, port, "v." + name, { device: { ...touch, viewport } });
     try {

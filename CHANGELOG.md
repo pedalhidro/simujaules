@@ -12,6 +12,15 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v103 — 2026-12-24
+
+> No celular, com o aviso dos créditos na tela, o terreno aparece inteiro acima
+> dele, e a legenda e os botões do mapa não se cobrem mais.
+
+`fitAboveSheet` (`app/guide.js`) counts the alert bar's height besides the
+sheet's, and the key drops its explanatory line while the bar shows
+(`body.credits-bar-on`). New e2e step `v.phone-example-with-credits-empty`.
+
 ## v102 — 2026-12-24
 
 > A ajuda dos créditos públicos diz que, com o saldo esgotado, o exemplo de
