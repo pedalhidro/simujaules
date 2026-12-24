@@ -49,8 +49,8 @@ for (const id of OFF_IDS) {
   note.className = "credits-note";
   note.hidden = true;
   const why = document.createElement("span");
-  why.dataset.i18n = "credits.empty";
-  why.textContent = t("credits.empty");
+  why.dataset.i18nHtml = "credits.empty"; // it carries a link
+  why.innerHTML = t("credits.empty");
   const go = document.createElement("button");
   go.type = "button";
   go.className = "credits-recharge";
@@ -75,7 +75,7 @@ function syncCreditsUi() {
   }
   for (const n of notes) n.hidden = !empty;
   // A refusal still on the status line would be stale once things are back.
-  if (!empty && tAll("credits.empty").some((s) => status.textContent.startsWith(s))) status.textContent = "";
+  if (!empty && tAll("credits.empty").some((s) => status.textContent.startsWith(s.replace(/<[^>]+>/g, "")))) status.textContent = "";
 }
 
 // The badge ("🪙 restam R$ 4,7543") lives under Calcular: in the sidebar's
