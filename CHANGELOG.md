@@ -12,6 +12,11 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v105 — 2026-12-24
+
+> Cada valor sugerido na janela do Pix diz para que serve, e o menor já soma
+> a dívida.
+
 ## v104 — 2026-12-24
 
 > O saldo dos créditos tem duas casas e pode ficar negativo. A janela do Pix

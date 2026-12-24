@@ -79,6 +79,7 @@
 .creditos-quick button[data-kind="month"] { background: #1b64be; color: #ffffff; }
 .creditos-quick button[data-kind="ten"] { background: #f5c518; color: #191919; }
 .creditos-quick button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--creditos-surface), 0 0 0 4px var(--creditos-ink); }
+.creditos-dialog .creditos-about { font-size: 12px; margin: 6px 0; }
 .creditos-dialog details { margin-top: 6px; }
 .creditos-dialog details > *:not(summary) { display: block; margin-top: 6px; }
 .creditos-dialog summary { cursor: pointer; font-size: 13px; color: var(--creditos-accent); font-weight: 600; }
