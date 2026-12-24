@@ -2710,13 +2710,19 @@ async function groupPhone(browser, port, F) {
       await step("v.phone-typing-stays-above-keyboard", async () => {
         await loadDem(page, F.dem);
         await page.evaluate(() => { for (const g of document.querySelectorAll("details.group")) g.open = true; window.__simuDrawer.open(); });
+        // This harness asks for reduced motion, where every property has a
+        // 0.01 ms transition: for one frame after opening, the sheet's body is
+        // still computed as hidden and focus() on a field in it does nothing.
+        await sheet();
+        await page.waitForFunction(() => getComputedStyle(document.querySelector("#panel .panel-body")).visibility === "visible", null, { timeout: STEP_TIMEOUT });
         const small = await smallFields(page);
         if (small.length) throw new Error("fields under 16 px: " + small.join(", "));
         const got = [];
         const open = await page.evaluate(() => [...document.querySelectorAll('#panel input[type="number"]')].filter((e) => e.checkVisibility()).map((e) => e.id));
         if (open.length < 5) throw new Error("fewer number fields in reach than expected: " + open);
         for (const id of [open[0], open[open.length - 1]]) { // the first and the very last of the panel
-          await page.evaluate((id) => { document.activeElement?.blur(); document.getElementById(id).focus(); }, id);
+          const focused = await page.evaluate((id) => { document.activeElement?.blur(); document.getElementById(id).focus(); return document.activeElement?.id; }, id);
+          if (focused !== id) throw new Error(`#${id} did not take the focus`);
           await page.waitForFunction((id) => {
             const r = document.getElementById(id).getBoundingClientRect();
             return r.top > 0 && r.bottom < window.innerHeight * 0.55; // the keyboard takes the lower ~45%

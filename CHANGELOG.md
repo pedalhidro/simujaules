@@ -12,6 +12,17 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v102 — 2026-12-24
+
+> A ajuda dos créditos públicos diz que, com o saldo esgotado, o exemplo de
+> Ariquemes também fica desligado. Os outros exemplos continuam. O link nesse
+> aviso ficou legível.
+
+Corrige o passo `v.phone-typing-stays-above-keyboard` do `e2e`, que falhava de
+vez em quando e segurou a publicação da v100 e da v101: com movimento
+reduzido, a folha ainda conta como escondida por um quadro depois de abrir, e o
+`focus()` do teste caía nesse quadro. O site não mudou por causa disso.
+
 ## v101 — 2026-12-24
 
 > O aviso e a janela dos créditos públicos dizem o que um Pix paga em cada
