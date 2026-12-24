@@ -74,6 +74,11 @@
 }
 .creditos-quick { display: flex; gap: 8px; }
 .creditos-quick button { flex: 1; font: inherit; font-weight: 600; min-height: 36px; border-radius: 8px; border: 1px solid var(--creditos-line); background: transparent; color: inherit; cursor: pointer; }
+.creditos-quick button[data-kind] { border-color: transparent; white-space: nowrap; }
+.creditos-quick button[data-kind="ever"] { background: #1e7b34; color: #ffffff; }
+.creditos-quick button[data-kind="month"] { background: #1b64be; color: #ffffff; }
+.creditos-quick button[data-kind="ten"] { background: #f5c518; color: #191919; }
+.creditos-quick button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--creditos-surface), 0 0 0 4px var(--creditos-ink); }
 .creditos-dialog details { margin-top: 6px; }
 .creditos-dialog details > *:not(summary) { display: block; margin-top: 6px; }
 .creditos-dialog summary { cursor: pointer; font-size: 13px; color: var(--creditos-accent); font-weight: 600; }
