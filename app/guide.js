@@ -344,14 +344,19 @@ function syncSheetHeight() {
 export function sheetHeightPx() {
   return isPhone() && panelEl ? Math.round(panelEl.getBoundingClientRect().height) : 0;
 }
-// Fit bounds in the part of the map the sheet does not cover.
+// Fit bounds in the part of the map that neither the sheet nor, while it
+// shows, the public-credits bar above it covers. On a very short screen the
+// bar may still overlap the terrain: 160 px are always left to fit in.
 export function fitAboveSheet(bounds, opts = {}) {
   const pad = opts.padding || [20, 20];
+  const sheet = sheetHeightPx();
+  const bar = isPhone() ? document.querySelector(".creditos-bar")?.offsetHeight || 0 : 0;
+  const covered = sheet + Math.max(0, Math.min(bar, map.getSize().y - sheet - 2 * pad[1] - 160));
   map.fitBounds(bounds, {
     ...opts,
     padding: undefined,
     paddingTopLeft: [pad[0], pad[1]],
-    paddingBottomRight: [pad[0], pad[1] + sheetHeightPx()],
+    paddingBottomRight: [pad[0], pad[1] + covered],
   });
 }
 // "Now tap the map": on a phone the sheet steps down to its handle so the

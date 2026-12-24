@@ -1261,6 +1261,7 @@
          (the badge in the sheet head and the notes in the panel still say it). */
       body .creditos-bar { --creditos-bottom: calc(var(--sheet-h, 52vh) + 8px); }
       body.sheet-full .creditos-bar { display: none; }
+      body.credits-bar-on .map-legend-tip { display: none; } /* the bar takes that room: with it the key would reach the map's buttons */
       body.credits-bar-on .map-legend { bottom: calc(var(--sheet-h, 52vh) + 16px + var(--credits-bar-h, 0px)); }
       body.credits-bar-on .welcome-card {
         max-height: calc(100vh - var(--sheet-h, 52vh) - 28px - var(--sat) - var(--credits-bar-h, 0px));
