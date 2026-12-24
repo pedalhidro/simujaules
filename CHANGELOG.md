@@ -12,6 +12,15 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v104 — 2026-12-24
+
+> O saldo dos créditos tem duas casas e pode ficar negativo. A janela do Pix
+> sugere novos valores, e todo Pix aparece nos agradecimentos.
+
+`lib/creditos.js` re-synced from `pedalhidro/atencao`. The balance is shown in
+cents, rounded down; in debt the badge says "saldo" and the dialog how much
+brings the pool back.
+
 ## v103 — 2026-12-24
 
 > No celular, com o aviso dos créditos na tela, o terreno aparece inteiro acima

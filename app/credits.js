@@ -78,7 +78,7 @@ function syncCreditsUi() {
   if (!empty && tAll("credits.empty").some((s) => status.textContent.startsWith(s.replace(/<[^>]+>/g, "")))) status.textContent = "";
 }
 
-// The badge ("🪙 restam R$ 4,7543") lives under Calcular: in the sidebar's
+// The badge ("🪙 restam R$ 4,75") lives under Calcular: in the sidebar's
 // pinned foot on a wide screen, in the sheet head on a phone. The widget
 // makes ONE button, so it moves between the two slots when the stylesheet
 // switches layouts. (The inline sheet controller, which moves
