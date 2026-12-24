@@ -12,6 +12,71 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v100 — 2026-12-24
+
+> **Dois exemplos prontos e um Simujaules melhor no iPhone.** O cartão de
+> boas-vindas agora abre São Paulo inteira a 30 m, com ruas, água, pontes e 100
+> pontos sorteados onde as pessoas moram, comparando com e sem as ruas até
+> 150 kJ; ou Ariquemes, em Rondônia, a partir do centro. Depois de uma
+> comparação, a legenda no mapa troca entre *ruas*, *livre* e *diferença*. No
+> celular: o painel acompanha o deslize do dedo, o campo em que se digita não
+> some atrás do teclado, a tela não apaga no meio do cálculo e, com o aparelho
+> deitado, o painel vai para o lado do mapa.
+
+**Exemplos** (`app/examples.js`, novo módulo entre `bundle` e `guide`). São
+Paulo são dois arquivos do próprio site: `examples/sampa-30m.tif` (4,1 MB; o
+terreno de 5 m em médias de 6 × 6, 2449 × 1459 células) e
+`examples/sampa-30m-setup.zip` (0,6 MB), um pacote comum sem resultado: ruas,
+água, pontes, os 100 pontos do censo e os ajustes. As mesmas ruas lidas ao vivo
+custam cerca de 67 MB dos créditos públicos, e as pontes outro tanto. A conta
+roda no aparelho, com o peso e a potência da pessoa. Como os arquivos são
+feitos: `examples/README.md`. Ariquemes é o FABDEM lido ao vivo (cerca de
+7 MB): caminho pago, recusado e desligado com a caixa vazia como os outros
+quatro. Os dois também estão em 1A.
+
+Os ajustes de um exemplo são *emprestados* (`lendControls` /
+`giveBackControls`, `app/panel.js`): não são gravados por cima dos salvos e
+voltam ao que eram quando outro terreno é aberto, menos os que a pessoa mudou.
+
+O pacote passa a guardar `params.refPopM`, a população por trás de um sorteio
+do censo: antes, um pacote reaberto perdia os alvos de 3B em pessoas. O texto
+de ruas vindas de um pacote sai no idioma da página. Baixar um terreno mostra
+o progresso.
+
+**Celular e tablet** (`app/touch.js`, novo; o resto é estilo):
+
+- Todo campo tem 16 px ou mais ao toque: a busca de endereço e as frases de 3B
+  tinham 14 e o Safari dava zoom na página. Os tamanhos de toque valem também
+  no iPad e no aparelho deitado, não só abaixo de 860 px.
+- Aparelho deitado (até 500 px de altura e 640 px ou mais de largura): barra
+  lateral em vez da folha. A condição está em três lugares, que mudam juntos:
+  as folhas de estilo, o controle da folha no `index.html` e `PHONE_LAYOUT` em
+  `app/dom.js`.
+- As áreas reservadas da tela (relógio, entalhe, barra de baixo) entram em tudo
+  que fica preso a uma borda. Aberto pela Tela de Início, o topo do site ficava
+  embaixo do relógio.
+- Digitar num campo abre a folha inteira e traz o campo para a parte de cima.
+  Teclado numérico nos campos de número, com vírgula onde cabe.
+- Um deslize rápido leva a folha à próxima parada.
+- A tela fica acesa enquanto algo calcula ou baixa (Wake Lock).
+- No iOS o orçamento de memória do cálculo é fixo em 0,9 GB
+  (`memBudgetBytes`): o Safari não informa a memória do aparelho e recarrega a
+  página que passa do limite.
+- Muitos pontos de referência num mapa pequeno viram bolinhas sem número; o
+  número volta ao aproximar.
+- Os seletores de arquivo que não são de terreno deixam de filtrar por
+  extensão: o iOS não conhece `.gpkg`, `.gpx` nem `.jsonld` e os mostrava
+  apagados. Os arquivos exportados ficam disponíveis por 60 s, porque o Safari
+  só os lê depois da confirmação.
+
+Verificado em Chromium com medidas de iPhone e iPad; não foi testado num Safari
+de verdade.
+
+O `test-app-shell.mjs` passa a conferir os hashes da CSP contra os scripts do
+`index.html` (o do bloco JSON-LD estava velho) e os arquivos de `examples/`. O
+`e2e` ganha os passos dos exemplos (grupo `u`) e o grupo `v`, das telas de
+toque. O `deploy.sh` publica `examples/`.
+
 ## v99 — 2026-12-23
 
 > **Créditos públicos.** O Simujaules passa a mostrar o saldo da caixa comum

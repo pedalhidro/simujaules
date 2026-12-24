@@ -274,7 +274,7 @@ function kpiDownload(name, text, type = "text/csv") {
   a.href = URL.createObjectURL(blob);
   a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 function kpiExportRefsCsv() {
   const kpi = state.kpi;

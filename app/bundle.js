@@ -243,6 +243,9 @@ function buildMetadata(result, withOutputs = true) {
     // refPoints carries the actual placed points so reload can re-stamp
     // the green markers exactly where they were.
     refPoints:     Array.isArray(state.refPoints) ? state.refPoints.slice() : [],
+    // The population a census placement stands for (null otherwise) — what
+    // 3B's "K people" are counted in.
+    refPopM:       state.refPopM,
   };
   const viz = {
     fieldColormap:  activeColormap,
@@ -521,7 +524,8 @@ export async function exportRenderedImages() {
     a.download = `simujoules-rendered-${slug}${ts}.zip`;
     document.body.appendChild(a);
     a.click();
-    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 100);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000); // Safari reads the blob only after the person confirms the download
     status.textContent =
       t("status.exported_layers", items.length, fmtNum(blob.size / 1024 / 1024, 1));
   } catch (err) {
@@ -670,12 +674,114 @@ export async function downloadBundle() {
     a.download = `simujoules-${slug}${ts}.zip`;
     document.body.appendChild(a);
     a.click();
-    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 100);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000); // Safari reads the blob only after the person confirms the download
     status.textContent = t("status.bundle_saved", fmtNum(blob.size / 1024 / 1024, 1));
   } catch (err) {
     console.error("[bundle] download failed:", err);
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.download_failed", escapeHtml(err.message))}</span>`;
   }
+}
+
+// A bundle archive (.zip bytes) → { md, bin }: the metadata and whatever
+// rasters / geometry it carries. Nothing is applied here.
+export async function readBundleArchive(buf) {
+  const bin = {}; // { energy: Float32Array, passes: Float64Array, ... }
+  if (typeof JSZip === "undefined") throw new Error("JSZip didn't load");
+  const zip = await JSZip.loadAsync(buf);
+  const mdEntry = zip.file("metadata.jsonld") || zip.file("metadata.json");
+  if (!mdEntry) throw new Error("No metadata.jsonld inside the archive.");
+  // Zip-bomb guard: JSZip's central-directory parse is cheap, but each
+  // .async() call below fully decompresses that entry into memory — zip
+  // compresses ~1000:1, so a crafted few-hundred-KB bundle could declare
+  // multi-GB members and OOM the tab before any H×W/length check further
+  // down ever runs. `_data.uncompressedSize` is JSZip-internal — guard
+  // with optional chaining so a JSZip upgrade degrades to no-cap rather
+  // than breaking legitimate imports.
+  const entrySize = (e) => e?._data?.uncompressedSize ?? 0;
+  const capEntry = (e, label, cap) => {
+    if (e && entrySize(e) > cap) {
+      throw new Error(`${label}: decompressed size exceeds the safety cap — refusing to load (corrupt or hostile bundle?).`);
+    }
+  };
+  const TEXT_CAP = 64 * 1024 * 1024; // 64 MiB — metadata.jsonld / each .geojson is plain text, never legitimately this big
+  capEntry(mdEntry, "metadata.jsonld", TEXT_CAP);
+  const md = JSON.parse(await mdEntry.async("string"));
+  // Raster cap: derive the expected cell count from the bundle's OWN
+  // declared dims (parsed above, before any raster .async() call) rather
+  // than whatever DEM happens to be loaded in this tab — a hostile
+  // bundle could otherwise just lie about md.dem.H/W to dodge a
+  // DEM-derived cap. A hard absolute ceiling bounds it even if it lies
+  // about its own dims too. The flagship DEM is ~135M cells (passes.tif
+  // ≈1.08 GB float64) — size generously above that, not from a small
+  // constant, or a legit huge bundle would get rejected.
+  const HARD_CELL_CEILING = 200e6; // generous headroom over the ~135M-cell flagship DEM
+  const bundleCells =
+    Number.isFinite(md?.dem?.H) && Number.isFinite(md?.dem?.W) ? md.dem.H * md.dem.W : null;
+  const cellCap = Math.min(bundleCells ?? (state.dem ? state.dem.H * state.dem.W : 50e6), HARD_CELL_CEILING);
+  const RASTER_CAP = cellCap * 8 + 65536; // float64/passes worst case + TIFF header overhead
+  // v3 bundles use GeoTIFFs for the rasters; v2 used raw little-endian
+  // .bin dumps. Try .tif first, fall back to .bin so old bundles still
+  // load after this change.
+  const eTif = zip.file("energy.tif"),  eBin = zip.file("energy.bin");
+  capEntry(eTif, "energy.tif", RASTER_CAP); capEntry(eBin, "energy.bin", RASTER_CAP);
+  if (eTif) {
+    bin.energy = await readRasterFromGeoTIFF(await eTif.async("arraybuffer"), "float32");
+  } else if (eBin) {
+    bin.energy = new Float32Array(await eBin.async("arraybuffer"));
+  }
+  const pTif = zip.file("passes.tif"),  pBin = zip.file("passes.bin");
+  capEntry(pTif, "passes.tif", RASTER_CAP); capEntry(pBin, "passes.bin", RASTER_CAP);
+  if (pTif) {
+    bin.passes = await readRasterFromGeoTIFF(await pTif.async("arraybuffer"), "float64");
+  } else if (pBin) {
+    bin.passes = new Float64Array(await pBin.async("arraybuffer"));
+  }
+  // Alternate-scenario rasters (compare view): unconstrained energy/passes +
+  // the saved difference field. Held on `bin` so the pending-DEM replay picks
+  // them up too; reconstructed onto state.lastResult.energyAlt/passesAlt below.
+  const euTif = zip.file("energy_unconstrained.tif");
+  capEntry(euTif, "energy_unconstrained.tif", RASTER_CAP);
+  if (euTif) bin.energyUnconstrained = await readRasterFromGeoTIFF(await euTif.async("arraybuffer"), "float32");
+  const edTif = zip.file("energy_difference.tif");
+  capEntry(edTif, "energy_difference.tif", RASTER_CAP);
+  if (edTif) bin.energyDifference = await readRasterFromGeoTIFF(await edTif.async("arraybuffer"), "float32");
+  const puTif = zip.file("passes_unconstrained.tif");
+  capEntry(puTif, "passes_unconstrained.tif", RASTER_CAP);
+  if (puTif) bin.passesUnconstrained = await readRasterFromGeoTIFF(await puTif.async("arraybuffer"), "float64");
+  const rcTif = zip.file("reach.tif");
+  capEntry(rcTif, "reach.tif", RASTER_CAP);
+  if (rcTif) bin.reachPct = await readRasterFromGeoTIFF(await rcTif.async("arraybuffer"), "float32");
+  const ruTif = zip.file("reach_unconstrained.tif");
+  capEntry(ruTif, "reach_unconstrained.tif", RASTER_CAP);
+  if (ruTif) bin.reachUnconstrainedPct = await readRasterFromGeoTIFF(await ruTif.async("arraybuffer"), "float32");
+  const nTif = zip.file("network.tif"), nBin = zip.file("network.bin");
+  capEntry(nTif, "network.tif", RASTER_CAP); capEntry(nBin, "network.bin", RASTER_CAP);
+  if (nTif) {
+    bin.network = await readRasterFromGeoTIFF(await nTif.async("arraybuffer"), "uint8");
+  } else if (nBin) {
+    bin.network = new Uint8Array(await nBin.async("arraybuffer"));
+  }
+  const iTif = zip.file("impassable.tif");
+  capEntry(iTif, "impassable.tif", RASTER_CAP);
+  if (iTif) bin.impassable = await readRasterFromGeoTIFF(await iTif.async("arraybuffer"), "uint8");
+  const brGeo = zip.file("bridges.geojson");
+  capEntry(brGeo, "bridges.geojson", TEXT_CAP);
+  if (brGeo) { try { bin.bridgesFC = JSON.parse(await brGeo.async("string")); } catch {} }
+  // Route/path vector geometry. These ride alongside the rasters and get
+  // re-rendered (converted back to cell indices) once a matching DEM is
+  // present — no recompute needed. Held in `bin` so the pending-bundle
+  // replay (loadDemFromArrayBuffer) picks them up too.
+  const rGeo = zip.file("routes.geojson");
+  capEntry(rGeo, "routes.geojson", TEXT_CAP);
+  if (rGeo) { try { bin.routesFC = JSON.parse(await rGeo.async("string")); } catch {} }
+  const pGeo = zip.file("path.geojson");
+  capEntry(pGeo, "path.geojson", TEXT_CAP);
+  if (pGeo) { try { bin.pathFC = JSON.parse(await pGeo.async("string")); } catch {} }
+  const paGeo = zip.file("path_alt.geojson");
+  capEntry(paGeo, "path_alt.geojson", TEXT_CAP);
+  if (paGeo) { try { bin.pathAltFC = JSON.parse(await paGeo.async("string")); } catch {} }
+  return { md, bin };
 }
 
 // Read a bundle (.zip with metadata.jsonld + arrays) or a bare .jsonld and
@@ -685,102 +791,9 @@ export async function downloadBundle() {
 export async function loadBundleFile(file) {
   try {
     let md;
-    let bin = {}; // { energy: Float32Array, passes: Float64Array, ... }
+    let bin = {};
     if (/\.zip$/i.test(file.name)) {
-      if (typeof JSZip === "undefined") throw new Error("JSZip didn't load");
-      const zip = await JSZip.loadAsync(await file.arrayBuffer());
-      const mdEntry = zip.file("metadata.jsonld") || zip.file("metadata.json");
-      if (!mdEntry) throw new Error("No metadata.jsonld inside the archive.");
-      // Zip-bomb guard: JSZip's central-directory parse is cheap, but each
-      // .async() call below fully decompresses that entry into memory — zip
-      // compresses ~1000:1, so a crafted few-hundred-KB bundle could declare
-      // multi-GB members and OOM the tab before any H×W/length check further
-      // down ever runs. `_data.uncompressedSize` is JSZip-internal — guard
-      // with optional chaining so a JSZip upgrade degrades to no-cap rather
-      // than breaking legitimate imports.
-      const entrySize = (e) => e?._data?.uncompressedSize ?? 0;
-      const capEntry = (e, label, cap) => {
-        if (e && entrySize(e) > cap) {
-          throw new Error(`${label}: decompressed size exceeds the safety cap — refusing to load (corrupt or hostile bundle?).`);
-        }
-      };
-      const TEXT_CAP = 64 * 1024 * 1024; // 64 MiB — metadata.jsonld / each .geojson is plain text, never legitimately this big
-      capEntry(mdEntry, "metadata.jsonld", TEXT_CAP);
-      md = JSON.parse(await mdEntry.async("string"));
-      // Raster cap: derive the expected cell count from the bundle's OWN
-      // declared dims (parsed above, before any raster .async() call) rather
-      // than whatever DEM happens to be loaded in this tab — a hostile
-      // bundle could otherwise just lie about md.dem.H/W to dodge a
-      // DEM-derived cap. A hard absolute ceiling bounds it even if it lies
-      // about its own dims too. The flagship DEM is ~135M cells (passes.tif
-      // ≈1.08 GB float64) — size generously above that, not from a small
-      // constant, or a legit huge bundle would get rejected.
-      const HARD_CELL_CEILING = 200e6; // generous headroom over the ~135M-cell flagship DEM
-      const bundleCells =
-        Number.isFinite(md?.dem?.H) && Number.isFinite(md?.dem?.W) ? md.dem.H * md.dem.W : null;
-      const cellCap = Math.min(bundleCells ?? (state.dem ? state.dem.H * state.dem.W : 50e6), HARD_CELL_CEILING);
-      const RASTER_CAP = cellCap * 8 + 65536; // float64/passes worst case + TIFF header overhead
-      // v3 bundles use GeoTIFFs for the rasters; v2 used raw little-endian
-      // .bin dumps. Try .tif first, fall back to .bin so old bundles still
-      // load after this change.
-      const eTif = zip.file("energy.tif"),  eBin = zip.file("energy.bin");
-      capEntry(eTif, "energy.tif", RASTER_CAP); capEntry(eBin, "energy.bin", RASTER_CAP);
-      if (eTif) {
-        bin.energy = await readRasterFromGeoTIFF(await eTif.async("arraybuffer"), "float32");
-      } else if (eBin) {
-        bin.energy = new Float32Array(await eBin.async("arraybuffer"));
-      }
-      const pTif = zip.file("passes.tif"),  pBin = zip.file("passes.bin");
-      capEntry(pTif, "passes.tif", RASTER_CAP); capEntry(pBin, "passes.bin", RASTER_CAP);
-      if (pTif) {
-        bin.passes = await readRasterFromGeoTIFF(await pTif.async("arraybuffer"), "float64");
-      } else if (pBin) {
-        bin.passes = new Float64Array(await pBin.async("arraybuffer"));
-      }
-      // Alternate-scenario rasters (compare view): unconstrained energy/passes +
-      // the saved difference field. Held on `bin` so the pending-DEM replay picks
-      // them up too; reconstructed onto state.lastResult.energyAlt/passesAlt below.
-      const euTif = zip.file("energy_unconstrained.tif");
-      capEntry(euTif, "energy_unconstrained.tif", RASTER_CAP);
-      if (euTif) bin.energyUnconstrained = await readRasterFromGeoTIFF(await euTif.async("arraybuffer"), "float32");
-      const edTif = zip.file("energy_difference.tif");
-      capEntry(edTif, "energy_difference.tif", RASTER_CAP);
-      if (edTif) bin.energyDifference = await readRasterFromGeoTIFF(await edTif.async("arraybuffer"), "float32");
-      const puTif = zip.file("passes_unconstrained.tif");
-      capEntry(puTif, "passes_unconstrained.tif", RASTER_CAP);
-      if (puTif) bin.passesUnconstrained = await readRasterFromGeoTIFF(await puTif.async("arraybuffer"), "float64");
-      const rcTif = zip.file("reach.tif");
-      capEntry(rcTif, "reach.tif", RASTER_CAP);
-      if (rcTif) bin.reachPct = await readRasterFromGeoTIFF(await rcTif.async("arraybuffer"), "float32");
-      const ruTif = zip.file("reach_unconstrained.tif");
-      capEntry(ruTif, "reach_unconstrained.tif", RASTER_CAP);
-      if (ruTif) bin.reachUnconstrainedPct = await readRasterFromGeoTIFF(await ruTif.async("arraybuffer"), "float32");
-      const nTif = zip.file("network.tif"), nBin = zip.file("network.bin");
-      capEntry(nTif, "network.tif", RASTER_CAP); capEntry(nBin, "network.bin", RASTER_CAP);
-      if (nTif) {
-        bin.network = await readRasterFromGeoTIFF(await nTif.async("arraybuffer"), "uint8");
-      } else if (nBin) {
-        bin.network = new Uint8Array(await nBin.async("arraybuffer"));
-      }
-      const iTif = zip.file("impassable.tif");
-      capEntry(iTif, "impassable.tif", RASTER_CAP);
-      if (iTif) bin.impassable = await readRasterFromGeoTIFF(await iTif.async("arraybuffer"), "uint8");
-      const brGeo = zip.file("bridges.geojson");
-      capEntry(brGeo, "bridges.geojson", TEXT_CAP);
-      if (brGeo) { try { bin.bridgesFC = JSON.parse(await brGeo.async("string")); } catch {} }
-      // Route/path vector geometry. These ride alongside the rasters and get
-      // re-rendered (converted back to cell indices) once a matching DEM is
-      // present — no recompute needed. Held in `bin` so the pending-bundle
-      // replay (loadDemFromArrayBuffer) picks them up too.
-      const rGeo = zip.file("routes.geojson");
-      capEntry(rGeo, "routes.geojson", TEXT_CAP);
-      if (rGeo) { try { bin.routesFC = JSON.parse(await rGeo.async("string")); } catch {} }
-      const pGeo = zip.file("path.geojson");
-      capEntry(pGeo, "path.geojson", TEXT_CAP);
-      if (pGeo) { try { bin.pathFC = JSON.parse(await pGeo.async("string")); } catch {} }
-      const paGeo = zip.file("path_alt.geojson");
-      capEntry(paGeo, "path_alt.geojson", TEXT_CAP);
-      if (paGeo) { try { bin.pathAltFC = JSON.parse(await paGeo.async("string")); } catch {} }
+      ({ md, bin } = await readBundleArchive(await file.arrayBuffer()));
     } else if (/\.jsonld?$|\.json$/i.test(file.name)) {
       md = JSON.parse(await file.text());
     } else {
@@ -1017,6 +1030,10 @@ export function applyMetadataToUI(md, bin = {}) {
     for (const rc of p.refPoints) {
       if (Array.isArray(rc) && rc.length >= 2) addRefPoint([rc[0] | 0, rc[1] | 0]);
     }
+    // After the loop: addRefPoint voids it. Only for the very set it was
+    // drawn with — a trimmed or partly blocked one no longer stands for it.
+    if (Number.isFinite(p.refPopM) && p.refPopM > 0 &&
+        state.refPoints.length === p.refPoints.length) state.refPopM = p.refPopM;
     syncRefDisplay();
     refHistorySettle();
   }
@@ -1033,11 +1050,14 @@ export function applyMetadataToUI(md, bin = {}) {
       state.networkFeatureCount = net.featureCount || 0;
       const meta = document.getElementById("vec-meta");
       if (meta) {
-        // srsId / featureCount come from the bundle's metadata.jsonld, which a
-        // shared/crafted bundle controls — escape before innerHTML (stored XSS).
-        meta.innerHTML =
-          `Restored from bundle: <span class="v">${escapeHtml(String(state.networkFeatureCount))}</span> ` +
-          `features (SRS ${escapeHtml(String(state.networkSrsId ?? "?"))}).`;
+        // featureCount comes from the bundle's metadata.jsonld, which a
+        // shared/crafted bundle controls: numbers only (stored XSS).
+        const count = Number(state.networkFeatureCount) || 0;
+        let cells = 0;
+        for (let i = 0; i < N; i++) if (bin.network[i]) cells++;
+        meta.innerHTML = `${t(net.source === "osm" ? "net.src_osm" : "net.src_bundle")} · ` +
+          t("status.net_meta_drawn", fmtNum(count), fmtNum(cells), fmtNum(100 * cells / N, 1));
+        meta.removeAttribute("data-i18n");
       }
     } else {
       console.warn(

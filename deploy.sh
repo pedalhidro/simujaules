@@ -96,6 +96,11 @@ elif [[ -z "${DEPLOY_STAGE_ONLY:-}" ]]; then
   exit 1
 fi
 
+# The welcome card's São Paulo example (app/examples.js): the terrain and its
+# setup, both committed. The scripts that build them stay in the repo.
+mkdir -p "$STAGE/examples"
+cp examples/*.tif examples/*.zip "$STAGE/examples/"
+
 # JSON-LD vocab document referenced by SIMU_CONTEXT["@vocab"] — bundles point
 # at this URL, so it has to be present at every deploy or @vocab 404s.
 mkdir -p "$STAGE/vocab"
@@ -236,7 +241,7 @@ fi
 #    every earlier deploy explains the "census .fgb 404" reports). So:
 #      - top-level files: a NON-recursive rsync of the stage root — its delete
 #        candidates are top-level objects only; prefixes are out of scope.
-#      - dem/ icons/ vocab/ app/ lib/: per-directory recursive rsyncs —
+#      - dem/ examples/ icons/ vocab/ app/ lib/: per-directory recursive rsyncs —
 #        deletes are scoped inside each directory.
 #      - modelo/: the "/modelo/" directory-index ALIAS OBJECT (an object
 #        literally named "modelo/", step 4b) makes "gs://…/modelo/" ambiguous
@@ -262,7 +267,7 @@ fi
 #    the previous version fully in place.
 echo ">> Uploading to $BUCKET …"
 : > "$RSYNC_LOG"
-SYNC_DIRS="dem icons vocab app lib"
+SYNC_DIRS="dem examples icons vocab app lib"
 sync_dir() { # sync_dir <dir> [extra rsync flags…]
   local d="$1"; shift
   gcloud storage rsync -r --checksums-only "$@" \

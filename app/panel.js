@@ -186,12 +186,53 @@ const COMPUTE_SOURCE_KEY = "compute-source";
 // and applyConfig's persist:false (bundle) path so they can't drift apart.
 const CONNECTION_PERSIST_IDS = ["backend-url", "orchestrator-url", "cloud-keep-warm", "cloud-machine", "cloud-no-fallback"];
 
+// ---- Controls lent to a ready-made example (app/examples.js) ----------------
+// An example sets part of the panel (its energy limit, 100 census points, the
+// comparison…). Those are the EXAMPLE's choices, not the person's: they are
+// not written over the saved parameters, and they go back to what they were
+// when another terrain is loaded. A control the person changes afterwards is
+// theirs — it no longer holds the example's value, so it is saved and kept.
+const lent = new Map(); // control id → { before, during }
+let lending = false;
+const controlValue = (el) => (el.type === "checkbox" ? !!el.checked : el.value);
+
+export async function lendControls(ids, apply) {
+  const before = new Map();
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el) before.set(id, controlValue(el));
+  }
+  lending = true;
+  try { await apply(); } finally {
+    lending = false;
+    for (const [id, was] of before) {
+      const now = controlValue(document.getElementById(id));
+      if (now !== was) lent.set(id, { before: was, during: now });
+    }
+  }
+}
+
+export function giveBackControls() {
+  const back = [...lent];
+  lent.clear();
+  for (const [id, { before, during }] of back) {
+    const el = document.getElementById(id);
+    if (!el || controlValue(el) !== during) continue;
+    if (el.type === "checkbox") el.checked = before; else el.value = before;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+}
+
 function savePersistedParams() {
+  if (lending) return;
   const out = {};
   for (const id of PERSIST_IDS) {
     const el = document.getElementById(id);
     if (!el) continue;
-    out[id] = el.type === "checkbox" ? !!el.checked : el.value;
+    out[id] = controlValue(el);
+    const l = lent.get(id);
+    if (l && l.during === out[id]) out[id] = l.before;
   }
   // The compute-source radiogroup persists as its checked value (not by id).
   out[COMPUTE_SOURCE_KEY] = computeMode();
@@ -304,6 +345,7 @@ export function collectConfig(opts = {}) {
 // language / params / layer order / max-workers on disk.
 export function applyConfig(cfg, opts = {}) {
   if (!cfg || typeof cfg !== "object") return false;
+  lent.clear(); // the config decides every control now, whoever set it before
   const persist = opts.persist !== false;
   const params = (cfg.params && typeof cfg.params === "object") ? cfg.params : cfg;
   for (const id of PERSIST_IDS) {
@@ -370,7 +412,7 @@ export function setupConfigButtons() {
     a.href = URL.createObjectURL(blob);
     a.download = "simujoules-config.json";
     document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   });
   document.getElementById("config-import-btn")?.addEventListener("click", () => {
     document.getElementById("config-file")?.click();

@@ -69,8 +69,8 @@
   <meta http-equiv="Content-Security-Policy" content="
     default-src 'self';
     script-src 'self' https://unpkg.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com 'wasm-unsafe-eval'
-      'sha256-Zummr8wLfJ3XxdgpKBzuhAKVQKIcBLTZ/vDz4TDv2lg='
-      'sha256-3Ncpey8Q1Duv9sf5yFIhb5GwCoZh8vQzW1RBGG4MnrI='
+      'sha256-JKp7QZ7SNYT/vp4QLk/4AKSHGIcatBZK30nLbpbR5ks='
+      'sha256-VIlNqj2qnU6elviyYIcaLq9TLTKCGCwha+auBVGWfzE='
       'sha256-xRKHkuCIqaZQ8tc4K6yAEK0CmbWBBJSpZvmHKcRdVIU='
       'sha256-xChjLER4dCiBiSng0gVHR06gT1nCUkmOsZ/ajs/SZcg=';
     style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com;
@@ -189,6 +189,16 @@
       --fs-s: 13px;
       --fs-m: 14px;
       --fs-l: 16px;
+      /* The parts of the screen iPhone keeps for itself (status bar, notch,
+         home indicator): not zero in landscape, and at the TOP when the site is
+         opened from the Home Screen (viewport-fit=cover + black-translucent).
+         Every control pinned to an edge adds the one on its side. */
+      --sat: env(safe-area-inset-top, 0px);
+      --sar: env(safe-area-inset-right, 0px);
+      --sab: env(safe-area-inset-bottom, 0px);
+      --sal: env(safe-area-inset-left, 0px);
+      /* The docked sidebar's whole width. */
+      --sidebar-w: calc(var(--sidebar-cols, 1) * 320px + var(--sal));
       --ok: #3fb56a;
       --warn: #ffb86b;
       --bad: #ff6b6b;
@@ -196,13 +206,19 @@
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; height: 100%; font-family: var(--font-text); background: var(--bg); color: var(--text); }
     button, input, select, textarea { font-family: inherit; }
+    /* A tap is a tap: no grey flash, no wait for a second one, no text
+       selection or link preview when a finger rests on a control or the map. */
+    html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+    button, summary, label, select, input { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+    button, summary, .check-row, .leaflet-container, .map-legend { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+    @media (hover: none) { button:active:not(:disabled), summary:active { filter: brightness(1.25); } }
     /* Use 100dvh (dynamic viewport) where supported so the layout doesn't
        jump under the iOS Safari URL bar. Falls back to 100vh elsewhere. */
-    #app { display: grid; grid-template-columns: calc(var(--sidebar-cols, 1) * 320px) 1fr; height: 100vh; height: 100dvh; }
+    #app { display: grid; grid-template-columns: var(--sidebar-w) 1fr; height: 100vh; height: 100dvh; }
     #panel {
       background: var(--panel);
       border-right: 1px solid var(--border);
-      padding: 10px 12px;
+      padding: 10px 12px calc(10px + var(--sab)) calc(12px + var(--sal));
       /* Vertical scroll only. The columns NEVER scroll horizontally:
          fitPanelColumns() (JS) sizes .panel-cols's height so all content fits
          in N columns, so column-fill:auto can never spill into an (N+1)th. */
@@ -231,7 +247,7 @@
     .panel-cols .group { break-inside: avoid; }
     #sidebar-resizer {
       position: fixed; top: 0; bottom: 0;
-      left: calc(var(--sidebar-cols, 1) * 320px - 3px);
+      left: calc(var(--sidebar-w) - 3px);
       width: 6px; cursor: col-resize; z-index: 905;
       background: transparent; transition: background 0.12s ease;
     }
@@ -257,8 +273,8 @@
       position: fixed;
       /* Desktop: top-right, BETWEEN the locate (top:8) and layer-control
          (top:104) buttons. Mobile overrides this to a bottom corner. */
-      top: 56px;
-      right: 8px;
+      top: calc(56px + var(--sat));
+      right: calc(8px + var(--sar));
       left: auto;
       /* Strictly above the panel (z-index 900) so the user can tap the
          hamburger to close the drawer once it's open. Same DOM position
@@ -296,8 +312,8 @@
        on file:// — geolocation isn't available there anyway. */
     .locate-button {
       position: fixed;
-      top: 8px;
-      right: 8px;
+      top: calc(8px + var(--sat));
+      right: calc(8px + var(--sar));
       /* Above panel (900) and Leaflet controls (800), below the help
          modal (1000). Same level as drawer-toggle so neither obscures
          the other on mobile. */
@@ -316,18 +332,18 @@
       box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
       cursor: pointer;
     }
-    .locate-button:hover { color: var(--accent-2); border-color: var(--accent-2); }
+    @media (hover: hover) { .locate-button:hover { color: var(--accent-2); border-color: var(--accent-2); } }
     .locate-button:disabled { opacity: 0.5; cursor: progress; }
     /* On-map layer-control button — third in the top-right stack (locate :8,
        hamburger :56, layer-control :104). */
     .layer-ctrl-button {
-      position: fixed; top: 104px; right: 8px; z-index: 950; pointer-events: auto;
+      position: fixed; top: calc(104px + var(--sat)); right: calc(8px + var(--sar)); z-index: 950; pointer-events: auto;
       width: 40px; height: 40px; padding: 0; display: flex; align-items: center;
       justify-content: center; background: var(--panel); color: var(--text);
       border: 1px solid var(--border); border-radius: 6px;
       box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3); cursor: pointer; font-size: 18px;
     }
-    .layer-ctrl-button:hover { color: var(--accent-2); border-color: var(--accent-2); }
+    @media (hover: hover) { .layer-ctrl-button:hover { color: var(--accent-2); border-color: var(--accent-2); } }
     /* Active (modal open): clearly highlight the toggle(s). */
     .layer-ctrl-button.active { color: #0d0f12; background: var(--accent-2); border-color: var(--accent-2); }
     #layer-ctrl-open.active { color: var(--accent-2); border-color: var(--accent-2); box-shadow: inset 0 0 0 1px var(--accent-2); }
@@ -352,7 +368,7 @@
       background: #fff; color: #333;
       font-size: 15px; cursor: pointer; padding: 0; border: none;
     }
-    .leaflet-control-container .geo-search-btn:hover { background: #f4f4f4; }
+    @media (hover: hover) { .leaflet-control-container .geo-search-btn:hover { background: #f4f4f4; } }
     .leaflet-control-container .geo-search-btn[aria-pressed="true"] { background: #d8ecff; }
     /* Painel de resultados: fixed, ancorado ao botão por
        positionGeoSearchPanel() (os botões do app já são fixed — casa com o
@@ -385,7 +401,7 @@
       display: flex; flex-direction: column; gap: 1px;
       padding: 5px 8px; border-radius: 4px; cursor: pointer;
     }
-    #geo-search-results li:hover,
+    @media (hover: hover) { #geo-search-results li:hover { background: rgba(76, 201, 240, 0.18); } }
     #geo-search-results li.is-active { background: rgba(76, 201, 240, 0.18); }
     .geo-search-label { font-weight: 600; }
     .geo-search-detail { color: var(--muted); font-size: var(--fs-s); }
@@ -404,7 +420,7 @@
       font-size: 16px; line-height: 1; cursor: pointer; padding: 0; border: none;
     }
     .leaflet-control-container .ref-history-bar button + button { border-top: 1px solid #ccc; }
-    .leaflet-control-container .ref-history-bar button:hover:not([disabled]) { background: #f4f4f4; }
+    @media (hover: hover) { .leaflet-control-container .ref-history-bar button:hover:not([disabled]) { background: #f4f4f4; } }
     .leaflet-control-container .ref-history-bar button[disabled] { color: #bbb; cursor: default; }
 
     h1 {
@@ -476,6 +492,7 @@
     #app.panel-collapsed { grid-template-columns: 1fr; }
     #app.panel-collapsed > #panel { display: none; }
     #app.panel-collapsed #sidebar-resizer { display: none; }
+    #app.panel-collapsed .leaflet-left { left: var(--sal); }
     /* Collapsible groups (native <details>). The <summary> replaces the old
        <h2> and carries a rotating caret + the status colour bar. */
     details.group > summary {
@@ -576,7 +593,7 @@
     #status { font-size: var(--fs-m); line-height: 1.35; color: var(--muted); margin-top: 5px; min-height: 1.3em; }
     /* Floating compute-feedback pill (progress + status) over the map. */
     #status-float {
-      position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+      position: fixed; left: 50%; bottom: calc(14px + var(--sab)); transform: translateX(-50%);
       z-index: 906; max-width: min(620px, 92vw); width: max-content; min-width: 160px;
       background: var(--panel); color: var(--text);
       border: 1px solid var(--border); border-radius: 8px;
@@ -594,7 +611,7 @@
       background: transparent; border: none; color: var(--muted);
       font-size: 18px; line-height: 1; cursor: pointer; border-radius: 4px;
     }
-    .status-float-close:hover { color: var(--text); background: var(--border); }
+    @media (hover: hover) { .status-float-close:hover { color: var(--text); background: var(--border); } }
     .legend { margin-top: 5px; }
     .swatch {
       display: block;
@@ -618,6 +635,9 @@
     .meta { font-size: var(--fs-s); color: var(--muted); margin-top: 5px; line-height: 1.45; }
     .meta .v { color: var(--text); font-family: var(--font-mono); }
     .leaflet-container { background: #0a0c10; }
+    .leaflet-top { top: var(--sat); }
+    .leaflet-right { right: var(--sar); }
+    .leaflet-bottom { bottom: var(--sab); }
     /* 3C.c is waiting for a tap that sets its fixed point. */
     .leaflet-container.picking-point,
     .leaflet-container.picking-point .leaflet-interactive { cursor: crosshair; }
@@ -656,17 +676,17 @@
       background: transparent;
       cursor: pointer;
     }
-    .ex-link:hover {
+    @media (hover: hover) { .ex-link:hover {
       border-color: var(--accent-2);
       color: var(--accent-2);
-    }
+    } }
     .ex-tag {
       flex: none;
       font-size: var(--fs-s);
       color: var(--muted);
       font-family: var(--font-mono);
     }
-    .ex-link:hover .ex-tag { color: var(--accent-2); }
+    @media (hover: hover) { .ex-link:hover .ex-tag { color: var(--accent-2); } }
     .layer-block {
       border-top: 1px solid var(--border);
       padding-top: 5px;
@@ -724,10 +744,10 @@
       cursor: pointer;
       text-transform: uppercase;
     }
-    .engine-tag:hover:not(:disabled) {
+    @media (hover: hover) { .engine-tag:hover:not(:disabled) {
       color: var(--accent-2);
       border-color: var(--accent-2);
-    }
+    } }
     .engine-tag:disabled {
       cursor: not-allowed;
       opacity: 0.5;
@@ -752,10 +772,10 @@
       vertical-align: middle;
       line-height: 1;
     }
-    .help-button:hover {
+    @media (hover: hover) { .help-button:hover {
       border-color: var(--accent-2);
       color: var(--accent-2);
-    }
+    } }
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -797,7 +817,7 @@
       transition: background 0.12s ease; touch-action: none;
     }
     #layer-modal-resizer:hover, #layer-modal-resizer.dragging { background: var(--accent-2); opacity: 0.45; }
-    @media (max-width: 860px) {
+    @media (max-width: 860px) and (min-height: 501px), (max-width: 639px) {
       #layer-modal-resizer { display: none; }
       #layer-order-modal > .modal { width: min(320px, calc(100vw - 16px)); }
       #layer-modal-cols { column-count: 1; }
@@ -830,7 +850,7 @@
       padding: 4px 8px;
       border-radius: 4px;
     }
-    .modal-close:hover { color: var(--text); background: var(--border); }
+    @media (hover: hover) { .modal-close:hover { color: var(--text); background: var(--border); } }
     .modal-pages {
       display: grid;
       /* minmax(0, …): a plain 1fr track cannot shrink below its content's
@@ -859,7 +879,7 @@
     details.help-topic > summary::-webkit-details-marker { display: none; }
     details.help-topic > summary::before { content: "+"; font-family: var(--font-mono); color: var(--accent-2); width: 1ch; flex: none; }
     details.help-topic[open] > summary::before { content: "–"; }
-    details.help-topic > summary:hover { color: var(--accent-2); }
+    @media (hover: hover) { details.help-topic > summary:hover { color: var(--accent-2); } }
     details.help-topic > :last-child { margin-bottom: 12px; }
     .modal-page h3 {
       margin: 0 0 8px;
@@ -921,8 +941,8 @@
     /* Calcular pinned to the foot of the sidebar, with the line that says why
        it is locked (or how long the run should take). */
     #run-slot {
-      position: sticky; bottom: -10px; z-index: 6;
-      margin: 8px -12px -10px; padding: 8px 12px 10px;
+      position: sticky; bottom: calc(-10px - var(--sab)); z-index: 6;
+      margin: 8px -12px calc(-10px - var(--sab)); padding: 8px 12px calc(10px + var(--sab));
       background: var(--panel); border-top: 1px solid var(--border);
     }
     #run-slot #run { max-width: 296px; }
@@ -1008,9 +1028,10 @@
     /* First-visit card, over the map. */
     .welcome-card {
       position: fixed; z-index: 1200;
-      left: calc(var(--sidebar-cols, 1) * 320px + (100vw - var(--sidebar-cols, 1) * 320px) / 2);
+      left: calc(var(--sidebar-w) + (100vw - var(--sidebar-w)) / 2);
       top: 50%; transform: translate(-50%, -50%);
-      width: min(400px, calc(100vw - var(--sidebar-cols, 1) * 320px - 32px));
+      width: min(400px, calc(100vw - var(--sidebar-w) - 32px));
+      max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto;
       background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
       box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6); padding: 18px 18px 14px;
     }
@@ -1021,11 +1042,13 @@
       display: flex; align-items: center; justify-content: center; gap: 4px 8px; flex-wrap: wrap;
       min-height: 48px; margin-bottom: 8px; font-size: var(--fs-l);
     }
-    .welcome-primary .ex-tag { color: inherit; opacity: 0.8; font-weight: 400; }
+    .welcome-primary .ex-tag { color: inherit; opacity: 0.85; font-weight: 400; }
+    .welcome-card button .ex-tag { flex: 0 1 100%; white-space: normal; font-family: var(--font-text); line-height: 1.3; }
+    .welcome-second { display: flex; align-items: center; justify-content: center; gap: 2px 8px; flex-wrap: wrap; min-height: 48px; margin-bottom: 8px; }
     .welcome-card .welcome-foot { margin: 10px 0 0; font-size: var(--fs-s); color: var(--muted); }
     /* What the colours mean, on the map itself. */
     .map-legend {
-      position: fixed; z-index: 904; right: 12px; bottom: 26px; width: 220px;
+      position: fixed; z-index: 904; right: calc(12px + var(--sar)); bottom: calc(26px + var(--sab)); width: 220px;
       padding: 8px 10px; border-radius: 8px;
       background: rgba(26, 29, 35, 0.93); border: 1px solid var(--border);
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
@@ -1037,6 +1060,19 @@
     .map-legend-ticks { display: flex; justify-content: space-between; margin-top: 3px; font-family: var(--font-mono); }
     .map-legend-read { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--border); font-family: var(--font-mono); }
     .map-legend-read:empty { display: none; }
+    /* After a comparison: which of the three pictures is on the map — the same
+       choice as 3D's "Cenário exibido", one tap away. */
+    .map-legend-src { display: flex; gap: 4px; margin: 0 0 7px; pointer-events: auto; }
+    .map-legend-src[hidden] { display: none; }
+    .map-legend-src button {
+      flex: 1 1 auto; width: auto; margin: 0; padding: 4px 6px; min-height: 28px; position: relative;
+      background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+      font-family: var(--font-text); font-size: var(--fs-s); font-weight: 500; line-height: 1.15;
+    }
+    .map-legend-src button[aria-pressed="true"] { background: var(--accent-2); border-color: var(--accent-2); color: #0d0f12; }
+    /* Many reference points on a small map: dots, their numbers once there is
+       room for them (app/points.js syncRefDensity). */
+    .refs-compact .ref-marker > div { transform: scale(0.55); color: transparent !important; }
     .map-legend-tip { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--text); }
     .legend-cap { margin-top: 3px; }
     /* Help: the short version first, the reference folded by topic. */
@@ -1073,7 +1109,7 @@
       font: inherit; font-weight: 600; color: var(--accent-2); text-decoration: underline; cursor: pointer;
     }
     body.credits-empty #cs-cloud:disabled + span { opacity: 0.5; }
-    @media (min-width: 861px) {
+    @media (min-width: 861px), (min-width: 640px) and (max-height: 500px) {
       /* The alert bar. The widget puts it at the bottom centre of the WINDOW,
          16 px up: exactly where the status pill is (#status-float, 14 px).
          Here it sits above the pill — 100 px up, which clears three lines of
@@ -1085,7 +1121,7 @@
          text takes the room the buttons leave and wraps inside it; where even
          that is too narrow, the buttons go under the text. */
       body .creditos-bar {
-        --credits-map-left: calc(var(--sidebar-cols, 1) * 320px);
+        --credits-map-left: var(--sidebar-w);
         --creditos-bottom: calc(max(100px, var(--credits-status-h, 0px) + 24px) + env(safe-area-inset-bottom, 0px));
         left: calc((var(--credits-map-left) + 100vw - 232px) / 2);
         max-width: max(260px, calc(100vw - var(--credits-map-left) - 256px));
@@ -1094,12 +1130,17 @@
       body .creditos-bar .creditos-text { flex: 1 1 0%; min-width: 196px; }
       #app.panel-collapsed ~ .creditos-bar { --credits-map-left: 0px; }
     }
+    /* The phone layout (bottom sheet) is for screens taller than wide; a phone
+       held sideways (≤ 500 px tall, ≥ 640 px wide) gets the sidebar instead —
+       a sheet there would leave a slit of map. The same condition is
+       PHONE_LAYOUT in app/dom.js and in the inline sheet controller below:
+       change the three together. */
     /* ==== Phone rules ====================================================
        These two blocks sit AFTER the base rules on purpose: they have the
        same specificity as the rules they override, so source order decides.
        (Until v91 they came first and every size below lost to the base
        rule that followed — inputs rendered at 12 px, labels at 11.) */
-    @media (max-width: 860px) {
+    @media (max-width: 860px) and (min-height: 501px), (max-width: 639px) {
       /* Single-column grid on mobile. CRITICAL: position:fixed removes
          #panel from grid auto-placement, so if we kept two columns the
          remaining child (#map) would auto-place into column 1 (0 px wide)
@@ -1157,21 +1198,24 @@
         -webkit-overflow-scrolling: touch;
         padding-top: 4px;
       }
+      /* Typing (app/touch.js): the keyboard covers the sheet's lower half, so
+         the last fields need room to scroll up above it. */
+      body.typing .panel-body { padding-bottom: 50vh; }
       /* In peek only the head shows — keep the body from painting a sliver. */
       #panel.sheet-peek .panel-body { visibility: hidden; }
 
       /* Top-right stack without the hamburger: locate (8) / layers (56). */
-      .locate-button { top: 8px; right: 8px; bottom: auto; }
-      .layer-ctrl-button { top: 56px; right: 8px; bottom: auto; }
-      #layer-order-modal { top: 104px; }
-      #layer-order-modal > .modal { max-height: calc(100vh - 116px); max-height: calc(100dvh - 116px); }
+      .locate-button { bottom: auto; }
+      .layer-ctrl-button { top: calc(58px + var(--sat)); bottom: auto; }
+      #layer-order-modal { top: calc(108px + var(--sat)); }
+      #layer-order-modal > .modal { max-height: calc(100vh - 120px - var(--sat)); max-height: calc(100dvh - 120px - var(--sat)); }
       /* Compute feedback pill: TOP centre (the sheet owns the bottom edge),
          narrow enough to clear the 🔍 (left) and locate (right) buttons. */
       /* `body #status-float` out-specifies the base rule further down (which
          sets bottom:14px) — same-specificity would lose on source order. */
       body #status-float {
-        top: 8px; bottom: auto;
-        max-width: calc(100vw - 120px);
+        top: calc(8px + var(--sat)); bottom: auto;
+        max-width: calc(100vw - 124px);
       }
       /* Sheet at full height: the map is covered, so its floating controls
          (locate / layers / 🔍 + ↶↷ column) step aside; the 56 px strip the
@@ -1182,13 +1226,69 @@
          natural gesture; 🔍 and ↶↷ keep the top-left column. */
       .leaflet-control-zoom { display: none; }
 
+      h1 { font-size: 15px; }
+      .group { padding: 8px 10px; }
+
+      /* ---- v92 on the phone ------------------------------------------------ */
+      #run-slot { display: none; } /* Calcular lives in the sheet head here */
+      .sheet-result {
+        display: block; margin-top: 6px; text-align: center;
+        font-family: var(--font-mono); font-size: 15px; font-weight: 600; color: var(--text);
+      }
+      .sheet-result[hidden] { display: none; }
+      .step { min-height: 44px; font-size: 14px; }
+      details.tech > summary { padding-block: 14px; }
+      .welcome-card {
+        left: 50%; top: calc(10px + var(--sat)); transform: translateX(-50%);
+        width: calc(100vw - 20px);
+        max-height: calc(100vh - var(--sheet-h, 52vh) - 20px - var(--sat));
+        max-height: calc(100dvh - var(--sheet-h, 52vh) - 20px - var(--sat));
+        overflow-y: auto;
+      }
+      .map-legend { right: 8px; bottom: calc(var(--sheet-h, 52vh) + 8px); width: 172px; }
+      body.sheet-full .map-legend, body.sheet-full .welcome-card { display: none; }
+      body:has(#panel.sheet-half) .map-legend-tip { display: none; } /* half the map is left: the key alone fits */
+
+      /* ---- Public credits on the phone -------------------------------------
+         The alert bar sits just above the sheet (--sheet-h is the sheet's
+         whole height, safe-area padding included). The key on the map goes
+         above the bar and the welcome card stops short of it
+         (--credits-bar-h: the bar's height, kept by app/credits.js). With the
+         sheet at full height the map is covered and the 56 px strip left at
+         the top belongs to the status pill: the bar steps aside like the key
+         (the badge in the sheet head and the notes in the panel still say it). */
+      body .creditos-bar { --creditos-bottom: calc(var(--sheet-h, 52vh) + 8px); }
+      body.sheet-full .creditos-bar { display: none; }
+      body.credits-bar-on .map-legend { bottom: calc(var(--sheet-h, 52vh) + 16px + var(--credits-bar-h, 0px)); }
+      body.credits-bar-on .welcome-card {
+        max-height: calc(100vh - var(--sheet-h, 52vh) - 28px - var(--sat) - var(--credits-bar-h, 0px));
+        max-height: calc(100dvh - var(--sheet-h, 52vh) - 28px - var(--sat) - var(--credits-bar-h, 0px));
+      }
+      /* The badge: one centred line under Calcular's note, in the sheet head
+         (visible at peek too); small look, 44 px target. */
+      #credits-badge-sheet { text-align: center; }
+      #credits-badge-sheet button.creditos-badge { margin-top: 4px; font-size: var(--fs-s); }
+      #credits-badge-sheet button.creditos-badge::after { content: ""; position: absolute; inset: -12px -8px; }
+      .credits-note { font-size: var(--fs-m); }
+      button.credits-recharge { font-size: inherit; }
+      button.credits-recharge::after { content: ""; position: absolute; inset: -14px -8px; }
+      /* Touch targets: the widget's own controls are 36–42 px; here every
+         one is 44 (this site's rule), in the bar and in the dialog. */
+      body .creditos-go, body .creditos-dialog button, .creditos-dialog input { min-height: 44px; }
+      body .creditos-shut, body .creditos-close { flex: 0 0 44px; width: 44px; height: 44px; }
+      body .creditos-dialog summary { padding: 13px 0; }
+    }
+    @media (max-width: 860px), (pointer: coarse) {
       /* ---- Touch targets and type on touch -------------------------------
+         Wherever a finger is the pointer: the phone layout, a phone held
+         sideways and a tablet (the sidebar layout).
          44 px controls; 16 px inputs (below that iOS Safari zooms the page on
          focus) and 16 px for anything written as a sentence; labels and hints
          never under 14 px. */
       button { padding: 10px 12px; font-size: var(--fs-l); min-height: 44px; }
       .ex-link { padding: 10px 12px; font-size: 15px; min-height: 44px; }
       .ex-tag { font-size: var(--fs-s); }
+      .examples .ex-tag { flex: 0 1 auto; text-align: right; }
       input[type="number"], input[type="text"], input[type="password"], input[type="search"], select {
         padding: 9px 10px; font-size: var(--fs-l); min-height: 44px;
       }
@@ -1220,59 +1320,37 @@
       .modal-close { min-width: 44px; min-height: 44px; }
       .modal-page p, .modal-page li { font-size: var(--fs-l); }
       .modal-page h4 { font-size: var(--fs-m); }
-
-      h1 { font-size: 15px; }
-      .group { padding: 8px 10px; }
-
-      /* ---- v92 on the phone ------------------------------------------------ */
-      #run-slot { display: none; } /* Calcular lives in the sheet head here */
-      .sheet-result {
-        display: block; margin-top: 6px; text-align: center;
-        font-family: var(--font-mono); font-size: 15px; font-weight: 600; color: var(--text);
-      }
-      .sheet-result[hidden] { display: none; }
-      .step { min-height: 44px; font-size: 14px; }
+      /* These two set their own size with a longer selector: 14 px there made
+         Safari zoom the page in on focus. */
+      .geo-search-panel input[type="search"], .kpi-sentence input[type="number"] { font-size: var(--fs-l); }
+      .locate-button, .layer-ctrl-button, .drawer-toggle { width: 44px; height: 44px; min-height: 0; padding: 0; }
       .tip-btn { width: 28px; height: 28px; min-height: 0; padding: 0; } /* round, not the 44 px pill of `button` */
       .tip-btn::after { inset: -8px; } /* 28 + 16 = a 44 px target */
-      details.tech > summary { padding-block: 14px; }
-      .welcome-card {
-        left: 50%; top: 10px; transform: translateX(-50%);
-        width: calc(100vw - 20px);
-        max-height: calc(100vh - var(--sheet-h, 52vh) - 20px);
-        max-height: calc(100dvh - var(--sheet-h, 52vh) - 20px);
-        overflow-y: auto;
-      }
-      .map-legend { right: 8px; bottom: calc(var(--sheet-h, 52vh) + 8px); width: 172px; }
-      body.sheet-full .map-legend, body.sheet-full .welcome-card { display: none; }
-
-      /* ---- Public credits on the phone -------------------------------------
-         The alert bar sits just above the sheet (--sheet-h is the sheet's
-         whole height, safe-area padding included). The key on the map goes
-         above the bar and the welcome card stops short of it
-         (--credits-bar-h: the bar's height, kept by app/credits.js). With the
-         sheet at full height the map is covered and the 56 px strip left at
-         the top belongs to the status pill: the bar steps aside like the key
-         (the badge in the sheet head and the notes in the panel still say it). */
-      body .creditos-bar { --creditos-bottom: calc(var(--sheet-h, 52vh) + 8px); }
-      body.sheet-full .creditos-bar { display: none; }
-      body.credits-bar-on .map-legend { bottom: calc(var(--sheet-h, 52vh) + 16px + var(--credits-bar-h, 0px)); }
-      body.credits-bar-on .welcome-card {
-        max-height: calc(100vh - var(--sheet-h, 52vh) - 28px - var(--credits-bar-h, 0px));
-        max-height: calc(100dvh - var(--sheet-h, 52vh) - 28px - var(--credits-bar-h, 0px));
-      }
-      /* The badge: one centred line under Calcular's note, in the sheet head
-         (visible at peek too); small look, 44 px target. */
-      #credits-badge-sheet { text-align: center; }
-      #credits-badge-sheet button.creditos-badge { margin-top: 4px; font-size: var(--fs-s); }
-      #credits-badge-sheet button.creditos-badge::after { content: ""; position: absolute; inset: -12px -8px; }
-      .credits-note { font-size: var(--fs-m); }
-      button.credits-recharge { font-size: inherit; }
-      button.credits-recharge::after { content: ""; position: absolute; inset: -14px -8px; }
-      /* Touch targets: the widget's own controls are 36–42 px; here every
-         one is 44 (this site's rule), in the bar and in the dialog. */
-      body .creditos-go, body .creditos-dialog button, .creditos-dialog input { min-height: 44px; }
-      body .creditos-shut, body .creditos-close { flex: 0 0 44px; width: 44px; height: 44px; }
-      body .creditos-dialog summary { padding: 13px 0; }
+      .leaflet-touch .leaflet-control-zoom a { width: 44px; height: 44px; line-height: 44px; }
+      .map-legend-src button { min-height: 36px; padding: 4px 5px; font-size: var(--fs-s); }
+      .map-legend-src button::after { content: ""; position: absolute; inset: -4px 0; } /* 36 + 8 = a 44 px target */
+      .welcome-card button .ex-tag { font-size: var(--fs-s); }
+    }
+    /* A phone held sideways: the sidebar layout on a very short screen. */
+    @media (min-width: 640px) and (max-height: 500px) {
+      :root { --sidebar-cols: 1 !important; }
+      .panel-cols { column-count: 1; }
+      :root { --sidebar-w: calc(300px + var(--sal)); }
+      #sidebar-resizer, .panel-header .subtitle { display: none; }
+      .leaflet-control-zoom { display: none; } /* pinch; search and undo need the room */
+      .leaflet-touch .leaflet-control-zoom { display: none; }
+      .drawer-toggle { top: calc(58px + var(--sat)); }
+      .layer-ctrl-button { top: calc(108px + var(--sat)); }
+      /* Between the map's own two columns of buttons. */
+      body #status-float { left: calc((var(--sidebar-w) + 100vw - var(--sar)) / 2); top: calc(8px + var(--sat)); bottom: auto; max-width: calc(100vw - var(--sidebar-w) - var(--sar) - 128px); }
+      body #app.panel-collapsed #status-float { left: 50%; max-width: calc(100vw - var(--sal) - var(--sar) - 128px); }
+      .map-legend { bottom: calc(8px + var(--sab)); width: 172px; }
+      .map-legend-tip { display: none; }
+      .welcome-card { padding: 12px 16px 10px; width: min(460px, calc(100vw - var(--sidebar-w) - 24px)); }
+      .welcome-card h2 { font-size: 17px; margin-bottom: 4px; }
+      .welcome-card p { margin-bottom: 8px; font-size: var(--fs-s); }
+      .welcome-card .welcome-foot { display: none; }
+      .modal { max-height: 96vh; max-height: 96dvh; padding: 14px 18px; }
     }
     /* Phones in portrait: help modal uses the whole viewport (its two-column
        layout already collapses below 720 px). */
@@ -1363,7 +1441,7 @@
         <div id="sheet-actions"></div>
         <!-- Phone home of the public-credits badge ("🪙 restam R$ …");
              app/credits.js moves the one button between here and
-             #credits-badge-run at 860 px. -->
+             #credits-badge-run when the layout changes. -->
         <div id="credits-badge-sheet" class="credits-badge-slot"></div>
         <div id="sheet-result" class="sheet-result" aria-live="polite" hidden></div>
       </div>
@@ -1409,6 +1487,12 @@
         <summary><span data-i18n="group.load_dem">1A. Terreno</span><span class="group-sum" id="sum-terrain"></span></summary>
         <div class="examples">
           <div class="hint" data-i18n="examples.heading" style="margin-bottom: 4px;">Comece por um exemplo pronto:</div>
+          <button type="button" class="ex-link" id="ex-sampa30">
+            <span data-i18n="ex.sampa30">Sampa Sítio Urbano, com ruas e 100 pontos</span> <span class="ex-tag" data-i18n="ex.tag.sampa30">~5 MB</span>
+          </button>
+          <button type="button" class="ex-link" id="ex-ariquemes">
+            <span data-i18n="ex.ariquemes">Arredores de Ariquemes, Rondônia</span> <span class="ex-tag" data-i18n="ex.tag.ariquemes">~7 MB</span>
+          </button>
           <button type="button" class="ex-link" id="ex-aguapreta">
             <span data-i18n="ex.aguapreta">Entorno da Água Preta</span> <span class="ex-tag" data-i18n="ex.tag.aguapreta">~2 MB · na hora</span>
           </button>
@@ -1465,7 +1549,7 @@
           <input type="checkbox" id="vec-compare" />
           <span data-i18n="net.compare">Comparar com o terreno livre (sem as ruas)</span>
         </label>
-        <input type="file" id="vector-file" accept=".gpkg" data-i18n-aria="aria.vector_file" />
+        <input type="file" id="vector-file" data-i18n-aria="aria.vector_file" />
         <button type="button" class="ex-link" id="ex-viario" style="margin-top: 4px;">
           <span data-i18n="net.example_viario">Viário RMSampa</span> <span class="ex-tag" data-i18n="net.example_viario_tag">~145 MB · nuvem · dados © OpenStreetMap, ODbL</span>
         </button>
@@ -1719,7 +1803,7 @@
           </select>
           <div class="hint" id="ref-display" data-i18n="ref.none" style="margin-top: 3px;">nenhum ponto de referência marcado</div>
           <label data-i18n="ref.load_file" style="margin-top: 6px;">Carregar pontos de referência (GeoJSON)</label>
-          <input type="file" id="ref-file" accept=".geojson,.json" />
+          <input type="file" id="ref-file" />
           <button type="button" class="secondary" id="ref-export" data-i18n="btn.export_refs" style="margin-top: 4px;">Exportar pontos de referência (GeoJSON)</button>
           <!-- Pair flow (v86): the trips between references that fit a budget,
                summed along their routes — the field behind the "importance
@@ -2129,7 +2213,7 @@
       <details class="group" id="io-group">
         <summary><span data-i18n="group.io">Arquivos: importar e exportar</span></summary>
         <div class="hint" data-i18n="bundle.reload_hint" style="margin-bottom: 3px;">Restaurar pacote (.zip) ou .jsonld:</div>
-        <input type="file" id="bundle-file" accept=".zip,.jsonld,.json" data-i18n-aria="aria.bundle_file" />
+        <input type="file" id="bundle-file" data-i18n-aria="aria.bundle_file" />
         <button type="button" class="secondary" id="download-bundle" data-i18n="btn.download_bundle" style="margin-top: 5px;">Baixar pacote (.zip)</button>
         <button type="button" class="secondary" id="export-rendered" data-i18n="btn.export_rendered" style="margin-top: 4px;">Exportar imagens renderizadas (.zip)</button>
         <div class="hint" data-i18n="config.hint" style="margin-top: 8px;">Configuração (todos os controles):</div>
@@ -2137,7 +2221,7 @@
           <button type="button" class="secondary" id="config-export" data-i18n="config.export">Exportar config</button>
           <button type="button" class="secondary" id="config-import-btn" data-i18n="config.import">Importar config</button>
         </div>
-        <input type="file" id="config-file" accept=".json,.jsonld" style="display: none;" />
+        <input type="file" id="config-file" style="display: none;" />
         <button type="button" class="secondary" id="config-reset" data-i18n="config.reset" style="margin-top: 4px;">Restaurar padrões</button>
         <div class="hint" data-i18n="io.inputs_hint" style="margin-top: 8px;">Dados de entrada (terreno, ruas, água e pontes — 1A a 1D), no mesmo formato na ida e na volta:</div>
         <div class="row" style="margin-top: 3px;">
@@ -2157,9 +2241,9 @@
           <button type="button" class="secondary" id="import-bridges" data-i18n="io.import_bridges">Importar pontes (.gpkg)</button>
         </div>
         <input type="file" id="io-dem-file" accept=".tif,.tiff" style="display: none;" />
-        <input type="file" id="io-network-file" accept=".gpkg" style="display: none;" />
+        <input type="file" id="io-network-file" style="display: none;" />
         <input type="file" id="io-mask-file" accept=".tif,.tiff" style="display: none;" />
-        <input type="file" id="io-bridges-file" accept=".gpkg" style="display: none;" />
+        <input type="file" id="io-bridges-file" style="display: none;" />
       </details>
       </div><!-- /.panel-cols -->
       <!-- Calcular is pinned to the bottom of the sidebar (sticky) — it used to
@@ -2181,14 +2265,18 @@
     <!-- Floating compute feedback (progress bar + status/log) over the map, so
          it stays visible regardless of the sidebar column layout / collapse.
          Shown only while there's a message or active progress (see inline JS). -->
-    <!-- First visit only (app/guide.js): what this is, and one button that
-         loads the 2 MB example, marks a start and computes. -->
+    <!-- First visit only (app/guide.js): what this is, and two buttons that
+         load a ready-made example and compute it (app/examples.js). -->
     <section id="welcome-card" class="welcome-card" aria-labelledby="welcome-title" hidden>
       <h2 id="welcome-title" data-i18n="welcome.title">Quanta energia custa pedalar até lá?</h2>
       <p data-i18n="welcome.lead">O Simujaules pinta o mapa com o esforço, em quilojoules (kJ), de pedalar de um ponto a todos os outros. Subir custa; descer devolve um pouco.</p>
       <button type="button" id="welcome-try" class="welcome-primary">
-        <span data-i18n="welcome.try">Ver um exemplo</span>
-        <span class="ex-tag" data-i18n="welcome.try_tag">Água Preta, São Paulo · ~2 MB</span>
+        <span data-i18n="welcome.try">Ver São Paulo</span>
+        <span class="ex-tag" data-i18n="welcome.try_tag">de 100 pontos onde as pessoas moram, com e sem as ruas · ~5 MB</span>
+      </button>
+      <button type="button" id="welcome-ariquemes" class="secondary welcome-second">
+        <span data-i18n="welcome.ariquemes">Ver Ariquemes, Rondônia</span>
+        <span class="ex-tag" data-i18n="welcome.ariquemes_tag">do centro para todo lado · ~7 MB</span>
       </button>
       <button type="button" id="welcome-own" class="secondary" data-i18n="welcome.own">Começar com o meu terreno</button>
       <p class="welcome-foot" data-i18n="welcome.foot">O cálculo roda no seu aparelho.</p>
@@ -2196,6 +2284,11 @@
     <!-- The legend ON the map (app/legend.js): what the colours mean, and — on
          a pointer device — the energy under the cursor. -->
     <div id="map-legend" class="map-legend" hidden>
+      <div class="map-legend-src" id="map-legend-src" role="group" data-i18n-aria="layer.energy_source" aria-label="Cenário exibido (energia e passagens)" hidden>
+        <button type="button" data-src="constrained" aria-pressed="true" data-i18n="esrc.short_constrained">ruas</button>
+        <button type="button" data-src="unconstrained" aria-pressed="false" data-i18n="esrc.short_unconstrained">livre</button>
+        <button type="button" data-src="difference" aria-pressed="false" data-i18n="esrc.short_difference">diferença</button>
+      </div>
       <div class="map-legend-cap" id="map-legend-cap"></div>
       <div class="map-legend-bar swatch"></div>
       <div class="map-legend-ticks"><span id="map-legend-lo"></span><span id="map-legend-hi"></span></div>
@@ -2266,10 +2359,13 @@
       const backdrop = document.getElementById('drawer-backdrop');
       if (!panel || !btn || !backdrop) return;
       const app = document.getElementById('app');
-      const isDesktop = () => window.innerWidth > 860;
+      // The bottom-sheet layout: the stylesheet's own condition (see "Phone
+      // rules" there, and PHONE_LAYOUT in app/dom.js).
+      const phoneMq = window.matchMedia('(max-width: 860px) and (min-height: 501px), (max-width: 639px)');
+      const isDesktop = () => !phoneMq.matches;
 
       // ---- Phone bottom sheet ---------------------------------------------
-      // At ≤ 860 px the panel is a bottom sheet with three snap points. The
+      // On a phone the panel is a bottom sheet with three snap points. The
       // Compute button (+ its time estimate) is MOVED into the sheet head so it
       // stays reachable in peek; on the way back to desktop it returns to
       // #run-slot. app.js holds element references (runBtn), which survive
@@ -2293,8 +2389,10 @@
         const vh = window.innerHeight;
         const ps = getComputedStyle(panel);
         const peek = (sheetHead ? sheetHead.offsetHeight : 60) + parseFloat(ps.paddingBottom || '0') + 2;
-        // full leaves a 56 px strip for the status pill (map controls hide).
-        return { peek, half: Math.max(peek + 80, Math.round(vh * 0.52)), full: vh - 56 };
+        // full leaves a 56 px strip for the status pill (map controls hide),
+        // under the iPhone's own status bar when opened from the Home Screen.
+        const sat = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sat')) || 0;
+        return { peek, half: Math.max(peek + 80, Math.round(vh * 0.52)), full: vh - 56 - sat };
       }
       function applySheet(state) {
         sheetState = SNAPS.includes(state) ? state : 'half';
@@ -2325,7 +2423,7 @@
         let drag = null;
         sheetHead.addEventListener('pointerdown', (e) => {
           if (isDesktop() || e.target.closest('button, input, select, a')) return;
-          drag = { y0: e.clientY, h0: panel.getBoundingClientRect().height, moved: false, id: e.pointerId };
+          drag = { y0: e.clientY, h0: panel.getBoundingClientRect().height, moved: false, id: e.pointerId, track: [[e.timeStamp, e.clientY]] };
           panel.classList.add('sheet-dragging');
           try { sheetHead.setPointerCapture(e.pointerId); } catch {}
           e.preventDefault();
@@ -2334,12 +2432,18 @@
           if (!drag) return;
           const dy = drag.y0 - e.clientY;
           if (Math.abs(dy) > 6) drag.moved = true;
+          // The last 100 ms of the finger, for its speed when it lifts.
+          drag.track = drag.track.filter(([t]) => e.timeStamp - t < 100);
+          drag.track.push([e.timeStamp, e.clientY]);
           const h = snapHeights();
           panel.style.height = Math.max(h.peek, Math.min(h.full, drag.h0 + dy)) + 'px';
         });
         const endDrag = (e) => {
           if (!drag) return;
           const { moved } = drag;
+          // px/ms, upwards. A finger that rested before lifting did not flick.
+          const track = drag.track.filter(([t]) => e.timeStamp - t < 100);
+          const v = track.length > 1 ? (track[0][1] - track[track.length - 1][1]) / Math.max(1, e.timeStamp - track[0][0]) : 0;
           drag = null;
           panel.classList.remove('sheet-dragging');
           try { sheetHead.releasePointerCapture(e.pointerId); } catch {}
@@ -2352,6 +2456,12 @@
           const cur = panel.getBoundingClientRect().height;
           const h = snapHeights();
           let best = 'half', bestD = Infinity;
+          if (Math.abs(v) > 0.35) {
+            // A flick goes to the next stop its way, however short it was.
+            const next = v > 0 ? SNAPS.find((s) => h[s] > cur + 1) : [...SNAPS].reverse().find((s) => h[s] < cur - 1);
+            applySheet(next || (v > 0 ? 'full' : 'peek'));
+            return;
+          }
           for (const s of SNAPS) { const d = Math.abs(h[s] - cur); if (d < bestD) { bestD = d; best = s; } }
           applySheet(best);
         };
@@ -2400,7 +2510,7 @@
       window.addEventListener('resize', syncMode);
       syncMode(); // initial state
       // Expose so app.js can collapse the sheet to peek after a successful map click.
-      window.__simuDrawer = { close: () => setOpen(false), open: () => setOpen(true) };
+      window.__simuDrawer = { close: () => setOpen(false), open: () => setOpen(true), full: () => { if (!isDesktop()) applySheet('full'); } };
 
       // ---- Sidebar column resizer (desktop / landscape) ------------------
       // Drag the right border to snap the sidebar to 1-4 fixed-width (320px)
@@ -2480,7 +2590,7 @@
       if (resizer) {
         let dragging = false;
         resizer.addEventListener('pointerdown', (e) => {
-          if (window.innerWidth <= 860) return;
+          if (!isDesktop()) return;
           dragging = true; resizer.classList.add('dragging');
           try { resizer.setPointerCapture(e.pointerId); } catch {}
           e.preventDefault();
@@ -2517,7 +2627,7 @@
       if (mResizer && modalEl) {
         let mdrag = false, mRight = 0;
         mResizer.addEventListener('pointerdown', (e) => {
-          if (window.innerWidth <= 860) return;
+          if (!isDesktop()) return;
           mdrag = true; mRight = modalEl.getBoundingClientRect().right; // fixed during drag (right-anchored)
           mResizer.classList.add('dragging');
           try { mResizer.setPointerCapture(e.pointerId); } catch {}
@@ -2760,6 +2870,11 @@
           <p data-i18n-html="help.p.attribution"></p>
           </details>
 
+          <details class="help-topic">
+            <summary data-i18n="help.h.phone">No celular e no tablet</summary>
+          <p data-i18n-html="help.p.phone"></p>
+          </details>
+
           <details class="help-topic" id="help-usage">
             <summary data-i18n="help.h.usage">Contagem de uso</summary>
           <p data-i18n-html="help.p.usage"></p>
@@ -2910,7 +3025,7 @@
         <!-- Reference geometry (GPX overlay): visibility proxied by the layer row;
              the GPX file picker is triggered by that row's ↑ upload button. -->
         <input type="checkbox" id="refgeom-visible" checked />
-        <input type="file" id="refgeom-file" accept=".gpx,application/gpx+xml,application/xml" />
+        <input type="file" id="refgeom-file" />
       </div>
 
       <hr style="border: none; border-top: 1px solid var(--border); margin: 10px 0 6px;" />
