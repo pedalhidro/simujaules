@@ -12,6 +12,15 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v101 — 2026-12-24
+
+> O aviso e a janela dos créditos públicos dizem o que um Pix paga em cada
+> site, e a janela mostra os agradecimentos a quem contribuiu.
+
+`lib/creditos.js` and `lib/creditos.css` re-synced from pedalhidro/atencao
+(client/). "Abirutolândia" links to its page wherever it is mentioned, so
+`credits.empty` is HTML now (`data-i18n-html`).
+
 ## v100 — 2026-12-24
 
 > **Dois exemplos prontos e um Simujaules melhor no iPhone.** O cartão de

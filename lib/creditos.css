@@ -21,7 +21,10 @@
 .creditos-bar[data-level="yellow"] { background: #ffe9a8; border-color: #b98600; color: #2e2300; }
 .creditos-bar[data-level="red"], .creditos-bar[data-level="empty"] { background: #b3261e; border-color: #7d120c; color: #ffffff; }
 .creditos-ico { font-size: 17px; line-height: 1; }
-.creditos-text { font-weight: 600; min-width: 0; }
+.creditos-text { font-weight: 600; min-width: 0; max-width: 62ch; }
+.creditos-text > span { display: block; }
+.creditos-home { color: inherit; text-decoration: underline; }
+.creditos-text > span + span { margin-top: 4px; font-weight: 400; }
 .creditos-go {
   flex: 0 0 auto; font: inherit; font-weight: 700; cursor: pointer; white-space: nowrap;
   min-height: 36px; padding: 6px 12px; border-radius: 8px; border: 1px solid currentColor; background: transparent; color: inherit;
@@ -60,6 +63,9 @@
 .creditos-balance strong { font-variant-numeric: tabular-nums; }
 .creditos-missing { font-weight: 600; }
 .creditos-what, .creditos-hint, .creditos-wait { color: var(--creditos-ink-2); font-size: 13px; }
+.creditos-worth { font-size: 13px; }
+.creditos-worth p { font-weight: 600; margin-bottom: 2px; }
+.creditos-worth ul { margin: 0; padding-left: 18px; list-style: disc; }
 .creditos-form { display: grid; gap: 6px; margin-top: 12px; }
 .creditos-form label { font-weight: 600; font-size: 13px; margin-top: 6px; }
 .creditos-dialog input, .creditos-code {
@@ -83,3 +89,12 @@
 .creditos-code { font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; resize: none; word-break: break-all; }
 .creditos-link { font: inherit; font-size: 13px; background: none; border: 0; padding: 6px; color: var(--creditos-accent); text-decoration: underline; cursor: pointer; }
 .creditos-done-text { font-size: 16px; font-weight: 600; margin-top: 16px; }
+.creditos-thanked { margin-top: 18px; border-top: 1px solid var(--creditos-line); padding-top: 12px; }
+.creditos-dialog h3 { font-size: 15px; margin: 0 0 4px; }
+.creditos-wall { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+.creditos-wall li { margin: 0; padding: 8px 0; overflow-wrap: anywhere; }
+.creditos-wall li + li { border-top: 1px solid var(--creditos-line); }
+.creditos-wall-top { display: flex; justify-content: space-between; gap: 12px; }
+.creditos-wall-top span { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.creditos-wall p { margin: 2px 0; }
+.creditos-wall small { color: var(--creditos-ink-2); font-size: 13px; }
