@@ -16,10 +16,10 @@
 // was confirmed) everything is back at once. If the pool cannot be read,
 // nothing is switched off; without the script (window.Creditos missing) this
 // module does nothing at all.
-import "./attention.js"; // evaluation order — see ../app.js
+import "./touch.js"; // evaluation order — see ../app.js
 import { t, tAll } from "./i18n.js";
 import { state } from "./state.js";
-import { status } from "./dom.js";
+import { PHONE_LAYOUT, status } from "./dom.js";
 
 // The gate: the first line of each of the four loaders, and of the cloud
 // branch of the Run handler. True = refused, with the reason on the status
@@ -39,7 +39,7 @@ export function creditsRefuse(hintKey) {
 // 2C. Each gets a note right under it: the reason, and a button that opens
 // the recharge dialog. The notes carry data-i18n, so applyTranslations()
 // keeps them in the page's language.
-const OFF_IDS = ["ex-fabdem-view", "vec-fgb", "impassable-fgb", "bridge-fgb", "cs-cloud"];
+const OFF_IDS = ["ex-fabdem-view", "ex-ariquemes", "welcome-ariquemes", "vec-fgb", "impassable-fgb", "bridge-fgb", "cs-cloud"];
 let pool = null;
 const notes = [];
 for (const id of OFF_IDS) {
@@ -80,10 +80,10 @@ function syncCreditsUi() {
 
 // The badge ("🪙 restam R$ 4,7543") lives under Calcular: in the sidebar's
 // pinned foot on a wide screen, in the sheet head on a phone. The widget
-// makes ONE button, so it moves between the two slots at the same 860 px the
-// stylesheet switches layouts at. (The inline sheet controller, which moves
+// makes ONE button, so it moves between the two slots when the stylesheet
+// switches layouts. (The inline sheet controller, which moves
 // Calcular itself, is CSP-hashed and is left alone.)
-const phone = window.matchMedia("(max-width: 860px)");
+const phone = PHONE_LAYOUT;
 const badgeSlot = () => document.getElementById(phone.matches ? "credits-badge-sheet" : "credits-badge-run");
 let badgeWasShown = false;
 function placeBadge() {

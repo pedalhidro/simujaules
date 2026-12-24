@@ -96,6 +96,7 @@ export function syncMapLegend() {
     if (panelCap.dataset.i18n !== "legend.cap_" + kind) panelCap.dataset.i18n = "legend.cap_" + kind;
     if (panelCap.textContent !== cap) panelCap.textContent = cap;
   }
+  syncScenarioButtons();
   const key = mapKey();
   if (box.hidden !== !key) box.hidden = !key;
   if (!key) return;
@@ -105,6 +106,24 @@ export function syncMapLegend() {
   set("map-legend-hi", key.hi);
   box.setAttribute("aria-label", t("legend.aria"));
 }
+
+// ---- Which scenario (after a comparison) --------------------------------------
+// The same choice as 3D's #energy-source, on the map: the buttons only set
+// that control, and are shown exactly when its row is.
+function syncScenarioButtons() {
+  const row = document.getElementById("map-legend-src");
+  const sel = document.getElementById("energy-source");
+  if (!row || !sel) return;
+  row.hidden = !(state.lastResult && (state.lastResult.energyAlt || state.lastResult.passesAlt));
+  for (const b of row.children) b.setAttribute("aria-pressed", String(b.dataset.src === sel.value));
+}
+document.getElementById("map-legend-src")?.addEventListener("click", (e) => {
+  const src = e.target.closest("button")?.dataset.src;
+  const sel = document.getElementById("energy-source");
+  if (!src || !sel || sel.value === src) return;
+  sel.value = src;
+  sel.dispatchEvent(new Event("change", { bubbles: true }));
+});
 
 // ---- Readout under the pointer / the last tap ---------------------------------
 const readEl = document.getElementById("map-legend-read");
@@ -172,16 +191,21 @@ export function revealResult() {
 
 // The first time anyone gets a result here: one sentence about the picture.
 function showFirstResultTip() {
+  // The São Paulo example explains itself every time (its colours come from
+  // 100 points, not from one start).
+  const example = state.example === "sampa";
   let seen = true;
-  try { seen = localStorage.getItem(FIRST_RESULT_KEY) === "1"; } catch { /* treat as seen */ }
+  try { seen = !example && localStorage.getItem(FIRST_RESULT_KEY) === "1"; } catch { /* treat as seen */ }
   if (seen || !state.passesOverlay) return;
   try { localStorage.setItem(FIRST_RESULT_KEY, "1"); } catch { /* shown again next time */ }
   const box = document.getElementById("map-legend");
   if (!box || box.querySelector(".map-legend-tip")) return;
   const tip = document.createElement("div");
   tip.className = "map-legend-tip";
-  tip.dataset.i18n = "result.first_tip";
-  tip.textContent = t("result.first_tip");
+  tip.dataset.i18n = example ? "result.example_tip" : "result.first_tip";
+  tip.textContent = t(tip.dataset.i18n);
   box.appendChild(tip);
   setTimeout(() => tip.remove(), 30000);
+  // It describes the scenario the result opened with.
+  document.getElementById("energy-source")?.addEventListener("change", () => tip.remove(), { once: true });
 }

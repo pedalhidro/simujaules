@@ -11,6 +11,9 @@
 // This derives the truth from the sources and checks the lists against it:
 //   1. every PRECACHE_URLS entry, and every same-origin asset index.html
 //      references, exists on disk;
+//   1b. the CSP meta lists the sha256 of every inline script, and no others (a
+//      stale hash = the browser refuses the script: no phone sheet, no SW);
+//   1c. the files app/examples.js loads exist, and deploy.sh stages them;
 //   2. the ES-module graph reachable from index.html, the workers, what the
 //      workers importScripts, and the same-origin classic scripts and
 //      stylesheets index.html loads with their own tags (the public-credits
@@ -27,6 +30,7 @@
 //      come out of the stamping byte-for-byte, and no dev file is staged.
 import { readFileSync, existsSync, mkdtempSync, rmSync, readdirSync, statSync } from "fs";
 import { spawnSync } from "child_process";
+import { createHash } from "crypto";
 import { fileURLToPath } from "url";
 import { dirname, join, posix, relative } from "path";
 import { tmpdir } from "os";
@@ -143,6 +147,22 @@ ok(sw.urls.length >= 10, `PRECACHE_URLS parses (${sw.urls.length} entries)`);
 ok(new Set(sw.urls).size === sw.urls.length, "PRECACHE_URLS has no duplicates");
 ok(sw.urls.every((u) => u.startsWith("./") && !u.includes("?")), "PRECACHE_URLS entries are relative and unstamped in the repo");
 for (const u of sw.urls) ok(existsSync(join(root, rel(u))), `precached file exists: ${u}`);
+
+// 1b. CSP hashes ≡ inline scripts, both ways. The base64 the browser would
+// compute for a refused script is the one printed here.
+{
+  const html = readFileSync(join(root, "index.html"), "utf8");
+  const csp = /<meta http-equiv="Content-Security-Policy"[\s\S]*?">/.exec(html)?.[0] ?? "";
+  const listed = new Set([...csp.matchAll(/'sha256-([^']+)'/g)].map((m) => m[1]));
+  const inline = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)]
+    .map((m) => createHash("sha256").update(m[1]).digest("base64"));
+  ok(inline.length > 0 && listed.size === inline.length, `CSP lists one hash per inline script (${listed.size} vs ${inline.length})`);
+  for (const h of inline) ok(listed.has(h), `inline script's hash is in the CSP meta: sha256-${h}`);
+}
+// 1c. The ready-made example's own files.
+const exampleFiles = [...readFileSync(join(root, "app/examples.js"), "utf8").matchAll(/"(\.\/examples\/[^"]+)"/g)].map((m) => rel(m[1]));
+ok(exampleFiles.length === 2, `app/examples.js names its two files (${exampleFiles.join(", ")})`);
+for (const f of exampleFiles) ok(existsSync(join(root, f)), `example file exists: ${f}`);
 
 const { html, scripts, classic, styles } = entryOf(root);
 ok(scripts.length === 1 && scripts[0] === "./app.js", `index.html loads exactly one module script, ./app.js (${scripts.join(", ")})`);
@@ -298,7 +318,8 @@ try {
 
       // Only the app ships: no tests, tooling, manifests or docs beyond the
       // few that are deliberately public.
-      const DEV = /(^|\/)(test-[^/]*\.mjs|package(-lock)?\.json|README\.md|CLAUDE\.md|[^/]*\.sh|[^/]*\.rs|Cargo\.[a-z]+|\.env[^/]*|\.gitignore)$/;
+      for (const f of exampleFiles) ok(stagedSet.has(f), `example file is staged: ${f}`);
+      const DEV = /(^|\/)(test-[^/]*\.mjs|build-[^/]*|package(-lock)?\.json|README\.md|CLAUDE\.md|[^/]*\.sh|[^/]*\.rs|Cargo\.[a-z]+|\.env[^/]*|\.gitignore)$/;
       for (const f of staged) ok(!DEV.test(f), `no dev file staged: ${f}`);
       const sClassic = new Set(sIndex.classic.map((u) => rel(stripQuery(u))));
       for (const f of staged) if (/^(app|lib)\/.*\.js$/.test(f) || f === "app.js") ok(sgraph.has(f) || sClassic.has(f), `staged module is reachable from app.js (or is a classic script of index.html): ${f}`);

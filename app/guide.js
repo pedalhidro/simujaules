@@ -1,17 +1,15 @@
 // The first-run path and the panel's signposts: the three steps, one-line
 // group summaries, remembered open groups, "?" explanations, the welcome
-// card with its one-tap example, and the phone's sheet-height variable.
+// card, and the phone's sheet-height variable.
 // Display only — nothing here feeds a computation.
-import "./bundle.js"; // evaluation order — see ../app.js
+import "./examples.js"; // evaluation order — see ../app.js
 import { fmtNum, t, tAll } from "./i18n.js";
 import { setGroupOpen } from "./panel.js";
 import { map } from "./map.js";
 import { state } from "./state.js";
 import { computeMode } from "./compute-source.js";
-import { runBtn, status } from "./dom.js";
+import { PHONE_LAYOUT, runBtn, status } from "./dom.js";
 import { DEM_EXAMPLES, loadDemFromUrl } from "./dem.js";
-import { pixelToLatLng } from "./network-view.js";
-import { setEndpoint, syncPointDisplays, updateRunButtonState } from "./points.js";
 import { shareLinkAvailable } from "./share.js";
 
 const GROUPS_KEY = "simu-groups";
@@ -283,39 +281,21 @@ function wireEmptyNotes() {
   }
 }
 
-// ---- Welcome card + the one-tap example -------------------------------------
+// ---- Welcome card -----------------------------------------------------------
 const welcomeCard = document.getElementById("welcome-card");
-function hideWelcome(remember = true) {
+export function hideWelcome(remember = true) {
   if (welcomeCard) welcomeCard.hidden = true;
   if (remember) store(WELCOMED_KEY, "1");
 }
 export function showWelcome() {
   if (!welcomeCard) return;
   welcomeCard.hidden = false;
+  window.__simuDrawer?.close(); // on a phone the whole card fits only above the peeking sheet
   document.getElementById("welcome-try")?.focus({ preventScroll: true });
 }
 // For a first visit that arrived with a link that could not be read.
 export function showWelcomeIfNew() {
   if (store(WELCOMED_KEY) !== "1" && !state.dem) showWelcome();
-}
-
-// A cell to start from: the one nearest the centre that is inside the terrain
-// (and, with a street/water constraint, passable — setEndpoint's caller snaps).
-function centreCell() {
-  const d = state.dem;
-  if (!d) return null;
-  const r0 = d.H >> 1, c0 = d.W >> 1;
-  const ok = (r, c) => r >= 0 && c >= 0 && r < d.H && c < d.W && (!d.mask || d.mask[r * d.W + c]);
-  const maxRing = Math.max(d.H, d.W);
-  for (let ring = 0; ring < maxRing; ring++) {
-    for (let dr = -ring; dr <= ring; dr++) {
-      for (let dc = -ring; dc <= ring; dc++) {
-        if (Math.max(Math.abs(dr), Math.abs(dc)) !== ring) continue;
-        if (ok(r0 + dr, c0 + dc)) return [r0 + dr, c0 + dc];
-      }
-    }
-  }
-  return null;
 }
 
 // Load a hosted example, then run `after` once its terrain is in place.
@@ -332,31 +312,9 @@ export async function loadExampleThen(exampleId, after) {
   return ok;
 }
 
-export async function runExampleTour() {
-  hideWelcome();
-  const ok = await loadExampleThen("ex-aguapreta", async () => {
-    const rc = centreCell();
-    if (!rc) return;
-    const ll = pixelToLatLng(rc[0], rc[1]);
-    state.src = rc;
-    setEndpoint("src", rc, ll);
-    syncPointDisplays();
-    updateRunButtonState();
-    if (!runBtn.disabled) runBtn.click();
-  });
-  if (!ok && !status.querySelector('span[style*="ff6b6b"]')) {
-    status.innerHTML = `<span style="color:#ff6b6b">${t("welcome.failed")}</span>`;
-  }
-}
-
 function wireWelcome() {
   if (!welcomeCard) return;
-  document.getElementById("welcome-try")?.addEventListener("click", runExampleTour);
-  // The same tour from the help window's opening.
-  document.getElementById("help-try-example")?.addEventListener("click", () => {
-    document.getElementById("help-modal")?.classList.remove("active");
-    runExampleTour();
-  });
+  // (Its two example buttons are wired in examples.js.)
   document.getElementById("welcome-own")?.addEventListener("click", () => {
     hideWelcome();
     window.__simuDrawer?.open();
@@ -378,7 +336,7 @@ function wireWelcome() {
 // The legend, the welcome card and the terrain fit all sit ABOVE the sheet;
 // CSS reads --sheet-h, and fitAboveSheet() pads Leaflet's fit with it.
 const panelEl = document.getElementById("panel");
-const isPhone = () => window.matchMedia("(max-width: 860px)").matches;
+const isPhone = () => PHONE_LAYOUT.matches;
 function syncSheetHeight() {
   const h = isPhone() && panelEl ? Math.round(panelEl.getBoundingClientRect().height) : 0;
   document.documentElement.style.setProperty("--sheet-h", h + "px");

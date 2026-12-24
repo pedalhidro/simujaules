@@ -112,6 +112,8 @@ first load).
   [census/README.md](census/README.md).
 - `deploy.sh` — stages and rsyncs the deployable files to `gs://simujaules`.
 - `test-*.mjs`, `backend/test-backend.mjs` — the node test suites (see below).
+- `examples/` — the terrain and setup behind the welcome card's São Paulo
+  example, and the scripts that build them.
 - `dem/`, `fabdem/`, `vocab/` — example DEMs, the FABDEM fetcher, and the
   export vocabulary. (The original QGIS plugins this was ported from have
   been removed — superseded by `energy-worker.js`'s v2 engine.)

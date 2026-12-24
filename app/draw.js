@@ -143,7 +143,7 @@ function startDraw(mode) {
   const shape = mode === "portal" ? "Line" : "Polygon";
   map.pm.enableDraw(shape, { templineStyle: DRAW_STYLE[mode], hintlineStyle: DRAW_STYLE[mode], pathOptions: DRAW_STYLE[mode] });
   status.textContent = t("draw.drawing");
-  if (window.innerWidth <= 860 && window.__simuDrawer) window.__simuDrawer.close();
+  window.__simuDrawer?.close(); // no-op beside the sidebar
 }
 
 // Render a barrier/corridor ring as a clickable polygon (delete popup wired to

@@ -49,7 +49,7 @@ runBtn.addEventListener("click", async () => {
   }
   // Mobile: close the drawer so the user sees the result land on the map
   // instead of staring at the parameter panel while the compute runs.
-  // No-op on desktop (drawer never opens above 860 px).
+  // No-op in the sidebar layout (there is no drawer there).
   window.__simuDrawer?.close();
 
   const mode = document.getElementById("mode").value;

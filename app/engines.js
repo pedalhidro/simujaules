@@ -14,7 +14,16 @@ import { estimateRunTime } from "./estimate.js";
 // interpPoolSize AND startComparePair's parallelism gate all size against
 // this SAME number so they can't drift into three independently-tuned
 // budgets.
+// Safari on iPhone/iPad reports no deviceMemory, and ends a tab that grows past
+// roughly 1.5 GB (less on older models) with a reload and no error to catch:
+// there the budget is a fixed 0.9 GB, which leaves room for the map and the
+// result. #max-workers still overrides it.
+export function isIOS() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // iPadOS says it is a Mac
+}
 export function memBudgetBytes() {
+  if (isIOS()) return 0.9e9;
   const devMemGB = navigator.deviceMemory || 4;
   return Math.max(1.5e9, devMemGB * 1e9 * 0.45);
 }

@@ -31,7 +31,9 @@
 //            a–l core · m raster network · n graph mode · o drawing tools ·
 //            p config · q GPX overlay · r mask + dataset I/O · s Overpass (canned) ·
 //            t water pulls on a coastal DEM (OSM + FGB, canned) ·
-//            u first visit (the welcome card; every other group is a returning visitor)
+//            u first visit (the welcome card and its two examples; every other
+//              group is a returning visitor) ·
+//            v phone and tablet layouts (touch, sheet, keyboard room)
 //   --no-cdn-cache   fetch CDN libraries live instead of via ./cdn-cache/
 //   --chromium <path> (or env SMOKE_CHROMIUM)   explicit Chromium executable
 //   Exit code: 0 clean · 1 problems (listed in the report / on stderr) · 2 crash.
@@ -99,7 +101,7 @@ if (!fs.existsSync(path.join(ROOT, "index.html"))) {
 }
 // Step groups (see header). A group runs if --only is absent or any prefix's
 // first letter is one of its step letters.
-const GROUPS = { core: "abcdefghijkl", net: "m", graph: "n", draw: "o", config: "p", refgeom: "q", mask: "r", osm: "s", water: "t", first: "u" };
+const GROUPS = { core: "abcdefghijkl", net: "m", graph: "n", draw: "o", config: "p", refgeom: "q", mask: "r", osm: "s", water: "t", first: "u", phone: "v" };
 const wantGroup = (g) => !ONLY || ONLY.some((p) => GROUPS[g].includes(p[0]));
 
 // ---------------------------------------------------------------- constants
@@ -255,6 +257,7 @@ async function newContext(browser, port, opts = {}) {
     acceptDownloads: true,
     colorScheme: "light",
     reducedMotion: "reduce",
+    ...(opts.device || {}),
   });
   if (opts.firstVisit) await ctx.addInitScript("window.__smokeFirstVisit = true;");
   await ctx.addInitScript(INIT_SCRIPT);
@@ -2479,7 +2482,6 @@ async function runGroup(name, fn) {
 
 // u. A first visit: the welcome card offers the example and "my own terrain",
 // goes away for good once answered, and any terrain arriving makes it moot.
-// (The example itself lives on an external host, which this harness aborts.)
 async function groupFirst(browser, port, F) {
   const welcome = (page) => page.evaluate(() => {
     const card = document.getElementById("welcome-card");
@@ -2559,6 +2561,205 @@ async function groupFirst(browser, port, F) {
       await ctx.close();
     }
   }
+  // The card's two examples (v100). São Paulo is served by the site itself
+  // (examples/), so it runs here for real: terrain + setup + the comparison.
+  {
+    const { ctx, page } = await freshPage(browser, port, "u.example", { firstVisit: true });
+    const LENT = ["e-max", "n-refs", "ref-sampling", "want-density", "vec-compare", "mode"];
+    const controls = () => page.evaluate((ids) => Object.fromEntries(ids.map((id) => {
+      const el = document.getElementById(id);
+      return [id, el.type === "checkbox" ? el.checked : el.value];
+    })), LENT);
+    let before = null;
+    try {
+      await step("u.example-sao-paulo", async () => {
+        await loadApp(page, port);
+        before = await controls();
+        await clickId(page, "welcome-try");
+        await page.waitForFunction(() => {
+          if (document.getElementById("status").querySelector('span[style*="ff6b6b"]')) return true;
+          return !document.getElementById("map-legend-src").hidden && !document.getElementById("progress").classList.contains("active");
+        }, null, { timeout: 180_000, polling: 100 });
+        await waitIdle(page);
+        const r = await page.evaluate(async () => {
+          const { state } = await import("./app/state.js");
+          const count = (a) => { let n = 0; for (const v of a) if (v) n++; return n; };
+          const L = state.lastResult;
+          return {
+            error: document.getElementById("status").querySelector('span[style*="ff6b6b"]')?.textContent || null,
+            grid: [state.dem?.W, state.dem?.H], cellM: Math.round(state.dem?.dyM ?? 0),
+            streets: state.networkMask ? count(state.networkMask) : 0, water: state.impassable ? count(state.impassable) : 0,
+            bridges: state.bridges?.length ?? 0, points: state.refPoints.length, people: state.refPopM,
+            compared: !!(L && L.energyAlt), reach: L?.reach?.refs ?? null,
+            saved: JSON.parse(localStorage.getItem("simu-params") || "{}"),
+            welcomed: localStorage.getItem("simu-welcomed"),
+          };
+        });
+        if (r.error) throw new Error("the example failed: " + r.error);
+        if (r.points !== 100 || r.reach !== 100 || !r.compared) throw new Error("not the 100-point comparison: " + JSON.stringify(r));
+        if (r.streets < 1e6 || r.water < 1e5 || r.bridges < 1000) throw new Error("streets, water or bridges missing: " + JSON.stringify(r));
+        const now = await controls();
+        if (now["e-max"] !== "150" || now["n-refs"] !== "100" || now["ref-sampling"] !== "census" || !now["want-density"] || !now["vec-compare"]) throw new Error("wrong settings: " + JSON.stringify(now));
+        // The example's settings are not the visitor's saved ones.
+        for (const id of LENT) if (id in r.saved && r.saved[id] !== before[id]) throw new Error(`the example saved its own ${id}: ${r.saved[id]}`);
+        delete r.saved;
+        return r;
+      });
+      await step("u.example-map-scenario-buttons", async () => {
+        const seen = {};
+        for (const src of ["unconstrained", "difference", "constrained"]) {
+          await page.click(`#map-legend-src [data-src="${src}"]`);
+          await waitIdle(page);
+          const s = await page.evaluate(() => ({
+            select: document.getElementById("energy-source").value,
+            pressed: [...document.querySelectorAll('#map-legend-src [aria-pressed="true"]')].map((b) => b.dataset.src),
+            cap: document.getElementById("map-legend-cap").textContent,
+          }));
+          if (s.select !== src || s.pressed.join() !== src) throw new Error("the button and 3D disagree: " + JSON.stringify(s));
+          seen[src] = s.cap;
+        }
+        if (seen.difference === seen.constrained) throw new Error("the difference is captioned like the streets");
+        return seen;
+      });
+      await step("u.example-gives-controls-back", async () => {
+        await loadDem(page, F.dem);
+        const after = await controls();
+        if (JSON.stringify(after) !== JSON.stringify(before)) throw new Error("the example's settings stayed: " + JSON.stringify(after) + " vs " + JSON.stringify(before));
+        return after;
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
+  // Ariquemes is read from the collective's cloud, which this harness aborts:
+  // it must say so, and leave the page usable with the person's own settings.
+  {
+    const { ctx, page } = await freshPage(browser, port, "u.example-offline", { firstVisit: true });
+    try {
+      await step("u.example-ariquemes-offline", async () => {
+        await loadApp(page, port);
+        await clickId(page, "welcome-ariquemes");
+        await page.waitForFunction(() => document.getElementById("status").querySelector('span[style*="ff6b6b"]'), null, { timeout: STEP_TIMEOUT });
+        await waitIdle(page);
+        const r = await page.evaluate(() => ({ card: !document.getElementById("welcome-card").hidden, eMax: document.getElementById("e-max").value }));
+        if (r.card) throw new Error("the card stayed over the error");
+        await loadDem(page, F.dem);
+        return r;
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
+}
+
+// v. Touch layouts: a phone upright (bottom sheet), the same phone on its side
+// and a tablet (sidebar). Chromium stands in for Safari: this checks the
+// layout and the scripts, not WebKit itself.
+async function groupPhone(browser, port, F) {
+  const touch = { isMobile: true, hasTouch: true };
+  // Every field a finger can focus: ≥ 16 px, or Safari zooms the page.
+  const smallFields = (page) => page.evaluate(() =>
+    [...document.querySelectorAll('input[type="number"], input[type="text"], input[type="search"], select')]
+      .filter((e) => parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => e.id || e.name || e.type));
+  const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  {
+    const { ctx, page } = await freshPage(browser, port, "v.phone", { device: { ...touch, viewport: { width: 393, height: 659 } }, firstVisit: true });
+    // Where the sheet stopped, once it has stopped moving.
+    const sheet = async () => {
+      await page.waitForFunction(() => {
+        const p = document.getElementById("panel");
+        return Math.abs(p.getBoundingClientRect().height - parseFloat(p.style.height)) < 1;
+      }, null, { timeout: STEP_TIMEOUT });
+      return page.evaluate(() => ({
+        stop: ["peek", "half", "full"].find((s) => document.getElementById("panel").classList.contains("sheet-" + s)) || null,
+        top: Math.round(document.getElementById("panel").getBoundingClientRect().top),
+      }));
+    };
+    // One finger on the sheet's handle, `dy` px in `ms`.
+    const flick = (dy, ms) => page.evaluate(async ([dy, ms]) => {
+      const head = document.getElementById("sheet-head");
+      const r = head.getBoundingClientRect();
+      const x = r.left + 20, y = r.top + 4;
+      const fire = (type, cy) => head.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", clientX: x, clientY: cy }));
+      fire("pointerdown", y);
+      for (let i = 1; i <= 4; i++) { await new Promise((ok) => setTimeout(ok, ms / 4)); fire("pointermove", y + (dy * i) / 4); }
+      fire("pointerup", y + dy);
+    }, [dy, ms]);
+    try {
+      await step("v.phone-welcome-fits", async () => {
+        await loadApp(page, port);
+        const r = await page.evaluate(() => {
+          const c = document.getElementById("welcome-card"), b = c.getBoundingClientRect();
+          return { cut: c.scrollHeight - c.clientHeight, bottom: Math.round(b.bottom), sheetTop: Math.round(document.getElementById("panel").getBoundingClientRect().top) };
+        });
+        if (r.cut > 1 || r.bottom > r.sheetTop) throw new Error("the welcome card does not fit above the sheet: " + JSON.stringify(r));
+        const over = await sideways(page);
+        if (over > 0) throw new Error("the page scrolls sideways by " + over);
+        return { fits: true };
+      });
+      await step("v.phone-sheet-flick", async () => {
+        await clickId(page, "welcome-own");
+        const a = await sheet();
+        await flick(-90, 60);
+        const b = await sheet();
+        await flick(90, 60);
+        const c = await sheet();
+        if (a.stop !== "half" || b.stop !== "full" || c.stop !== "half") throw new Error("a short flick did not move one stop: " + [a.stop, b.stop, c.stop]);
+        return [a.stop, b.stop, c.stop];
+      });
+      await step("v.phone-typing-stays-above-keyboard", async () => {
+        await loadDem(page, F.dem);
+        await page.evaluate(() => { for (const g of document.querySelectorAll("details.group")) g.open = true; window.__simuDrawer.open(); });
+        const small = await smallFields(page);
+        if (small.length) throw new Error("fields under 16 px: " + small.join(", "));
+        const got = [];
+        const open = await page.evaluate(() => [...document.querySelectorAll('#panel input[type="number"]')].filter((e) => e.checkVisibility()).map((e) => e.id));
+        if (open.length < 5) throw new Error("fewer number fields in reach than expected: " + open);
+        for (const id of [open[0], open[open.length - 1]]) { // the first and the very last of the panel
+          await page.evaluate((id) => { document.activeElement?.blur(); document.getElementById(id).focus(); }, id);
+          await page.waitForFunction((id) => {
+            const r = document.getElementById(id).getBoundingClientRect();
+            return r.top > 0 && r.bottom < window.innerHeight * 0.55; // the keyboard takes the lower ~45%
+          }, id, { timeout: STEP_TIMEOUT });
+          got.push(id, (await sheet()).stop);
+        }
+        const kb = await page.evaluate(() => Object.fromEntries(["mass", "crr", "imp-offset", "n-refs"].map((id) => [id, document.getElementById(id).inputMode])));
+        if (kb.mass !== "numeric" || kb.crr !== "decimal" || kb["imp-offset"] !== "") throw new Error("wrong keypads: " + JSON.stringify(kb));
+        await page.evaluate(() => document.activeElement.blur());
+        await page.waitForFunction(() => !document.body.classList.contains("typing"), null, { timeout: STEP_TIMEOUT });
+        return { got, kb };
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
+  for (const [name, viewport] of [["phone-sideways", { width: 852, height: 393 }], ["tablet", { width: 1180, height: 820 }]]) {
+    const { ctx, page } = await freshPage(browser, port, "v." + name, { device: { ...touch, viewport } });
+    try {
+      await step(`v.${name}-sidebar`, async () => {
+        await loadApp(page, port);
+        await loadDem(page, F.dem);
+        const r = await page.evaluate(() => {
+          const box = (id) => document.getElementById(id).getBoundingClientRect();
+          const size = (id) => Math.round(Math.min(box(id).width, box(id).height));
+          return {
+            sidebar: Math.round(box("panel").right), mapLeft: Math.round(box("map").left),
+            runVisible: box("run").bottom <= window.innerHeight && box("run").height > 0,
+            targets: Object.fromEntries(["run", "locate-me", "drawer-toggle", "e-max"].filter((id) => document.getElementById(id)).map((id) => [id, size(id)])),
+          };
+        });
+        if (r.sidebar !== r.mapLeft || r.sidebar < 280) throw new Error("no sidebar beside the map: " + JSON.stringify(r));
+        if (!r.runVisible) throw new Error("Calcular is off the screen");
+        const small = await smallFields(page);
+        if (small.length) throw new Error("fields under 16 px: " + small.join(", "));
+        const over = await sideways(page);
+        if (over > 0) throw new Error("the page scrolls sideways by " + over);
+        return r;
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
 }
 
 async function main() {
@@ -2581,6 +2782,7 @@ async function main() {
     if (wantGroup("osm")) await runGroup("osm", () => groupOsm(browser, port, F));
     if (wantGroup("water")) await runGroup("water", () => groupWater(browser, port, F));
     if (wantGroup("first")) await runGroup("first", () => groupFirst(browser, port, F));
+    if (wantGroup("phone")) await runGroup("phone", () => groupPhone(browser, port, F));
   } finally {
     await browser.close().catch(() => {});
     server.close();

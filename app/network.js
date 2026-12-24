@@ -53,7 +53,7 @@ function ioDownload(bytes, filename, mime) {
   a.href = URL.createObjectURL(blob);
   a.download = filename;
   document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
 // (WGS84_WKT — the EPSG:4326 definition gpkg_spatial_ref_sys needs so the reader's

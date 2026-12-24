@@ -201,7 +201,7 @@ document.getElementById("clear-points").addEventListener("click", () => {
 // ------- Marker icons -------
 // Start / end / reference points all share a white-disc-with-black-border
 // style: the letter A (start) or B (end), or a 1-based order number for refs.
-function makeLabelIcon(label, size, fontSize, bg = "#fff") {
+function makeLabelIcon(label, size, fontSize, bg = "#fff", className = "") {
   const html = `<div style="
     width:${size}px;height:${size}px;
     background:${bg};border:2px solid #000;border-radius:50%;
@@ -214,13 +214,30 @@ function makeLabelIcon(label, size, fontSize, bg = "#fff") {
     html,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
-    className: "",
+    className,
   });
 }
 const ICON_SRCDST_SIZE = 30, ICON_SRCDST_FONT = 15;
 const ICON_REF_SIZE    = 20, ICON_REF_FONT    = 10;
 export const makeSrcDstIcon = (label) => makeLabelIcon(label, ICON_SRCDST_SIZE, ICON_SRCDST_FONT);
-export const makeRefIcon    = (idx, bg) => makeLabelIcon(String(idx), ICON_REF_SIZE, ICON_REF_FONT, bg);
+export const makeRefIcon    = (idx, bg) => makeLabelIcon(String(idx), ICON_REF_SIZE, ICON_REF_FONT, bg, "ref-marker");
+
+// Many reference points on a small map: a hundred 20 px discs would cover the
+// result they produced. While their mean spacing on screen is under
+// REF_ROOM_PX they are drawn as dots without numbers; zooming in brings the
+// numbers back. Drawing only (a class on the map, see .refs-compact).
+const REF_ROOM_PX = 48;
+function syncRefDensity() {
+  const n = state.refMarkers.length;
+  let compact = false;
+  if (n >= 25) {
+    const px = state.refMarkers.map((m) => map.project(m.getLatLng(), map.getZoom()));
+    const span = (k) => Math.max(...px.map((p) => p[k])) - Math.min(...px.map((p) => p[k]));
+    compact = Math.sqrt(Math.max(1, span("x")) * Math.max(1, span("y")) / n) < REF_ROOM_PX;
+  }
+  map.getContainer().classList.toggle("refs-compact", compact);
+}
+map.on("zoomend", syncRefDensity);
 
 // ------- Multi-reference density helpers -------
 // FIFO buffer: state.refPoints / state.refMarkers are kept in arrival order.
@@ -671,7 +688,7 @@ export function exportRefPoints() {
   a.href = URL.createObjectURL(blob);
   a.download = "referencias.geojson";
   document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   status.textContent = t("ref.export_done", features.length);
 }
 
@@ -738,6 +755,7 @@ export function syncRefDisplay() {
   if (el) el.textContent = state.refPoints.length
     ? t("ref.count", state.refPoints.length)
     : t("ref.none");
+  syncRefDensity();
   updateRunButtonState();
   estimateRunTime();
 }

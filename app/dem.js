@@ -3,7 +3,7 @@
 import "./dom.js"; // evaluation order — see ../app.js
 import { smoothHeightsInPlace } from "../lib/dem-smoothing.js";
 import { t } from "./i18n.js";
-import { setGroupOpen, syncLoadedHighlights } from "./panel.js";
+import { giveBackControls, setGroupOpen, syncLoadedHighlights } from "./panel.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
 import { cancelActiveCompute } from "./compute-source.js";
@@ -87,19 +87,51 @@ export const DEM_EXAMPLES = [
     url: "https://simujaules.pedalhidrografi.co/dem/sampa_geral.tif" },
 ];
 
+// Read a response's body, moving the progress bar as it arrives. The size
+// comes from Content-Length; without one this is a plain arrayBuffer(). The
+// buffer is allocated once at that size (the largest example is 540 MB — a
+// list of chunks to join would hold it twice). A compressed response decodes
+// to a different length than the header says (and a cross-origin one does not
+// show us its Content-Encoding), so the buffer grows or is trimmed to fit.
+async function readBodyWithProgress(resp, isCurrent) {
+  const total = parseInt(resp.headers.get("content-length") || "", 10);
+  if (!(total > 0) || !resp.body) return resp.arrayBuffer();
+  let out = new Uint8Array(total);
+  const reader = resp.body.getReader();
+  let at = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!isCurrent()) { reader.cancel().catch(() => {}); return null; }
+    if (at + value.length > out.length) {
+      const bigger = new Uint8Array(Math.max(out.length * 2, at + value.length));
+      bigger.set(out.subarray(0, at));
+      out = bigger;
+    }
+    out.set(value, at);
+    at += value.length;
+    progressBar.style.width = `${Math.min(100, (at / total) * 100).toFixed(1)}%`;
+  }
+  return at === out.length ? out.buffer : out.buffer.slice(0, at);
+}
+
 export async function loadDemFromUrl(url, label) {
   const gen = ++state.demLoadGen;
   status.textContent = t("status.fetching", label);
+  progress.classList.add("active");
+  progressBar.style.width = "0%";
   try {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching ${url}`);
-    const buf = await resp.arrayBuffer();
+    const buf = await readBodyWithProgress(resp, () => gen === state.demLoadGen);
     if (gen !== state.demLoadGen) return; // a newer DEM load started while we were fetching — last click wins
+    progress.classList.remove("active");
     state.demSourceUrl = url;
     await loadDemFromArrayBuffer(buf, label, gen);
   } catch (err) {
     console.error(err);
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.error_generic", escapeHtml(err.message))}</span>`;
+    if (gen === state.demLoadGen) progress.classList.remove("active");
   }
 }
 
@@ -229,7 +261,9 @@ async function fabdemTileMissing(url) {
   }
 }
 
-export async function loadFabdemForView() {
+// `area` ({ south, north, west, east, label }) loads a fixed box instead of the
+// map's view — the Ariquemes example (app/examples.js).
+export async function loadFabdemForView(area = null) {
   if (creditsRefuse()) return; // public credits empty — before the load generation moves
   const gen = ++state.demLoadGen;
   if (!map) {
@@ -237,10 +271,10 @@ export async function loadFabdemForView() {
     return;
   }
   const bounds = map.getBounds();
-  const south = bounds.getSouth();
-  const north = bounds.getNorth();
-  const west  = bounds.getWest();
-  const east  = bounds.getEast();
+  const south = area ? area.south : bounds.getSouth();
+  const north = area ? area.north : bounds.getNorth();
+  const west  = area ? area.west  : bounds.getWest();
+  const east  = area ? area.east  : bounds.getEast();
   if (!Number.isFinite(south) || north <= south || east <= west) {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.map_bounds_failed")}</span>`;
     return;
@@ -432,7 +466,8 @@ export async function loadFabdemForView() {
 
     if (gen !== state.demLoadGen) return; // a newer DEM load started while we were fetching/mosaicking — last click wins
     state.demSourceUrl = `FABDEM viewport ${outWest.toFixed(2)},${outSouth.toFixed(2)} → ${outEast.toFixed(2)},${outNorth.toFixed(2)} (${placed} tile${placed === 1 ? "" : "s"})`;
-    await loadDemFromArrayBuffer(buf, `FABDEM ${outW}×${outH} (${placed} tile${placed === 1 ? "" : "s"})`, gen);
+    await loadDemFromArrayBuffer(buf,
+      area ? `${area.label} (FABDEM)` : `FABDEM ${outW}×${outH} (${placed} tile${placed === 1 ? "" : "s"})`, gen);
     if (failed > 0) {
       status.innerHTML = `<span style="color:#ff9d3d">${t("status.fabdem_partial", failed, opened.length)}</span>`;
     }
@@ -501,7 +536,7 @@ export async function cropDemToViewport() {
   state.demSourceUrl = null;
   try {
     const buf = writeRasterAsGeoTIFF(vals, demLike, "float32", Object.keys(extraMd).length ? extraMd : undefined);
-    await loadDemFromArrayBuffer(buf, label, gen);
+    await loadDemFromArrayBuffer(buf, label, gen, { derived: true });
   } catch (e) {
     status.innerHTML = `<span style="color:#ff6b6b">${escapeHtml(e.message)}</span>`;
   }
@@ -561,13 +596,15 @@ export async function downsampleDem(factor) {
   state.demSourceUrl = null; // local derivation, same convention as the crop
   try {
     const buf = writeRasterAsGeoTIFF(vals, demLike, "float32", Object.keys(extraMd).length ? extraMd : undefined);
-    await loadDemFromArrayBuffer(buf, label, gen);
+    await loadDemFromArrayBuffer(buf, label, gen, { derived: true });
   } catch (e) {
     status.innerHTML = `<span style="color:#ff6b6b">${escapeHtml(e.message)}</span>`;
   }
 }
 
-export async function loadDemFromArrayBuffer(buf, label, gen) {
+// `opts.derived`: the loaded terrain itself, cropped or resampled — the panel
+// keeps what an example set (see giveBackControls in panel.js).
+export async function loadDemFromArrayBuffer(buf, label, gen, opts = {}) {
   // A compute still running against the previous DEM would render arrays
   // sized to the old H×W onto the new grid — kill it before anything else.
   cancelActiveCompute();
@@ -784,6 +821,8 @@ export async function loadDemFromArrayBuffer(buf, label, gen) {
   syncRefDisplay();
   syncPointDisplays();
   clearResultText();
+  state.example = null; // the ready-made example on screen, if any (examples.js)
+  if (!opts.derived) giveBackControls();
 
   // Display metadata. For geographic DEMs (EPSG:4326), dx/dy are in
   // degrees and need to be converted to metres for cell-size and coverage

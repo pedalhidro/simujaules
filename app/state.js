@@ -163,6 +163,9 @@ export const state = {
   // proxy of refPopM/K. Nulled on ANY ref-set change (manual click, clear,
   // non-census placement, file load) — only a fresh census placement sets it.
   refPopM: null,
+  // Which ready-made example is on screen ("sampa" | "ariquemes" | null) —
+  // set by app/examples.js, dropped when another terrain arrives. Display only.
+  example: null,
   // Accessibility KPI cache from the last density run that carried the
   // pairwise ref↔ref energy matrix. { mat (Float32 K×K, OUTBOUND rows:
   // mat[i*K+j] = energy for ref i's trip to ref j under the run's mode),

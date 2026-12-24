@@ -18,7 +18,7 @@ hashes.
 
 - `app.js` + `app/` — all UI. Until v82 `app.js` was ONE 13,000-line module;
   it is now only the entry (a module map + imports) and the code lives in
-  32 modules under `app/`, one per concern, in the original order: `i18n`
+  34 modules under `app/`, one per concern, in the original order: `i18n`
   (PT/EN `STRINGS` table + `t()`), `panel` (parameter persistence,
   `readCost`, config I/O), `boot` (worker URLs + the DOMContentLoaded
   wiring), `map`, `state`, `compute-source`, `dom` (shared DOM handles),
@@ -33,8 +33,10 @@ hashes.
   the three steps, group summaries, "?" tips, the welcome card and the
   one-tap example, the phone sheet's height), `legend` (the key on the map,
   the value under the pointer, the result's arrival) and `share` (share
-  image + share link); then `attention` (usage counting, v98) and, last,
-  `credits` (the public credits widget, v99). `app.js`'s header lists
+  image + share link); then `attention` (usage counting, v98), `touch`
+  (phones and tablets, v100) and, last, `credits` (the public credits widget,
+  v99). `examples` (the ready-made examples, v100) sits between `bundle` and
+  `guide`. `app.js`'s header lists
   them with one line each. Older comments, the changelog and many rules
   below still say "`app.js`" for code that now sits in one of these files
   — read it as "the app's UI code" and grep `app/` for the function.
@@ -125,6 +127,8 @@ hashes.
   `app/` exists for its sake.
 - `sw.js` — service worker (precache + runtime cache). `index.html`,
   `manifest.webmanifest`, `icons/` are the PWA shell.
+- `examples/` — the welcome card's São Paulo example (terrain + setup, both
+  shipped) and the scripts that build them (not shipped). See its README.
 - `deploy.sh` — stages and rsyncs to `gs://simujaules`, served at
   `simujaules.pedalhidrografi.co` behind Cloudflare (cache invalidation is a
   CF purge, not a Cloud CDN invalidation). Only explicitly listed files ship;
@@ -708,11 +712,44 @@ hashes.
     the population (census or typed) until the person types their own
     (`dataset.auto`). Editing them re-evaluates the cache only, as before.
   - **First visit.** `#welcome-card` shows while `localStorage
-    ["simu-welcomed"]` is unset and no terrain is loaded. "Experimentar o
-    exemplo" = `runExampleTour()` (`app/guide.js`): loads `ex-aguapreta`
-    (~2 MB), sets the start at the valid cell nearest the centre and clicks
-    the ordinary run button. The same tour opens the help window.
+    ["simu-welcomed"]` is unset and no terrain is loaded; on a phone the
+    sheet peeks so the whole card fits. Its two example buttons, the two
+    first rows of 1A and the help window's button all call `runExample()`
+    (`app/examples.js`), which ends by clicking the ordinary run button.
+    - `sampa` reads `examples/sampa-30m.tif` and
+      `examples/sampa-30m-setup.zip` from the site itself (committed, staged
+      by `deploy.sh`, built by the scripts in `examples/`): streets, water,
+      bridges and 100 census points, compared under 150 kJ. NEVER turn it
+      into live pulls: the streets alone read 67 MB of paid storage per
+      visitor. The setup is an ordinary result-less bundle and is tied to the
+      terrain's exact grid: rebuild it with the terrain.
+    - `ariquemes` is a live FABDEM read (`loadFabdemForView(area)`): a PAID
+      path, so it has the credits gate, its two buttons are in `OFF_IDS`, and
+      `#ex-fabdem-view`'s `finally` covers the loader.
+    - An example's settings are LENT (`lendControls`/`giveBackControls`,
+      `app/panel.js`): never written to `simu-params`, and put back when
+      another terrain is loaded, except the ones the person changed. A new
+      example lists every control it sets.
     `localStorage["simu-groups"]` remembers which groups are open.
+  - **Phones and tablets** (v100; `app/touch.js` + the stylesheet). Safari on
+    iOS is the target and only Chromium runs here, so say so when reporting.
+    - One layout condition in THREE places: the "Phone rules" media query,
+      `phoneMq` in the inline sheet controller, `PHONE_LAYOUT` in
+      `app/dom.js`. Phone layout = sheet; ≤ 500 px tall and ≥ 640 px wide (a
+      phone on its side) = sidebar. Touch SIZES are a separate block,
+      `(max-width: 860px), (pointer: coarse)`, so tablets get them too.
+    - Anything pinned to an edge adds that side's `--sat/--sar/--sab/--sal`;
+      the sidebar's width is `--sidebar-w`. No field under 16 px on touch
+      (Safari zooms the page): e2e group `v` checks every field.
+    - `:hover` rules go inside `@media (hover: hover)`.
+    - Safari reports no `deviceMemory` and reloads a page that outgrows its
+      limit: `memBudgetBytes()` is a fixed 0.9 GB there (`isIOS()`).
+    - No `accept` with extensions iOS does not know (`.gpkg`, `.gpx`,
+      `.jsonld`): it greys the files out. Revoke a download's blob URL late
+      (60 s): Safari reads it after the person confirms.
+    - `#map-legend-src` (streets / free / difference on the map's key) only
+      sets `#energy-source`; `.refs-compact` (dots without numbers) is a class
+      on the map, set by `syncRefDensity()` in `points.js`.
   - **Usage counting** (`app/attention.js`, v98). Only reads
     `state` and the DOM. `lib/atencao.js` is a copy of
     `client/atencao.js` in pedalhidro/atencao plus one `export` line (the one
@@ -778,9 +815,9 @@ hashes.
     `LINK_PARAMS` with its validation.
   - **Help window.** Opening = three sentences, an inline SVG and the example
     button; the topics are folded `details.help-topic`. The inline scripts of
-    `index.html` are CSP-hashed and `test-app-shell.mjs` does NOT check the
-    hashes: avoid editing them (if you must, recompute the sha256 in the CSP
-    meta).
+    `index.html` are CSP-hashed: avoid editing them; if you must, recompute the
+    sha256 in the CSP meta (`test-app-shell.mjs` checks them since v100 and
+    prints the right one).
   - **Type and touch.** No text under 13 px (`--fs-s`); on touch every
     control has a 44 px target (small-look buttons get it from an invisible
     `::after`). Red errors stay exactly `<span style="color:#ff6b6b">` — the

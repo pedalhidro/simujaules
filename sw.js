@@ -30,7 +30,7 @@
 // lingering until manual reload.
 // The per-version history lives in CHANGELOG.md only (its newest heading
 // must equal VERSION — test-changelog.mjs checks it).
-const VERSION  = "v99";
+const VERSION  = "v100";
 const PRECACHE = `simu-precache-${VERSION}`;
 const RUNTIME  = `simu-runtime-${VERSION}`;
 
@@ -138,10 +138,12 @@ const PRECACHE_URLS = [
   "./app/geotiff.js",
   "./app/grid.js",
   "./app/bundle.js",
+  "./app/examples.js",
   "./app/guide.js",
   "./app/legend.js",
   "./app/share.js",
   "./app/attention.js",
+  "./app/touch.js",
   "./app/credits.js",
   // Pure helpers shared with the tests and headless tools.
   "./lib/atencao.js",
@@ -217,7 +219,7 @@ self.addEventListener("fetch", (event) => {
   // body clone here, and Cache.put refuses 206s anyway) go straight to the
   // network/HTTP cache. Returning without calling respondWith() lets the
   // browser handle the request normally.
-  if (/\.(tiff?|gpkg|fgb)$/i.test(url.pathname)) return;
+  if (/\.(tiff?|gpkg|fgb|zip)$/i.test(url.pathname)) return; // .zip: the example's setup goes with its .tif
 
   // Skip the Photon geocoder (the 🔍 address search) — handle()'s cache-first
   // would freeze each query's results forever and bloat RUNTIME with one
