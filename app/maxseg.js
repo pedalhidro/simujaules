@@ -445,6 +445,22 @@ export function recolorMaxsegStrokes() {
   for (const s of ms.strokes) s.stroke.setStyle({ color: maxsegColour(s.t) });
 }
 
+// Under the button: how many stretches are on the map, what the search had to
+// change (`notes`), and every stretch's figures folded away. Any other message
+// written to #maxseg-meta takes the fold with it.
+let figuresOpen = false; // as the person left it, from one search to the next
+function showFound(lines, maxKm, notes) {
+  const metaEl = document.getElementById("maxseg-meta");
+  if (!metaEl) return;
+  const n = lines.length, km = fmtNum(maxKm, 1);
+  const said = [n > 1 ? t("maxseg.found", fmtNum(n), km) : t("maxseg.found_one", km), ...notes];
+  metaEl.innerHTML = `${said.map(escapeHtml).join("<br/>")}
+    <details class="tech"${figuresOpen ? " open" : ""}><summary>${escapeHtml(t(n > 1 ? "maxseg.figures" : "maxseg.figures_one"))}</summary>
+    <div class="maxseg-lines">${lines.map(escapeHtml).join("<br/>")}</div></details>`;
+  const fold = metaEl.querySelector("details");
+  fold.addEventListener("toggle", () => { figuresOpen = fold.open; });
+}
+
 function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel, anchored = false, shape = "open", notes = [] }) {
   const { H, W } = state.dem;
   const segs = (m.segments && m.segments.length) ? m.segments : [m];
@@ -542,9 +558,7 @@ function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel, anchored = false
   // current viewport, and "found but off-screen" reads as "nothing happened".
   if (bounds) fitAboveSheet(bounds, { padding: [40, 40] });
   state.maxseg = { worker: null, line, strokes };
-  const metaEl = document.getElementById("maxseg-meta");
-  for (const note of notes) if (note) metaLines.push(note);
-  if (metaEl) metaEl.innerHTML = metaLines.map(escapeHtml).join("<br/>");
+  showFound(metaLines, Math.max(...segs.map((seg) => seg.lengthM)) / 1000, notes.filter(Boolean));
   const clr = document.getElementById("maxseg-clear");
   if (clr) clr.style.display = "";
 }

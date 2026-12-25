@@ -12,6 +12,16 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v116 — 2026-12-25
+
+> **Busca de trechos com menos texto.** Depois da busca (3C.c), o painel mostra uma
+> linha só: quantos trechos estão no mapa e de que tamanho. Os números de cada um
+> ficam guardados em *Os números de cada trecho*, ou num toque no trecho.
+
+- `app/maxseg.js` `showFound()`: summary, then what the search had to change (a
+  fixed point moved off water, for example), then a `details.tech` with the same
+  lines as before. It stays open or closed from one search to the next.
+
 ## v115 — 2026-12-25
 
 > **Fluxos prontos em áreas grandes: você decide.** Quando a parte do mapa é

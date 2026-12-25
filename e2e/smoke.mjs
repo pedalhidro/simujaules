@@ -1363,7 +1363,7 @@ async function groupCore(browser, port, F) {
             return window.__smoke.maxsegWrites > w0 && window.__smoke.live === 0 && /L = /.test(el.textContent);
           }, w0, { timeout: STEP_TIMEOUT, polling: 50 });
           await waitIdle(page);
-          const lines = await page.evaluate(() => document.getElementById("maxseg-meta").innerHTML.split(/<br\s*\/?>/));
+          const lines = await page.evaluate(() => document.querySelector("#maxseg-meta .maxseg-lines").innerHTML.split(/<br\s*\/?>/));
           return { lines, vectors: JSON.stringify((await mapDigest(page, { compact: true })).vectors) };
         };
         const plain = await search("1", "4", "0");
@@ -1389,7 +1389,7 @@ async function groupCore(browser, port, F) {
             return window.__smoke.maxsegWrites > w0 && window.__smoke.live === 0 && /L = /.test(el.textContent);
           }, w0, { timeout: STEP_TIMEOUT, polling: 50 });
           await waitIdle(page);
-          const lines = await page.evaluate(() => document.getElementById("maxseg-meta").innerHTML.split(/<br\s*\/?>/));
+          const lines = await page.evaluate(() => document.querySelector("#maxseg-meta .maxseg-lines").innerHTML.split(/<br\s*\/?>/));
           return { lines, vectors: JSON.stringify((await mapDigest(page, { compact: true })).vectors) };
         };
         const cellOf = (line) => Number((/~(\d+) m/.exec(line) || [])[1]);
@@ -1437,7 +1437,7 @@ async function groupCore(browser, port, F) {
               }
             });
             const d = document.getElementById("maxseg-anchor-display"), pick = document.getElementById("maxseg-anchor-pick");
-            return { lines: document.getElementById("maxseg-meta").innerHTML.split(/<br\s*\/?>/), ends, marker,
+            return { lines: document.querySelector("#maxseg-meta .maxseg-lines").innerHTML.split(/<br\s*\/?>/), ends, marker,
               display: d.textContent, set: d.classList.contains("set"), pressed: pick.getAttribute("aria-pressed"),
               picking: m.getContainer().classList.contains("picking-point"),
               clearShown: document.getElementById("maxseg-anchor-clear").style.display !== "none" };
@@ -1516,7 +1516,7 @@ async function groupCore(browser, port, F) {
           });
           const row = document.getElementById("maxseg-end-row"), sel = document.getElementById("maxseg-end-mode");
           const ep = document.getElementById("maxseg-end-pick");
-          return { lines: document.getElementById("maxseg-meta").innerHTML.split(/<br\s*\/?>/), ends, markers,
+          return { lines: document.querySelector("#maxseg-meta .maxseg-lines").innerHTML.split(/<br\s*\/?>/), ends, markers,
             rowShown: row.style.display !== "none", mode: sel.value, label: document.getElementById("maxseg-anchor-label").textContent,
             endPickShown: ep.style.display !== "none", endPressed: ep.getAttribute("aria-pressed"),
             picking: m.getContainer().classList.contains("picking-point"),
@@ -3482,7 +3482,7 @@ async function groupFirst(browser, port, F) {
       await page.waitForFunction((what) => {
         if (document.getElementById("status").querySelector('span[style*="ff6b6b"]')) return true;
         if (document.getElementById("map-legend-src").hidden || document.getElementById("progress").classList.contains("active")) return false;
-        return what !== "stretches" || /^S\d+:/m.test(document.getElementById("maxseg-meta").innerText);
+        return what !== "stretches" || /S\d+:/.test(document.getElementById("maxseg-meta").textContent);
       }, what, { timeout: 180_000, polling: 100 });
       await waitIdle(page);
       const err = await errorText();
@@ -3584,9 +3584,15 @@ async function groupFirst(browser, port, F) {
         await done("stretches");
         const r = await result();
         if (r.points !== 200 || !r.compared || !(r.stretches >= 2)) throw new Error("no stretches at the end of the flow: " + JSON.stringify(r));
-        const km = await page.evaluate(() => [...document.getElementById("maxseg-meta").innerText.matchAll(/L = ([\d,]+) km/g)].map((m) => +m[1].replace(",", ".")));
+        const km = await page.evaluate(() => [...document.getElementById("maxseg-meta").textContent.matchAll(/L = ([\d,]+) km/g)].map((m) => +m[1].replace(",", ".")));
         if (km.length !== r.stretches || km[0] < 4.9 || km[0] > 5.2) throw new Error("not stretches of 5 km: " + km);
-        if (!(await page.isVisible("#maxseg-meta"))) throw new Error("their figures are folded away");
+        // One short line in the panel, the figures one tap away.
+        const panel = () => page.evaluate(() => document.getElementById("maxseg-meta").innerText.trim());
+        const short = await panel();
+        if (!(await page.isVisible("#maxseg-meta")) || !short.startsWith(r.stretches + " trechos de até 5") || /S1:/.test(short)) throw new Error("not one short line: " + short);
+        await page.click("#maxseg-meta summary");
+        if (!/S1:/.test(await panel())) throw new Error("the figures do not open");
+        await page.click("#maxseg-meta summary");
         const status = await page.evaluate(() => document.getElementById("status").textContent);
         if (!status.startsWith(r.stretches + " trechos de 5 km")) throw new Error("the status line does not say it: " + status);
         return { ...r, km };
