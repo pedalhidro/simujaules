@@ -58,11 +58,16 @@
 //   fonts, geocoder, FABDEM, FlatGeobuf, census) is ABORTED — group t feeds the
 //   FGB water pull by replacing flatgeobuf.deserialize in the page instead.
 //
-// WHITELIST (the only one)
-//   A console error is tolerated only if its text is exactly
+// WHITELIST (these two)
+//   1. A console error is tolerated only if its text is exactly
 //   "Failed to load resource: net::ERR_BLOCKED_BY_CLIENT" (optionally
 //   ".Inspector") AND its location URL is one this harness aborted (always an
 //   external host). The tolerated hosts are listed in the report.
+//   2. A worker script whose request was cancelled (net::ERR_ABORTED) because
+//   the PAGE stopped that worker before it had answered anything — the app drops
+//   a timing probe when the grid changes under it, and on a slow machine that
+//   falls inside the worker's importScripts. One cancelled request per worker
+//   stopped, at the same moment (settleCancelled); any other one is a problem.
 
 import http from "node:http";
 import fs from "node:fs";
@@ -206,19 +211,23 @@ const INIT_SCRIPT = `(() => {
         super(url, opts);
         S.created++; S.live++;
         S.workerUrls.push(String(url).replace(location.origin, ""));
-        this.__smokeDead = false;
+        this.__smokeDead = false; this.__smokeAnswered = false;
         // Which engine served each density-pool slice ("wasm32" / "wasm64",
         // or "js" — energy-worker.js replies carry no engine tag), and any
         // wasm → JS hand-over. Read by the steps that must know.
         this.addEventListener("message", (ev) => {
           const d = ev.data;
+          this.__smokeAnswered = true;
           if (!d) return;
           if (d.kind === "done" && d.partial) S.slices.push(d.engine || "js");
           else if (d.kind === "engine-fallback") S.fallbacks.push(String(d.reason));
         });
       }
       terminate() {
-        if (!this.__smokeDead) { this.__smokeDead = true; S.live--; }
+        if (!this.__smokeDead) {
+          this.__smokeDead = true; S.live--;
+          if (!this.__smokeAnswered) window.__smokeWorkerStopped(Date.now());
+        }
         return super.terminate();
       }
     };
@@ -237,6 +246,18 @@ const INIT_SCRIPT = `(() => {
 
 // ---------------------------------------------------------------- the run
 const problems = [];            // fatal findings (exit 1)
+const cancelled = [];           // worker scripts whose request was cancelled: {url, error, t}
+const stopped = [];             // when the page stopped a worker that had not answered yet
+// See WHITELIST 2. Both clocks are this machine's; the slack is for a busy one
+// delivering the event late.
+function settleCancelled() {
+  let n = 0;
+  for (const { t, ...problem } of cancelled) {
+    const i = stopped.findIndex((s) => Math.abs(t - s) <= 2000);
+    if (i < 0) problems.push(problem); else { stopped.splice(i, 1); n++; }
+  }
+  return n;
+}
 const whitelisted = [];         // tolerated console errors (pattern + count)
 const report = {
   harness: "simujaules-smoke/2",
@@ -301,11 +322,13 @@ async function newContext(browser, port, opts = {}) {
     abortedUrls.add(url);
     return route.abort("blockedbyclient");
   });
+  await ctx.exposeBinding("__smokeWorkerStopped", (_, t) => { stopped.push(t); });
   ctx.on("requestfailed", (req) => {
     const url = req.url();
-    if (url.startsWith(ownOrigin + "/")) {
-      problems.push({ type: "same-origin-request-failed", url: url.slice(ownOrigin.length), error: req.failure()?.errorText || "" });
-    }
+    if (!url.startsWith(ownOrigin + "/")) return;
+    const problem = { type: "same-origin-request-failed", url: url.slice(ownOrigin.length), error: req.failure()?.errorText || "" };
+    if (problem.error === "net::ERR_ABORTED" && /^\/(graph-engine|energy-worker|wasm-worker)\.js(\?|$)/.test(problem.url)) cancelled.push({ ...problem, t: Date.now() });
+    else problems.push(problem);
   });
   ctx.on("response", (resp) => {
     const url = resp.url();
@@ -3174,12 +3197,14 @@ async function main() {
     pattern: "console 'Failed to load resource: net::ERR_BLOCKED_BY_CLIENT' whose location URL is a request this harness aborted (external host)",
     hosts: Object.keys(wl).sort(),
   };
+  const startups = settleCancelled(); // depends on the machine's speed: said below, not in the report
   report.problems = problems;
   report.ok = problems.length === 0;
   if (OUT) fs.writeFileSync(OUT, JSON.stringify(report, null, 2) + "\n");
   fs.rmSync(WORK, { recursive: true, force: true });
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
   console.error(`[smoke] ${report.ok ? "PASS" : "FAIL"} — ${report.steps.filter((s) => s.ok).length}/${report.steps.length} steps ok, ${problems.length} problem(s), ${secs} s${OUT ? " -> " + OUT : ""}`);
+  if (startups) console.error(`[smoke]   ${startups} worker(s) stopped by the page while still loading`);
   if (!report.ok) for (const p of problems) console.error("[smoke]   problem:", JSON.stringify(p));
   process.exit(report.ok ? 0 : 1);
 }
