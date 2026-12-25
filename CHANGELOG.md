@@ -12,6 +12,14 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v117 — 2026-12-25
+
+> **Créditos públicos também com cartão.** Além do Pix, a recarga aceita cartão,
+> até R$ 500, na página do Mercado Pago, que pede o CPF do titular.
+
+- `lib/creditos.js` and `lib/creditos.css`: copies of `client/` in
+  `pedalhidro/atencao`, re-synced.
+
 ## v116 — 2026-12-25
 
 > **Busca de trechos com menos texto.** Depois da busca (3C.c), o painel mostra uma
