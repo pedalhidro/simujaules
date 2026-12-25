@@ -15,6 +15,7 @@ import { formatEnergy, formatSci } from "./estimate.js";
 import { COLORMAPS, colormap, routeColour } from "./colormaps.js";
 import { syncMapLegend } from "./legend.js";
 import { reachBounds, reachFillUnit, reachPercent } from "../lib/reach.js";
+import { STREETS_RGB, TERRAIN_RGB, dualRanges, intensity, reservoirRng } from "../lib/dual-scale.js";
 
 // ---- Passes channel (v86) ---------------------------------------------------
 // A density run with the pair-flow option carries up to three more fields the
@@ -256,8 +257,8 @@ export function rerenderCachedResult() {
   // After a compare run, the scenario selector switches BOTH layers.
   // Energy: constrained (default) / unconstrained / difference field.
   // Passes: constrained / unconstrained, and in "difference" mode the two
-  // scenarios render TOGETHER — constrained in light red, unconstrained in
-  // light green, shared scale (no subtraction; overlap blends to yellow).
+  // scenarios render TOGETHER — constrained in orange, unconstrained in blue
+  // (no subtraction; overlap adds up to white).
   // Pure re-render — no recompute.
   const energySel = document.getElementById("energy-source")?.value || "constrained";
   const energy = displayedEnergyField();
@@ -353,6 +354,7 @@ export function rerenderCachedResult() {
     state.passesDataUrl = out.url;
     state.lastPassesAutoMin = out.lo;
     state.lastPassesAutoMax = out.hi;
+    syncTerrainPlaceholders(out);
   } else if (passes) {
     const blend = document.getElementById("passes-blend")?.value || "plus-lighter";
     const gamma = parseFloat(document.getElementById("passes-gamma")?.value);
@@ -552,23 +554,6 @@ export function passesAsDensity(field, W, H) {
   return out;
 }
 
-// Deterministic RNG for the percentile reservoir samplers below. The auto
-// bounds ("auto = p90" etc.) must be IDENTICAL across re-renders of the same
-// field — with Math.random every render drew a different 100k-cell sample, so
-// the first render, a style refresh, and a range reset each showed slightly
-// different "auto" numbers. Fixed-seed mulberry32: same field + options →
-// bit-identical bounds; statistically equivalent to Math.random for sampling.
-function reservoirRng() {
-  let a = 0x9e3779b9;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 export function renderFieldToDataURL(field, W, H, opts) {
   const N = W * H;
   if (opts.densityNormalize) field = passesAsDensity(field, W, H);
@@ -692,16 +677,6 @@ export function renderFieldToDataURL(field, W, H, opts) {
         else if (tc > 1) tc = 1;
         [r2, g2, b2] = colormap(tc);
         a2 = Math.round(t * 255);
-      } else if (opts.tint && opts.tintOpacityRamp) {
-        // Graph-mode difference view only: match buildGraphFieldLayer's vector
-        // channel exactly — constant hue, opacity 0.3+0.7*t (NOT rgb*t) — so
-        // the raster terrain channel and the orange network vectors read at
-        // the same visual intensity for equal traffic. The plain rgb*t ramp
-        // below is what raster-mode's difference view (renderDualPassesToDataURL)
-        // still relies on and must stay untouched.
-        const [tr, tg, tb] = opts.tint;
-        r2 = tr; g2 = tg; b2 = tb;
-        a2 = Math.round((0.3 + 0.7 * t) * 255);
       } else if (opts.tint) {
         // Solid colour scaled by intensity (the orange/azure difference channels);
         // alpha = intensity so dark cells are transparent and additive blends sum.
@@ -736,73 +711,22 @@ export function renderFieldToDataURL(field, W, H, opts) {
 }
 
 // Two-scenario passes render for the "difference" view: constrained passes in
-// ORANGE, unconstrained in AZURE BLUE, ADDITIVELY blended on a SHARED scale.
-// The bases are additive complements (sum = white), so overlap goes to MAX
-// brightness where both scenarios route together, and the alpha adds too so
-// coincident corridors pop. The blue–orange axis stays discriminable under
-// red–green colour-blindness (unlike the old red/green). No subtraction — the
-// user reads where each scenario routes its traffic.
-// Per-channel controls: the A (orange/constrained = network) channel uses the
-// regular passes inputs; the B (blue/unconstrained = terrain) channel takes
-// optional overrides that fall back to A's RESOLVED values when blank — so by
-// default both channels share one scale (comparable), and each knob can diverge
-// independently. Auto bounds are p10/p90 over BOTH fields' positive cells.
+// ORANGE, unconstrained in AZURE BLUE, ADDITIVELY blended. The bases are
+// additive complements (sum = white), so overlap goes to MAX brightness where
+// both scenarios route together, and the alpha adds too so coincident corridors
+// pop. The blue–orange axis stays discriminable under red–green
+// colour-blindness (unlike the old red/green). No subtraction — the user reads
+// where each scenario routes its traffic.
+// Each channel has its OWN range (v109): the automatic ones leave as much
+// orange as blue on the map (lib/dual-scale.js), so the same brightness is not
+// the same number in the two colours — type the same max in 3C.a and 3C.b for
+// that. γ and N of the B (blue/unconstrained = terrain) channel fall back to
+// A's when blank.
 export function renderDualPassesToDataURL(constrained, unconstrained, W, H, opts) {
-  const N = W * H;
-  // Both channels → density units (counts ×1/(H·W)²; existing densities untouched).
-  constrained = passesAsDensity(constrained, W, H);
-  unconstrained = passesAsDensity(unconstrained, W, H);
-  const winA = opts.meanWindow && opts.meanWindow > 1 ? opts.meanWindow : 1;
-  const winB = opts.meanWindowB && opts.meanWindowB > 1
-    ? opts.meanWindowB
-    : (opts.meanWindowB == null ? winA : 1);
-  const a = winA > 1 ? boxBlur2D(constrained, W, H, winA) : constrained;
-  const b = winB > 1 ? boxBlur2D(unconstrained, W, H, winB) : unconstrained;
-
-  // Shared auto bounds: reservoir-sample positive cells from both fields.
-  const SAMPLE_CAP = 100_000;
-  const samples = new Float32Array(SAMPLE_CAP);
-  const rand = reservoirRng(); // deterministic: auto bounds stable across re-renders
-  let collected = 0, seen = 0;
-  for (const f of [a, b]) {
-    for (let i = 0; i < N; i++) {
-      const v = f[i];
-      if (!Number.isFinite(v) || v <= 0) continue;
-      if (collected < SAMPLE_CAP) samples[collected++] = v;
-      else {
-        const j = Math.floor(rand() * (seen + 1));
-        if (j < SAMPLE_CAP) samples[j] = v;
-      }
-      seen++;
-    }
-  }
-  let autoLo = 0, autoHi = 1;
-  if (collected > 0) {
-    const sorted = samples.subarray(0, collected).slice().sort();
-    const at = (p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p / 100))];
-    autoLo = at(10);
-    autoHi = at(90);
-  }
-  let lo = opts.userMin != null ? opts.userMin : autoLo;
-  let hi = opts.userMax != null ? opts.userMax : autoHi;
-  if (!Number.isFinite(lo)) lo = 0;
-  if (!Number.isFinite(hi) || hi <= lo) hi = lo + 1;
-  const span = hi - lo;
+  const { a, b, lo, hi, loB, hiB, gammaB, winB } = dualPassesFields(constrained, unconstrained, W, H, opts);
   const gammaExp = Math.max(0.01, opts.gamma ?? 1);
-  // Green channel: explicit overrides, else inherit red's resolved values.
-  let loB = opts.userMinB != null ? opts.userMinB : lo;
-  let hiB = opts.userMaxB != null ? opts.userMaxB : hi;
-  if (!Number.isFinite(loB)) loB = lo;
-  if (!Number.isFinite(hiB) || hiB <= loB) hiB = loB + 1;
-  const spanB = hiB - loB;
-  const gammaExpB = Math.max(0.01, opts.gammaB ?? gammaExp);
-
-  // Channel bases on the COLOURBLIND-SAFE blue–yellow opponent axis (survives
-  // red–green CVD, unlike the old red/green), picked as ADDITIVE COMPLEMENTS so
-  // their per-channel sum is exactly white (255,255,255) = maximum brightness
-  // where both scenarios route together; each alone is maximally discriminable.
-  const RA = 255, GA = 165, BA = 60;   // warm orange — A = constrained (network)
-  const RB = 0,   GB = 90,  BB = 195;  // azure blue  — B = unconstrained (terrain)
+  const gammaExpB = Math.max(0.01, gammaB);
+  const [RA, GA, BA] = STREETS_RGB, [RB, GB, BB] = TERRAIN_RGB;
 
   // Stride-downsample on huge DEMs (stride=1 → byte-identical under the cap).
   const { stride, outW, outH } = overlayCanvasDims(W, H);
@@ -816,15 +740,7 @@ export function renderDualPassesToDataURL(constrained, unconstrained, W, H, opts
     for (let oc = 0; oc < outW; oc++) {
       const i = srcR * W + oc * stride;
       const o = or * outW + oc;
-      let tA = (a[i] - lo) / span;
-      let tB = (b[i] - loB) / spanB;
-      // Full clamp on BOTH ends: a value below the channel's min must floor
-      // at 0, not go negative — a negative channel would subtract from the
-      // additive sum and could erase the other channel entirely.
-      if (!Number.isFinite(tA) || a[i] <= 0 || tA < 0) tA = 0;
-      else if (tA > 1) tA = 1;
-      if (!Number.isFinite(tB) || b[i] <= 0 || tB < 0) tB = 0;
-      else if (tB > 1) tB = 1;
+      let tA = intensity(a[i], lo, hi), tB = intensity(b[i], loB, hiB);
       if (tA <= 0 && tB <= 0) { img.data[4 * o + 3] = 0; continue; }
       if (gammaExp !== 1 && tA > 0) tA = Math.pow(tA, gammaExp);
       if (gammaExpB !== 1 && tB > 0) tB = Math.pow(tB, gammaExpB);
@@ -835,7 +751,20 @@ export function renderDualPassesToDataURL(constrained, unconstrained, W, H, opts
     }
   }
   ctx.putImageData(img, 0, 0);
-  return { url: canvas.toDataURL(), lo, hi, loB, hiB };
+  return { url: canvas.toDataURL(), lo, hi, loB, hiB, gammaB, winB };
+}
+
+// The two channels as they are painted (density units, mean filter applied) and
+// the range of each.
+export function dualPassesFields(constrained, unconstrained, W, H, opts) {
+  // counts ×1/(H·W)²; existing densities untouched
+  constrained = passesAsDensity(constrained, W, H);
+  unconstrained = passesAsDensity(unconstrained, W, H);
+  const winA = opts.meanWindow > 1 ? opts.meanWindow : 1;
+  const winB = opts.meanWindowB == null ? winA : Math.max(1, opts.meanWindowB);
+  const a = winA > 1 ? boxBlur2D(constrained, W, H, winA) : constrained;
+  const b = winB > 1 ? boxBlur2D(unconstrained, W, H, winB) : unconstrained;
+  return { a, b, ...dualRanges(a, b, opts), gammaB: opts.gammaB ?? opts.gamma ?? 1, winB };
 }
 
 // ============================================================================
@@ -1276,4 +1205,14 @@ export function syncRangePlaceholders() {
   const pHi = document.getElementById("passes-vmax");
   if (pLo && state.lastPassesAutoMin != null) pLo.placeholder = formatSci(state.lastPassesAutoMin);
   if (pHi && state.lastPassesAutoMax != null) pHi.placeholder = formatSci(state.lastPassesAutoMax);
+}
+
+// 3C.b in the difference view: what the blue is painted with, shown in the
+// empty inputs (which stay empty: automatic, or following the streets').
+export function syncTerrainPlaceholders({ loB, hiB, gammaB, winB }) {
+  const put = (id, v) => { const el = document.getElementById(id); if (el) el.placeholder = v; };
+  put("passes-vmin-b", formatSci(loB));
+  put("passes-vmax-b", formatSci(hiB));
+  put("passes-gamma-b", String(gammaB));
+  put("passes-mean-window-b", String(winB));
 }

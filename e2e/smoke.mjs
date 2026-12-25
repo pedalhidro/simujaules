@@ -459,6 +459,30 @@ function checkEye(before, on, after) {
 // hashed in the page. Sorted so creation order of unrelated layers can't matter.
 // compact: vectors collapsed to {count, sha} (graph mode draws one polyline
 // per edge — hundreds of entries).
+// The passes picture of the difference view, unmixed: how much orange (streets)
+// and how much blue (free terrain) is left once what both share, white, is
+// taken out. Weighed as the eye does: the orange counts 1.36 times the blue.
+async function orangeAndBlue(page) {
+  return await page.evaluate(async () => {
+    const img = window.__smokeMap.getPane("passesPane").querySelector("img");
+    if (!img) return null;
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const g = c.getContext("2d");
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let orange = 0, blue = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const streets = d[i] / 255, terrain = (d[i + 2] - 60 * streets) / 195, left = (terrain - streets) * d[i + 3] / 255;
+      if (left > 0) blue += left; else orange -= 1.36 * left;
+    }
+    return { orange: Math.round(orange), blue: Math.round(blue), ratio: +(blue / orange).toFixed(2) };
+  });
+}
+
+const near1 = (ratio) => ratio > 0.85 && ratio < 1.18;
+
 async function mapDigest(page, { compact = false } = {}) {
   const d = await page.evaluate(async () => {
     const m = window.__smokeMap;
@@ -1926,6 +1950,38 @@ async function groupNet(browser, port, F) {
       const kpi = await uiText(page, ["kpi-out1", "kpi-out2", "kpi-meta", "kpi-warn"]);
       return { refs, ...run, kpi, ...drop(await singleDigest(page, "m-density"), "_buf") };
     });
+    // The passes of a compare run in the difference view: on automatic, as much
+    // orange (streets) as blue (terrain). A maximum typed for the streets takes
+    // the terrain's along; the same ends typed for both are one scale.
+    await step("m.net-difference-commensurate", async () => {
+      await setChecked(page, "vec-compare", true);
+      const run = await runCompute(page);
+      const c0 = await page.evaluate(() => window.__smoke.created);
+      const ENDS = ["passes-vmin", "passes-vmax", "passes-vmin-b", "passes-vmax-b"];
+      const ends = () => page.evaluate((ids) => ids.map((id) => { const e = document.getElementById(id); return Number(e.value || e.placeholder); }), ENDS);
+      const type = async (values) => {
+        for (const [k, id] of ENDS.entries()) await setValue(page, id, values[k] ?? "");
+        await clickId(page, "refresh-style");
+        await waitIdle(page);
+        return { ...(await orangeAndBlue(page)), ends: await ends() };
+      };
+      await setValue(page, "energy-source", "difference");
+      await waitIdle(page);
+      const auto = await type([]);
+      const [min, max, , maxB] = auto.ends;
+      if (!auto.ends.every(Number.isFinite)) throw new Error("the ends are not shown: " + auto.ends);
+      if (!near1(auto.ratio)) throw new Error("orange and blue differ: " + JSON.stringify(auto));
+      const dimmer = await type([, 3 * max]);
+      if (Math.abs(dimmer.ends[3] / (3 * maxB) - 1) > 0.05) throw new Error("the terrain did not follow the streets: " + JSON.stringify({ auto, dimmer }));
+      const oneScale = await type([min, max, min, max]);
+      if (near1(oneScale.ratio)) throw new Error("the same ends typed for both were not used: " + JSON.stringify(oneScale));
+      const back = await type([]);
+      if (JSON.stringify(back) !== JSON.stringify(auto)) throw new Error("the automatic ranges did not come back: " + JSON.stringify({ auto, back }));
+      if ((await page.evaluate(() => window.__smoke.created)) !== c0) throw new Error("a colour range started a computation");
+      await setValue(page, "energy-source", "constrained");
+      await setChecked(page, "vec-compare", false);
+      return { ...run, auto, dimmer, oneScale };
+    });
     // Pair flow (v86) on a density COMPARE run: the trips between references
     // that fit a budget, summed along their routes (importance), the same
     // count over free terrain (v90), and the trips only the terrain allows
@@ -2223,6 +2279,36 @@ async function groupGraph(browser, port, F) {
       await setValue(page, "n-refs", NET_REFS.length);
       for (const rc of NET_REFS) await clickCell(page, rc);
       return { refs: (await uiText(page, ["ref-display"]))["ref-display"], ...(await g("n-density")) };
+    });
+    // The same on a street-graph result, with the streets as an image (mean
+    // filter on) and as lines (off), where the blue is an image of its own.
+    await step("n.graph-difference-commensurate", async () => {
+      await setChecked(page, "vec-compare", true);
+      const run = await runGraphCompute(page);
+      await setValue(page, "energy-source", "difference");
+      await waitIdle(page);
+      const image = await orangeAndBlue(page);
+      if (!near1(image.ratio)) throw new Error("orange and blue differ: " + JSON.stringify(image));
+      await setValue(page, "passes-mean-window", "");
+      await clickId(page, "refresh-style");
+      await waitIdle(page);
+      const lines = await page.evaluate(() => {
+        const pane = window.__smokeMap.getPane("passesPane"), c = pane.querySelector("canvas");
+        const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+        let orange = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i + 3] && d[i] > d[i + 2]) orange++;
+        return { orange, terrainImage: !!pane.querySelector("img") };
+      });
+      const terrain = await orangeAndBlue(page);
+      // Until v108 every cell a route touched was at least 30 % blue.
+      if (!lines.orange || !lines.terrainImage || terrain.orange || !terrain.blue || terrain.blue > 3 * image.blue) {
+        throw new Error("lines: " + JSON.stringify({ lines, terrain, image }));
+      }
+      await setValue(page, "passes-mean-window", "5");
+      await setValue(page, "energy-source", "constrained");
+      await setChecked(page, "vec-compare", false);
+      await runGraphCompute(page);
+      return { ...run, image, lines, terrain };
     });
     // The colours panel serves the street-graph result too: it takes the
     // same palette, range and blend.

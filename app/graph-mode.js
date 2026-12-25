@@ -6,10 +6,11 @@ import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
 import { networkLineWeightPx } from "./network-view.js";
 import {
-  applyEnergyOverlay, applyLayerControls, applyPassesOverlay, passesAsDensity, readRangeInput,
-  renderDualPassesToDataURL, renderFieldToDataURL, syncRangePlaceholders, updateLegendTicks,
+  applyEnergyOverlay, applyLayerControls, applyPassesOverlay, dualPassesFields, passesAsDensity,
+  readRangeInput, renderDualPassesToDataURL, renderFieldToDataURL, syncRangePlaceholders,
+  syncTerrainPlaceholders, updateLegendTicks,
 } from "./render.js";
-import { formatSci } from "./estimate.js";
+import { STREETS_RGB, TERRAIN_RGB } from "../lib/dual-scale.js";
 import { applyColormapToLegend, colormap, routeColour } from "./colormaps.js";
 
 // ------- "Follow the vectors" graph mode -------
@@ -100,10 +101,8 @@ export function computeNetworkGraphToken() {
 // additive complements (sum to white where both routes coincide) and stay
 // discriminable under red–green colour-blindness. Keeping the route lines on the
 // same constants means they never drift from the field tints.
-const NET_ORANGE = [255, 165, 60];
-const TERR_BLUE  = [0, 90, 195];
-export const NET_ORANGE_CSS = `rgb(${NET_ORANGE[0]}, ${NET_ORANGE[1]}, ${NET_ORANGE[2]})`;
-export const TERR_BLUE_CSS  = `rgb(${TERR_BLUE[0]}, ${TERR_BLUE[1]}, ${TERR_BLUE[2]})`;
+export const NET_ORANGE_CSS = `rgb(${STREETS_RGB[0]}, ${STREETS_RGB[1]}, ${STREETS_RGB[2]})`;
+export const TERR_BLUE_CSS  = `rgb(${TERRAIN_RGB[0]}, ${TERRAIN_RGB[1]}, ${TERRAIN_RGB[2]})`;
 
 // Flat raster-index path → Leaflet [lat,lng] cell-centre polyline.
 function rasterPathToLatLngs(p) {
@@ -258,7 +257,7 @@ export function removeGraphLayers() {
 // Build one colored-polyline-per-edge vector layer for a per-edge field.
 // greyscale matches the raster passes layer; colormap matches the energy layer.
 // Returns a layerGroup with `_range = [lo, hi]` for the legend.
-function buildGraphFieldLayer(graph, field, { pane, greyscale, tint, minId, maxId, percentiles, skipZero }) {
+function buildGraphFieldLayer(graph, field, { pane, greyscale, tint, range, minId, maxId, percentiles, skipZero }) {
   if (state.dem) field = passesAsDensity(field, state.dem.W, state.dem.H); // counts → density units
   // Collect drawable values. skipZero mirrors the raster's treatZeroAsTransparent:
   // zero / unreached edges DON'T draw, so the result reads as corridors instead
@@ -277,6 +276,7 @@ function buildGraphFieldLayer(graph, field, { pane, greyscale, tint, minId, maxI
   const uMin = readRangeInput(minId, null), uMax = readRangeInput(maxId, null);
   if (uMin != null) lo = uMin;
   if (uMax != null) hi = uMax;
+  if (range) [lo, hi] = range; // typed ends included
   const span = hi > lo ? hi - lo : 1;
   const gamma = Math.max(0.05, parseFloat(document.getElementById("passes-gamma")?.value) || 1);
   const weight = Math.max(1.5, networkLineWeightPx());
@@ -379,7 +379,6 @@ export function renderGraphOverlay() {
   const diffView = energySel === "difference";
   const numOr = (id, fb) => { const v = parseFloat(document.getElementById(id)?.value); return Number.isFinite(v) ? v : fb; };
   const intOr = (id, fb) => { const v = parseInt(document.getElementById(id)?.value, 10); return Number.isFinite(v) ? v : fb; };
-  const phB = (id, v) => { const el = document.getElementById(id); if (el) el.placeholder = v; };
   // 3C.a network channel: precise VECTORS when "filtro média N" is empty; a
   // rasterised + mean-smoothed grid when N is set (so it respects the mean filter
   // exactly like the terrain raster). A rasterised network can't share the single
@@ -389,9 +388,20 @@ export function renderGraphOverlay() {
   const netWin = parseInt(document.getElementById("passes-mean-window")?.value, 10);
   const netRasterize = showNet && Number.isFinite(netWin) && netWin > 1;
 
+  // Difference: the streets on the grid, painted together with the terrain or,
+  // drawn as vectors, only to give each colour its range (lib/dual-scale.js).
+  const netGrid = showNet && (netRasterize || showTerr) ? rasterizeGraphPasses(graph, result.edgePasses) : null;
+  const dualOpts = {
+    userMin: readRangeInput("passes-vmin", null), userMax: readRangeInput("passes-vmax", null),
+    gamma: numOr("passes-gamma", 1), meanWindow: netRasterize ? netWin : 1,
+    userMinB: readRangeInput("passes-vmin-b", null), userMaxB: readRangeInput("passes-vmax-b", null),
+    gammaB: numOr("passes-gamma-b", null), meanWindowB: intOr("passes-mean-window-b", null),
+  };
+  const dual = netGrid && showTerr && !netRasterize ? dualPassesFields(netGrid, terrainPasses, W, H, dualOpts) : null;
+
   if (showNet && !netRasterize) {
     state.graphPassesLayer = buildGraphFieldLayer(graph, result.edgePasses, {
-      pane: "passesPane", greyscale: !diffView, tint: diffView ? NET_ORANGE : null,
+      pane: "passesPane", greyscale: !diffView, tint: diffView ? STREETS_RGB : null, range: dual && [dual.lo, dual.hi],
       minId: "passes-vmin", maxId: "passes-vmax", percentiles: [10, 90], skipZero: true });
     if (state.graphPassesLayer) {
       state.graphPassesLayer.addTo(map);
@@ -402,26 +412,20 @@ export function renderGraphOverlay() {
 
   if (netRasterize && showTerr) {
     // Difference: rasterised network (orange, A) + terrain (azure, B) → one image.
-    const netGrid = rasterizeGraphPasses(graph, result.edgePasses);
     if (netGrid) {
-      const gammaB = numOr("passes-gamma-b", null), winB = intOr("passes-mean-window-b", null);
-      const out = renderDualPassesToDataURL(netGrid, terrainPasses, W, H, {
-        userMin: readRangeInput("passes-vmin", null), userMax: readRangeInput("passes-vmax", null),
-        gamma: numOr("passes-gamma", 1), meanWindow: netWin,
-        userMinB: readRangeInput("passes-vmin-b", null), userMaxB: readRangeInput("passes-vmax-b", null),
-        gammaB, meanWindowB: winB,
-      });
+      const out = renderDualPassesToDataURL(netGrid, terrainPasses, W, H, dualOpts);
       state.passesDataUrl = out.url;
       state.lastPassesAutoMin = out.lo; state.lastPassesAutoMax = out.hi;
-      // 3C.b placeholders = the RESOLVED B (terrain) values; inputs stay empty.
-      phB("passes-vmin-b", out.loB != null ? formatSci(out.loB) : "=");
-      phB("passes-vmax-b", out.hiB != null ? formatSci(out.hiB) : "=");
-      phB("passes-gamma-b", String(gammaB != null ? gammaB : numOr("passes-gamma", 1)));
-      phB("passes-mean-window-b", String(winB != null && winB > 1 ? winB : netWin));
+      syncTerrainPlaceholders(out);
     } else state.passesDataUrl = null;
+  } else if (dual) {
+    // Difference with the streets as vectors: only the terrain (azure) is an image.
+    state.passesDataUrl = renderFieldToDataURL(dual.b, W, H, {
+      userMin: dual.loB, userMax: dual.hiB, gamma: dual.gammaB, tint: TERRAIN_RGB, treatZeroAsTransparent: true,
+    }).url;
+    syncTerrainPlaceholders(dual);
   } else if (netRasterize) {
     // Constrained: rasterised network only → single greyscale raster.
-    const netGrid = rasterizeGraphPasses(graph, result.edgePasses);
     if (netGrid) {
       const out = renderFieldToDataURL(netGrid, W, H, {
         usePercentileBounds: true, percentiles: [10, 90], maxAboveMin: true,
@@ -433,36 +437,18 @@ export function renderGraphOverlay() {
       state.lastPassesAutoMin = out.lo; state.lastPassesAutoMax = out.hi;
     } else state.passesDataUrl = null;
   } else if (showTerr) {
-    // Terrain passes raster (network is vectors or absent). When terrain is the
-    // displayed PRIMARY channel (unconstrained) it uses the PRIMARY controls —
-    // exactly like raster mode, so the mean filter (default 5) applies and it
-    // isn't thin. In the difference view it's the B-channel override, inheriting
-    // the A value where empty.
-    const terrPrimary = !showNet;
-    const aGamma = numOr("passes-gamma", 1), aWin = intOr("passes-mean-window", 1);
-    const gamma = terrPrimary ? aGamma : numOr("passes-gamma-b", aGamma);
-    const win   = terrPrimary ? aWin   : intOr("passes-mean-window-b", aWin);
-    const uMin = terrPrimary ? readRangeInput("passes-vmin", null)
-      : (readRangeInput("passes-vmin-b", null) ?? readRangeInput("passes-vmin", null));
-    const uMax = terrPrimary ? readRangeInput("passes-vmax", null)
-      : (readRangeInput("passes-vmax-b", null) ?? readRangeInput("passes-vmax", null));
+    // Terrain passes only: the PRIMARY controls, exactly like raster mode, so the
+    // mean filter (default 5) applies and it isn't thin.
+    const win = intOr("passes-mean-window", 1);
     const out = renderFieldToDataURL(terrainPasses, W, H, {
       usePercentileBounds: true, percentiles: [10, 90], maxAboveMin: true,
-      userMin: uMin, userMax: uMax,
-      gamma, meanWindow: win > 1 ? win : 1,
-      useGreyscale: !diffView, tint: diffView ? TERR_BLUE : null, tintOpacityRamp: diffView,
+      userMin: readRangeInput("passes-vmin", null), userMax: readRangeInput("passes-vmax", null),
+      gamma: numOr("passes-gamma", 1), meanWindow: win > 1 ? win : 1,
+      useGreyscale: !diffView, tint: diffView ? TERRAIN_RGB : null,
       treatZeroAsTransparent: true, densityNormalize: true,
     });
     state.passesDataUrl = out.url;
-    if (!showNet) { state.lastPassesAutoMin = out.lo; state.lastPassesAutoMax = out.hi; }
-    // Difference view: surface the RESOLVED terrain values as the 3C.b placeholders
-    // — the inputs stay empty (= inheriting) but show the inferred number, not "=".
-    if (showNet) {
-      phB("passes-vmin-b", out.lo != null ? formatSci(out.lo) : "=");
-      phB("passes-vmax-b", out.hi != null ? formatSci(out.hi) : "=");
-      phB("passes-gamma-b", String(gamma));
-      phB("passes-mean-window-b", String(win > 1 ? win : 1));
-    }
+    state.lastPassesAutoMin = out.lo; state.lastPassesAutoMax = out.hi;
   } else {
     state.passesDataUrl = null;
   }
