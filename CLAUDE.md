@@ -798,8 +798,10 @@ hashes.
       `#ex-fabdem-view`'s `finally` covers the loader.
     - `standard` (FABDEM of the view, its streets, 200 census points, 200 kJ,
       compared) and `segments` (the same, then 3C.c with 10 × 5 km, by its own
-      button) run where the map is: `FLOW_MAX_DEG2` refuses larger views. Both
-      are PAID paths. The streets are asked for the whole terrain
+      button) run where the map is. Over `FLOW_ASK_DEG2` they ask first (`ask()`,
+      a modal `<dialog>`, before anything moves; v115), with a warning when not
+      even one worker fits (`densityWorkerBytes()`); over what the loaders
+      take (`FGB_PULL_MAX_DEG2`) they refuse. Both are PAID paths. The streets are asked for the whole terrain
       (`streetsArea()`), not for the view, which may have moved. Every
       step checks that its terrain and its flow (`flowGen`) are still the
       current ones. `placeCensusRefPoints()` answers "no_census" where nobody

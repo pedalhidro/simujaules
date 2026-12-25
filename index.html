@@ -1052,8 +1052,8 @@
       box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6); padding: 18px 18px 14px;
     }
     .welcome-card[hidden] { display: none; }
-    .welcome-card h2 { margin: 0 0 8px; font-family: var(--font-text); font-size: 20px; font-weight: 600; line-height: 1.25; }
-    .welcome-card p { margin: 0 0 12px; font-size: var(--fs-m); line-height: 1.45; color: var(--text); }
+    :is(.welcome-card, .ask-card) h2 { margin: 0 0 8px; font-family: var(--font-text); font-size: 20px; font-weight: 600; line-height: 1.25; }
+    :is(.welcome-card, .ask-card) p { margin: 0 0 12px; font-size: var(--fs-m); line-height: 1.45; color: var(--text); }
     .welcome-primary {
       display: flex; align-items: center; justify-content: center; gap: 4px 8px; flex-wrap: wrap;
       min-height: 48px; margin-bottom: 8px; font-size: var(--fs-l);
@@ -1063,6 +1063,13 @@
     .welcome-second:disabled { opacity: 0.5; }
     .welcome-second { display: flex; align-items: center; justify-content: center; gap: 2px 8px; flex-wrap: wrap; min-height: 48px; margin-bottom: 8px; }
     .welcome-card .welcome-foot { margin: 10px 0 0; font-size: var(--fs-s); color: var(--muted); }
+    /* A question before something heavy (app/examples.js). */
+    .ask-card {
+      width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; padding: 18px;
+      background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+    }
+    .ask-card::backdrop { background: rgba(0, 0, 0, 0.55); }
     /* What the colours mean, on the map itself. */
     .map-legend {
       position: fixed; z-index: 904; right: calc(12px + var(--sar)); bottom: calc(26px + var(--sab)); width: 220px;

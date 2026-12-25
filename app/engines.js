@@ -43,20 +43,26 @@ export function memBudgetBytes() {
 export function densityPoolSize({ N, K, round, nDirs = 8, hasNet = false, engine = null, pair = 0 }) {
   if (!K) return 1;
   const cores = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
+  const bytesPerWorker = densityWorkerBytes({ N, round, nDirs, hasNet, engine, pair });
+  const memCap = Math.max(1, Math.floor(memBudgetBytes() / bytesPerWorker));
+  const overrideN = maxWorkersOverride();
+  return overrideN
+    ? Math.max(1, Math.min(K, overrideN))
+    : Math.max(1, Math.min(K, cores, memCap));
+}
+
+// What one density worker holds. The pool never goes under one worker, so a
+// terrain where even this is over memBudgetBytes() may well end the page.
+export function densityWorkerBytes({ N, round, nDirs = 8, hasNet = false, engine = null, pair = 0 }) {
   // nDirs > 8: densityField precomputes f64 long-edge cost tables per worker
   // (8 B/cell per long move, both travel directions resident in round mode)
   // — see energy-worker.js longTables. Budget them or a 16-direction run on
   // a big DEM OOMs the pool that 38 B/cell would have allowed.
   const nLong = { 16: 8, 32: 24, 64: 56, 128: 120 }[nDirs] || 0;
   const tableBytes = 8 * nLong * (round ? 2 : 1);
-  const bytesPerWorker = engine
+  return engine
     ? wasmJobBytes({ N, density: true, round, nDirs, hasNet, pair }).total
     : ((round ? 55 : 38) + tableBytes + 4 * Number(pair)) * N;
-  const memCap = Math.max(1, Math.floor(memBudgetBytes() / bytesPerWorker));
-  const overrideN = maxWorkersOverride();
-  return overrideN
-    ? Math.max(1, Math.min(K, overrideN))
-    : Math.max(1, Math.min(K, cores, memCap));
 }
 
 // The #max-workers override (0 = auto). A set value is also the user vouching
