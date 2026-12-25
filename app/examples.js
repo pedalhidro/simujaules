@@ -175,9 +175,7 @@ async function standard() {
   const live = () => mine === flowGen && state.dem === dem;
   // The whole terrain's streets, wherever the map has moved meanwhile. (A new
   // terrain has none, so a mask here is this pull's.)
-  await loadFgbNetwork({
-    south: dem.originY - dem.H * dem.dy, north: dem.originY, west: dem.originX, east: dem.originX + dem.W * dem.dx,
-  });
+  await loadFgbNetwork();
   if (!live() || !state.networkMask) return false;
   await lendControls(Object.keys(STANDARD_CONTROLS), () => setControls(STANDARD_CONTROLS));
   const n = +STANDARD_CONTROLS["n-refs"];

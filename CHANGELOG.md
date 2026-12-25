@@ -12,6 +12,31 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v113 — 2026-12-25
+
+> **Ruas do terreno inteiro, e a escolha do cenário sempre no mapa.** As buscas de
+> ruas em 1B trazem as ruas de todo o terreno, onde quer que o mapa esteja; antes,
+> só as da parte à vista. E os botões *ruas* / *livre* / *diferença* continuam no
+> mapa quando só as passagens estão ligadas, e também quando o cálculo segue o
+> traçado exato das ruas.
+
+- `streetsArea()` (`app/network.js`) is the one answer to where the streets are
+  searched, for Overpass and for the cloud file: the terrain's extent. A terrain
+  over the reader's limit (`FGB_PULL_MAX_DEG2`, 10 square degrees) still gets the
+  part in view, and 1B now says that it is only a part. The button reads *Buscar
+  as ruas deste terreno*.
+- The key on the map was hidden whenever neither the energy nor the reach was
+  drawn, and the scenario buttons with it. It now stays while a result has
+  passes to show or a scenario to choose. For the passes alone it says in words
+  what the picture shows (they have no unit to put on a scale); in the difference
+  view, which colour is which.
+- After a comparison along the exact street lines the buttons never showed, as
+  they looked at the grid's result only (`canSwitchScenario()` in
+  `app/legend.js`). They are not offered where they would change nothing: a trips
+  channel of 3C alone on the map.
+- Tests: `m.net-` and `n.graph-scenarios-of-the-passes-alone`,
+  `s.streets-of-the-whole-terrain`.
+
 ## v112 — 2026-12-25
 
 > **Ruas sem as vias expressas, agora também na busca rápida.** A opção de 1B

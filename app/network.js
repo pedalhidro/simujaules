@@ -646,8 +646,9 @@ const sayable = (key) => Object.assign(new Error(t(key)), { sayable: true }); //
 // Rasterise an array of WGS84 polylines ([[lat,lng], …] each) onto the DEM
 // grid and install the result as the active network (mask, meta, rendering,
 // compute invalidation). Shared tail for non-gpkg network sources (OSM).
-// `skipped`: ways the main-road option left out.
-function installNetworkFromLines(lines, srsId, sourceLabel, meta = null, skipped = 0) {
+// `skipped`: ways the main-road option left out. `part`: only the part of the
+// terrain that was in view was searched (streetsArea).
+function installNetworkFromLines(lines, srsId, sourceLabel, meta = null, skipped = 0, part = false) {
   const { originX, originY, H, W, dx, dy } = state.dem;
   const lineWidth = Math.max(1, parseInt(document.getElementById("vec-width")?.value, 10) || 1);
   const halfWidth = (lineWidth - 1) >> 1;
@@ -684,7 +685,7 @@ function installNetworkFromLines(lines, srsId, sourceLabel, meta = null, skipped
     // Pulled streets say where they come from in plain words; a file keeps its label.
     `${/^(OSM|FGB)/.test(sourceLabel) ? t("net.src_osm") : escapeHtml(sourceLabel)} · ` +
     t("status.net_meta_drawn", fmtNum(rasterised), fmtNum(networkCells), fmtNum(100 * networkCells / (W * H), 1)) +
-    skippedLine(skipped);
+    skippedLine(skipped) + (part ? `<br/>${t("net.part_only")}` : "");
   document.getElementById("vec-meta").removeAttribute("data-i18n");
   status.textContent = t("status.network_loaded");
   state.lastResult = null;
@@ -715,6 +716,19 @@ function installNetworkFromLines(lines, srsId, sourceLabel, meta = null, skipped
 // API, over the intersection of the current map view and the DEM extent.
 export const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
 
+// Where the two street searches look: the whole terrain, wherever the map is (as
+// the water does). Streets cut off at the window's edge look like streets that
+// end there, and a route has no way on. A terrain over the reader's limit
+// (FGB_PULL_MAX_DEG2) gets the streets of the part in view, and 1B says so.
+// null = the map shows none of such a terrain.
+export function streetsArea({ originX, originY, H, W, dx, dy }, view = map.getBounds()) {
+  const all = { south: originY - H * dy, north: originY, west: originX, east: originX + W * dx, part: false };
+  if ((all.east - all.west) * (all.north - all.south) <= FGB_PULL_MAX_DEG2) return all;
+  const south = Math.max(view.getSouth(), all.south), north = Math.min(view.getNorth(), all.north);
+  const west = Math.max(view.getWest(), all.west), east = Math.min(view.getEast(), all.east);
+  return south < north && west < east ? { south, north, west, east, part: true } : null;
+}
+
 export async function loadOsmNetwork() {
   if (!state.dem) {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.load_dem_first")}</span>`;
@@ -730,16 +744,12 @@ export async function loadOsmNetwork() {
   // identity is a correct guard against installing this pull onto a DEM
   // that changed while the Overpass fetch/parse was in flight.
   const demRef = state.dem;
-  const { originX, originY, H, W, dx, dy } = state.dem;
-  const b = map.getBounds();
-  const south = Math.max(b.getSouth(), originY - H * dy);
-  const north = Math.min(b.getNorth(), originY);
-  const west  = Math.max(b.getWest(),  originX);
-  const east  = Math.min(b.getEast(),  originX + W * dx);
-  if (!(south < north && west < east)) {
+  const area = streetsArea(state.dem);
+  if (!area) {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.osm_no_intersect")}</span>`;
     return;
   }
+  const { south, north, west, east, part } = area;
   const osmBtn = document.getElementById("vec-osm");
   if (osmBtn) osmBtn.disabled = true;
   progress.classList.add("active");
@@ -793,7 +803,7 @@ export async function loadOsmNetwork() {
     status.textContent = t("status.osm_rasterising", fmtNum(lines.length));
     // Let the status paint before the synchronous rasterise.
     await new Promise((r) => setTimeout(r, 0));
-    installNetworkFromLines(lines, 4326, "OSM highway=*", meta, skipped);
+    installNetworkFromLines(lines, 4326, "OSM highway=*", meta, skipped, part);
   } catch (err) {
     if (!err.sayable) console.error("[osm]", err);
     status.innerHTML = `<span style="color:#ff6b6b">${err.sayable ? escapeHtml(err.message) : t("status.osm_failed", escapeHtml(err.message))}</span>`;
@@ -807,7 +817,7 @@ export async function loadOsmNetwork() {
 // (built by amora's build-viario.py from Geofabrik OSM, hosted on gs://telhas
 // — CORS `*`). The FGB's packed Hilbert
 // R-tree lets flatgeobuf.deserialize(url, rect) fetch ONLY the bytes inside
-// the view∩DEM bbox via HTTP Range requests — no Overpass dependency, no
+// the terrain's bbox via HTTP Range requests — no Overpass dependency, no
 // server-side timeout, and bridge/tunnel/layer come as real columns (raw OSM
 // values; normalized below exactly like the Overpass pull, so the two sources
 // are interchangeable downstream). Reuses the flatgeobuf 3.36.0 the census
@@ -883,9 +893,7 @@ export async function fgbStream(url, rect, onFeature, onHeader) {
   ]);
 }
 
-// `area` ({south, north, west, east}): pull there instead of in the map view
-// (the ready-made flows ask for the whole terrain, wherever the map has moved).
-export async function loadFgbNetwork(area = null) {
+export async function loadFgbNetwork() {
   if (creditsRefuse()) return; // public credits empty
   if (!state.dem) {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.load_dem_first")}</span>`;
@@ -902,17 +910,12 @@ export async function loadFgbNetwork(area = null) {
     return;
   }
   const demRef = state.dem;              // epoch token, same as loadOsmNetwork
-  const { originX, originY, H, W, dx, dy } = state.dem;
-  const b = map.getBounds();
-  const view = area || { south: b.getSouth(), north: b.getNorth(), west: b.getWest(), east: b.getEast() };
-  const south = Math.max(view.south, originY - H * dy);
-  const north = Math.min(view.north, originY);
-  const west  = Math.max(view.west,  originX);
-  const east  = Math.min(view.east,  originX + W * dx);
-  if (!(south < north && west < east)) {
+  const area = streetsArea(state.dem);
+  if (!area) {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.osm_no_intersect")}</span>`;
     return;
   }
+  const { south, north, west, east, part } = area;
   // Soft cap: an accidental continental-zoom pull would stream a huge share
   // of the file. Overpass self-limits via its server timeout; here we refuse
   // politely with the window size in km. The cap is the FABDEM window cap
@@ -975,7 +978,7 @@ export async function loadFgbNetwork(area = null) {
     progressBar.style.width = "80%";
     status.textContent = t("status.osm_rasterising", fmtNum(lines.length));
     await new Promise((r) => setTimeout(r, 0));   // let the status paint
-    installNetworkFromLines(lines, 4326, "FGB viário (América do Sul)", meta, skipped);
+    installNetworkFromLines(lines, 4326, "FGB viário (América do Sul)", meta, skipped, part);
   } catch (err) {
     if (!err.sayable) console.error("[fgb-net]", err);
     status.innerHTML = `<span style="color:#ff6b6b">${err.sayable ? escapeHtml(err.message) : t("status.fgb_failed")}</span>`; // the cause is in the console
