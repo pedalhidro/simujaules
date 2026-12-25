@@ -382,7 +382,7 @@ runBtn.addEventListener("click", async () => {
       const ll = pixelToLatLng(r, c);
       return { r, c, lat: ll ? ll.lat : null, lng: ll ? ll.lng : null };
     }),
-    popM: state.refPopM,
+    popM: state.refPopM, popFrom: state.refPopFrom,
     eMax, eMaxMode, mode: densityMode,
   } : null;
 

@@ -62,8 +62,8 @@ const ARIQUEMES_CONTROLS = {
   "mode": "from", "e-max": "0", "want-topn": false, "want-density": false,
   "vec-graph-mode": false,
 };
-// The standard flow. Reference points: people of the census; where nobody was
-// counted (outside Brazil), spread evenly along the streets instead.
+// The standard flow. Reference points where people live; where nobody does,
+// spread evenly along the streets instead.
 const STANDARD_CONTROLS = {
   "mode": "from", "e-max": "200", "e-max-mode": "leg",
   "want-topn": false, "want-pairflow": false,
@@ -225,9 +225,9 @@ async function standard() {
   if (!live()) return false;
   const placed = await placeCensusRefPoints(n);
   if (!live()) return false;
-  if (placed === "no_census") {
+  if (placed === "no_people") {
     await lendControls(["ref-sampling"], () => setControls({ "ref-sampling": "sobol" }));
-    status.textContent = t("flow.no_census", fmtNum(n));
+    status.textContent = t("flow.nobody", fmtNum(n));
     placeRandomRefPoints(n);
   }
   if (!state.refPoints.length) return false;

@@ -12,6 +12,27 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v117 — 2026-12-25
+
+> **O mundo inteiro.** Ruas, pontes, rios e lagos agora vêm da nuvem para qualquer
+> lugar, não só para a América do Sul, e os pontos de referência caem onde as
+> pessoas moram em qualquer país: Censo 2022 no Brasil, Kontur no resto do mundo.
+> Num terreno de fronteira valem os dois, sem contar ninguém duas vezes. O *Fluxo
+> padrão* (grupo 0) funciona em Copenhague como em São Paulo.
+
+- `lib/cloud-files.js` (new): the table of the cloud's parts and `cloudFiles(what,
+  rect)`. South America stays one file of each kind; the rest of the world is 13
+  parts (amora's `scripts/build-mundo.py`, monthly, on R2 only).
+- `fgbStreamArea()` (`app/network.js`) reads every file that holds an area as if
+  they were one, for 1B, 1C and 1D; what crosses a cut is in both files and is
+  handed over once (`featureKey`).
+- `placeCensusRefPoints()`: `peopleOf()` reads the census where the terrain may
+  touch Brazil and Kontur Population (~400 m hexagons, CC BY 4.0) where the census
+  does not cover the terrain; `cellsOutside()` keeps the hexagons that touch no
+  census sector. `state.refPopFrom` says whose count it is (3B's label, the status
+  line, the share image's credits, `refPopFrom` in a bundle).
+- On Brazil's side a broken world file leaves the census alone, and says so.
+
 ## v116 — 2026-12-25
 
 > **Busca de trechos com menos texto.** Depois da busca (3C.c), o painel mostra uma

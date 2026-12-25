@@ -1,14 +1,16 @@
 // Map clicks → source / destination / reference points: markers, the
 // reference set with undo/redo, Sobol/Halton and census placement, ref I/O.
 import "./graph-mode.js"; // evaluation order — see ../app.js
+import { CLOUD_FILES } from "../lib/cloud-files.js";
 import {
-  clippedPolyArea, haltonPoint2D, pointInPolygon, polyArea, sobolPoint2D, sobolScalar1D,
+  cellsOutside, clippedPolyArea, haltonPoint2D, pointInPolygon, polyArea, sobolPoint2D, sobolScalar1D,
 } from "../lib/census-sampler.js";
 import { fmtLatLng, t } from "./i18n.js";
 import { syncLoadedHighlights } from "./panel.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
 import { runBtn, status } from "./dom.js";
+import { fgbStream } from "./network.js";
 import { drawMode } from "./draw.js";
 import {
   latLngToPixel, networkConstraintActive, pixelToLatLng, pointStreets, snapToNetwork,
@@ -382,6 +384,7 @@ function refSnapshot() {
     dst: state.dst ? [state.dst[0], state.dst[1]] : null,
     qmc: state.qmcIndex,
     popM: state.refPopM,
+    popFrom: state.refPopFrom,
     cap: document.getElementById("n-refs")?.value ?? null,
   };
 }
@@ -441,6 +444,7 @@ function refRestore(snap) {
   state.qmcIndex = snap.qmc;
   kpiInvalidate();                 // rows were keyed to the set being replaced
   state.refPopM = snap.popM;
+  state.refPopFrom = snap.popFrom;
   const capInput = document.getElementById("n-refs");
   if (capInput && snap.cap != null) capInput.value = snap.cap;
   if (state.dem) {
@@ -542,29 +546,87 @@ export function placeRandomRefPoints(n) {
   refHistorySettle();
 }
 
-// ---- Census (IBGE 2022) population-weighted reference sampling ------------
+// ---- Population-weighted reference sampling --------------------------------
 // A live, in-browser port of census/sample_census.py. Instead of spreading
 // references uniformly, it samples them by where people actually live: fetch
-// the census setores intersecting the DEM bbox from a cloud FlatGeobuf (HTTP
-// Range queries — only the bbox slice transfers, not the ~450 MB national
-// file), weight each setor by pop·(area clipped to the DEM / full area), pick
-// setores by a 1-D Sobol inverse-CDF, and drop each point inside its setor
-// with a 2-D Sobol rejection draw. Brazil-only; needs the network. Structural
-// parity with the Python (NOT bit-parity — there's no harness pairing them).
+// the areas with a population that intersect the DEM bbox from a cloud
+// FlatGeobuf (HTTP Range queries — only the bbox slice transfers), weight each
+// by pop·(area clipped to the DEM / full area), pick areas by a 1-D Sobol
+// inverse-CDF, and drop each point inside its area with a 2-D Sobol rejection
+// draw. Structural parity with the Python (NOT bit-parity — there's no harness
+// pairing them).
+// Two sources (v117): the sectors of Brazil's 2022 census (~450 MB, built by
+// census/build_fgb.py) and, for the rest of the world, Kontur Population
+// (hexagons of ~400 m, CC BY 4.0; amora's scripts/build-mundo.py). Both live in
+// the cloud bucket, NOT in the deployed app bundle.
 const CENSUS_FGB_URL =
   "https://storage.googleapis.com/simujaules/census/setores_br_pop.fgb";
-// Built + uploaded out-of-band by census/build_fgb.py — it lives in the cloud
-// bucket, NOT in the deployed app bundle (deploy.sh never stages census/).
+const WORLD_POPULATION_FGB_URL = CLOUD_FILES + "world-population.fgb";
 // Coarse Brazil bbox: skip the (multi-MB) index walk for DEMs that can't
 // possibly intersect the national census coverage.
 const BRAZIL_BBOX = { xmin: -74.5, ymin: -34.5, xmax: -28.5, ymax: 6.0 };
+// The census holds its empty sectors too, so in Brazil it covers the terrain
+// whole. Covering less than this, there is sea or another country in it.
+const CENSUS_COVERS = 0.99;
+
+// The populated (and, for the census, the empty) areas of `url` over the DEM bbox:
+// { parts: [poly…], box, w: people inside the bbox, clip: area inside it }.
+async function populatedAreas(url, bb, read) {
+  const areas = [];
+  const rect = { minX: bb.xmin, minY: bb.ymin, maxX: bb.xmax, maxY: bb.ymax };
+  await read(url, rect, (f) => {
+    const pop = +f?.properties?.pop;
+    const g = f?.geometry;
+    const parts = g?.type === "Polygon" ? [g.coordinates]
+      : g?.type === "MultiPolygon" ? g.coordinates : null;
+    if (!parts) return;
+    let full = 0, clip = 0;
+    let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+    for (const rings of parts) {
+      full += polyArea(rings);
+      clip += clippedPolyArea(rings, bb);
+      for (const p of rings[0]) {
+        if (p[0] < minx) minx = p[0]; if (p[0] > maxx) maxx = p[0];
+        if (p[1] < miny) miny = p[1]; if (p[1] > maxy) maxy = p[1];
+      }
+    }
+    if (full <= 0) return;
+    // pop weighted by in-extent area
+    areas.push({ parts, box: { minx, miny, maxx, maxy }, clip, w: pop > 0 ? pop * Math.min(1, clip / full) : 0 });
+  });
+  return areas;
+}
+async function readCensus(url, rect, onFeature) {
+  for await (const f of flatgeobuf.deserialize(url, rect)) onFeature(f);
+}
+
+// Everybody inside the DEM bbox: { areas, from: "census" | "kontur" | "both",
+// noWorld: true when the world's file could not be read beside the census }.
+async function peopleOf(bb) {
+  const mayBeBrazil = !(bb.xmax < BRAZIL_BBOX.xmin || bb.xmin > BRAZIL_BBOX.xmax ||
+    bb.ymax < BRAZIL_BBOX.ymin || bb.ymin > BRAZIL_BBOX.ymax);
+  const sectors = mayBeBrazil ? await populatedAreas(CENSUS_FGB_URL, bb, readCensus) : [];
+  const census = sectors.filter((s) => s.w > 0);
+  let covered = 0;
+  for (const s of sectors) covered += s.clip;
+  if (covered >= CENSUS_COVERS * (bb.xmax - bb.xmin) * (bb.ymax - bb.ymin)) return { areas: census, from: "census" };
+  try {
+    const cells = await populatedAreas(WORLD_POPULATION_FGB_URL, bb, fgbStream);
+    const world = cellsOutside(cells.filter((c) => c.w > 0), sectors);
+    return { areas: census.concat(world), from: !world.length ? "census" : census.length ? "both" : "kontur" };
+  } catch (err) {
+    if (!census.length) throw err;
+    console.warn("[population] world", err); // Brazil's own coast must not depend on it
+    return { areas: census, from: "census", noWorld: true };
+  }
+}
 
 // sobolScalar1D, pointInRing/pointInPolygon, ringArea/polyArea and
 // clipRingToBbox/clippedPolyArea come from lib/census-sampler.js.
 // Place `want` references sampled from census population over the DEM bbox.
 // Async + detached from placeRandomRefPoints (the sync QMC paths are unchanged).
-// Resolves to "placed", "no_census" (nobody counted there: another country, or
-// no populated sector) or undefined (anything else; the status line says what).
+// Resolves to "placed", "no_people" (nobody lives there, by either source) or
+// undefined (anything else; the status line says what).
 export async function placeCensusRefPoints(want) {
   const fail = (key, ...a) =>
     void (status.innerHTML = `<span style="color:#ff6b6b">${escapeHtml(t(key, ...a))}</span>`);
@@ -572,11 +634,6 @@ export async function placeCensusRefPoints(want) {
   if (!state.dem.isGeographic) return fail("census.geographic");
   if (typeof flatgeobuf === "undefined") return fail("census.lib_missing");
   const bb = state.dem.bbox;     // {xmin,ymin,xmax,ymax} lon/lat
-  if (bb.xmax < BRAZIL_BBOX.xmin || bb.xmin > BRAZIL_BBOX.xmax ||
-      bb.ymax < BRAZIL_BBOX.ymin || bb.ymin > BRAZIL_BBOX.ymax) {
-    fail("census.outside_brazil");
-    return "no_census";
-  }
   if (state.censusInFlight) return;
   const demRef = state.dem;
   state.censusInFlight = true;
@@ -584,36 +641,13 @@ export async function placeCensusRefPoints(want) {
   if (btn) btn.disabled = true;
   status.textContent = t("census.fetching");
   try {
-    // 1. Fetch setores intersecting the DEM bbox (HTTP Range over the .fgb).
-    const rect = { minX: bb.xmin, minY: bb.ymin, maxX: bb.xmax, maxY: bb.ymax };
-    const setores = [];          // { parts:[poly…], box:{minx…}, w }
+    // 1. The populated areas intersecting the DEM bbox (HTTP Range over the .fgb).
+    const { areas: setores, from, noWorld } = await peopleOf(bb);
     let totalW = 0;
-    for await (const f of flatgeobuf.deserialize(CENSUS_FGB_URL, rect)) {
-      const pop = +f?.properties?.pop;
-      if (!Number.isFinite(pop) || pop <= 0) continue;
-      const g = f.geometry;
-      const parts = g?.type === "Polygon" ? [g.coordinates]
-        : g?.type === "MultiPolygon" ? g.coordinates : null;
-      if (!parts) continue;
-      let full = 0, clip = 0;
-      let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
-      for (const rings of parts) {
-        full += polyArea(rings);
-        clip += clippedPolyArea(rings, bb);
-        for (const p of rings[0]) {
-          if (p[0] < minx) minx = p[0]; if (p[0] > maxx) maxx = p[0];
-          if (p[1] < miny) miny = p[1]; if (p[1] > maxy) maxy = p[1];
-        }
-      }
-      if (full <= 0) continue;
-      const w = pop * Math.min(1, clip / full);   // pop weighted by in-extent area
-      if (!(w > 0)) continue;
-      setores.push({ parts, box: { minx, miny, maxx, maxy }, w });
-      totalW += w;
-    }
-    // Another terrain arrived meanwhile: these sectors are not its own.
+    for (const s of setores) totalW += s.w;
+    // Another terrain arrived meanwhile: these people are not its own.
     if (state.dem !== demRef) return;
-    if (!setores.length || totalW <= 0) { fail("census.no_setores"); return "no_census"; }
+    if (!setores.length || totalW <= 0) { fail("census.nobody"); return "no_people"; }
 
     // 2. Population-weighted setor selection: 1-D Sobol → inverse CDF.
     const cdf = new Float64Array(setores.length);
@@ -667,9 +701,11 @@ export async function placeCensusRefPoints(want) {
     // each placed ref represents refPopM/placed of them. Assigned AFTER the
     // addRefPoint loop (addRefPoint nulls it on every ref-set change).
     state.refPopM = placed > 0 ? totalW : null;
-    status.textContent = skipped
-      ? t("census.placed.skipped", placed, skipped)
-      : t("census.placed", placed);
+    state.refPopFrom = from;
+    const said = skipped
+      ? t("census.placed.skipped", placed, skipped, t("census.from_" + from))
+      : t("census.placed", placed, t("census.from_" + from));
+    status.textContent = noWorld ? `${said} ${t("census.no_world")}` : said;
     return "placed";
   } catch (err) {
     if (state.dem === demRef) fail("census.fetch_failed", err?.message || String(err));

@@ -244,6 +244,8 @@ function mapCredits() {
   });
   // Streets pulled from OpenStreetMap are OSM data even over a blank basemap.
   if (state.networkMask && !out.some((s) => /OpenStreetMap/i.test(s))) out.push("© OpenStreetMap contributors");
+  // The points, where they stand for Kontur's population (CC BY 4.0).
+  if (state.refPopM != null && state.refPopFrom !== "census") out.push("© Kontur (CC BY 4.0)");
   return out;
 }
 

@@ -72,6 +72,19 @@ hashes.
   browser keeps their pieces for a day: `fgbStream` puts the file's ETag in the
   address (`fgbVersionedUrl`), or one read mixes two files. Read them through
   `fgbStream` only.
+  **The whole world** (v117): streets, lakes and rivers are one file each for South
+  America (amora's `build-viario.py`, weekly) and 13 parts for the rest (amora's
+  `build-mundo.py`, monthly, on R2 only). Which files hold an area:
+  `lib/cloud-files.js`, whose boxes are `build-mundo.py`'s `PARTES` — change both or
+  neither (a box too small leaves a place without streets and without an error).
+  Read an area with `fgbStreamArea(what, rect, …)`, never one file by name: at a
+  cut the same street is in two files, and it hands it over once. A file that
+  cannot be read fails the pull; half the streets must not pass for all.
+  **People** (v117): `peopleOf()` in `app/points.js`. The census (all its sectors,
+  the empty ones too) wherever it covers the terrain; Kontur (`world-population.fgb`,
+  an estimate, CC BY 4.0 — the credit in the help and on the share image is the
+  licence's condition) for what it does not. A hexagon that touches a sector is the
+  census's, or people at the border and on the coast count twice.
 - `energy-worker.js` — the compute engine (Web Worker): Dijkstra with
   passes count, A* top-N routes, multi-ref density, layered-DP max-cost
   path, IDW network fill. Pure JS on typed arrays.
@@ -120,6 +133,7 @@ hashes.
   slot-order merge), `scenarios.js` (the scenarios of a comparison, their colours,
   the difference views and the mixing), `dual-scale.js` (the ranges of the passes'
   difference views, two or three colours), `road-filter.js` (which main roads 1B leaves out),
+  `cloud-files.js` (which cloud files hold an area),
   `pair-flow.js` (the pair-flow analysis: exclusion mask,
   shares, reach counts, network-vs-terrain gap — see PAIR FLOW below),
   `run-message.js` (the engine's run
@@ -804,7 +818,7 @@ hashes.
       take (`FGB_PULL_MAX_DEG2`) they refuse. Both are PAID paths. The streets are asked for the whole terrain
       (`streetsArea()`), not for the view, which may have moved. Every
       step checks that its terrain and its flow (`flowGen`) are still the
-      current ones. `placeCensusRefPoints()` answers "no_census" where nobody
+      current ones. `placeCensusRefPoints()` answers "no_people" where nobody
       was counted; the flow then spreads the points by Sobol and 2B says so.
     - An example's settings are LENT (`lendControls`/`giveBackControls`,
       `app/panel.js`): never written to `simu-params`, and put back when
@@ -1087,6 +1101,7 @@ node test-run-message.mjs                  # run-message builder ≡ keys the wo
 node test-pool-merge.mjs                   # density-pool merge: every arrival order gives the same bits; reach count (lib/reach.js)
 node test-dual-scale.mjs                   # the passes' difference views: ranges, colours and their mixing (lib/scenarios.js)
 node test-road-filter.mjs                  # 1B's main-road option: which ways stay out, which sources can tell
+node test-cloud-files.mjs                  # lib/cloud-files.js: which cloud files hold an area; census + Kontur over one terrain
 node test-pair-flow.mjs                    # pair flow: lib/pair-flow.js + fields ≡ matrices on a compare run
 node census/test-census-sampler.mjs        # in-browser census sampler helpers (lib/census-sampler.js)
 node census/test-census-density.mjs        # census density harness end-to-end (needs npm install in census/)

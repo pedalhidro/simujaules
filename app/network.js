@@ -15,6 +15,7 @@ import { kpiInvalidate } from "./points.js";
 import { writeRasterAsGeoTIFF } from "./geotiff.js";
 import { WGS84_WKT } from "./bundle.js";
 import { creditsRefuse } from "./credits.js";
+import { CLOUD_FILES, cloudFiles, featureKey } from "../lib/cloud-files.js";
 import { ROAD_TAG_COLUMNS, canTellRoads, isMainRoadWithoutCycling } from "../lib/road-filter.js";
 
 // ------- Vector network loader (GeoPackage) -------
@@ -863,9 +864,8 @@ export async function loadOsmNetwork() {
 // `Cache-Control: private` — senão a Cloudflare, a cada chave fria, ignora o
 // Range e devolve 200 com o arquivo INTEIRO (1,7–4,5 GB). CORS do bucket: `*`
 // (GET/HEAD, Range liberado); o CSP já permite fabdem.pedalhidrografi.co.
-export const VIARIO_FGB_URL = "https://fabdem.pedalhidrografi.co/viario/south-america-viario.fgb";
-export const WATER_AREAS_FGB_URL  = "https://fabdem.pedalhidrografi.co/viario/south-america-water-areas.fgb";
-export const WATER_RIVERS_FGB_URL = "https://fabdem.pedalhidrografi.co/viario/south-america-water-rivers.fgb";
+// Desde a v117 o resto do mundo também está lá, em partes: quais arquivos cobrem
+// uma área é com `lib/cloud-files.js`; `fgbStreamArea` lê todos como se fossem um.
 // O MAR (v85): polígonos de oceano do MUNDO inteiro, ~1,3 GB, ~53 mil feições.
 // Não vem do extrato Geofabrik como os outros: é o produto "water polygons"
 // do osmdata.openstreetmap.de (FOSSGIS), que o osmcoastline deriva do
@@ -876,7 +876,7 @@ export const WATER_RIVERS_FGB_URL = "https://fabdem.pedalhidrografi.co/viario/so
 // o navegador lê só os bytes da janela (Fortaleza inteira: 1 feição, 4
 // requisições, ~40 kB). Como passa de 500 MB, sai com `Cache-Control:
 // private` (ver a nota do v81 acima).
-export const WATER_SEA_FGB_URL    = "https://fabdem.pedalhidrografi.co/viario/world-sea.fgb";
+export const WATER_SEA_FGB_URL = CLOUD_FILES + "world-sea.fgb";
 // Teto de janela dos pulls FGB = o MESMO teto do FABDEM (v71): a área em
 // graus² que o cap do loader FABDEM permite (bytes ÷ 4 células ×
 // (1″)² por célula — hoje 10°², via FABDEM_MAX_DEG2). Derivado das constantes do
@@ -913,6 +913,25 @@ export async function fgbStream(url, rect, onFeature, onHeader) {
     })(),
     new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), FGB_PULL_TIMEOUT_MS)),
   ]);
+}
+
+// The streets ("viario"), "water-areas" or "water-rivers" of an area, from the
+// one or more files that hold it, one after the other. At a border between two
+// files the same street is in both: it is handed over once. A file that cannot be
+// read fails the whole pull: half the streets of a terrain must not pass for all.
+export async function fgbStreamArea(what, rect, onFeature, onHeader) {
+  const urls = cloudFiles(what, rect);
+  const seen = urls.length > 1 ? new Set() : null;
+  for (const url of urls) {
+    await fgbStream(url, rect, (f) => {
+      if (seen) {
+        const key = featureKey(f);
+        if (seen.has(key)) return;
+        seen.add(key);
+      }
+      onFeature(f);
+    }, onHeader);
+  }
 }
 
 export async function loadFgbNetwork() {
@@ -963,9 +982,11 @@ export async function loadFgbNetwork() {
     // whole, it would answer for a choice nobody made.
     const skipMain = skipMainRoads();
     let main = null; // parallel to `lines`, once the file is known to tell
+    let tells = true; // of every file read so far (two at a border)
     const onHeader = (h) => {
-      if (canTellRoads((h?.columns || []).map((c) => c.name))) main = [];
-      else if (skipMain) throw sayable("net.skip_main_cloud");
+      tells = tells && canTellRoads((h?.columns || []).map((c) => c.name));
+      if (!tells && skipMain) throw sayable("net.skip_main_cloud");
+      main = tells ? main || [] : null;
     };
     const pushLine = (coords, p, isMain) => {
       if (!Array.isArray(coords) || coords.length < 2) return;
@@ -980,7 +1001,7 @@ export async function loadFgbNetwork() {
       if (deck && !(skipMain && isMain)) bridgeCandidates.push({ latlngs, kind: p.tunnel === "yes" ? "tunnel" : "bridge", layer, name: null });
     };
     let n = 0;
-    await fgbStream(VIARIO_FGB_URL, rect, (f) => {
+    await fgbStreamArea("viario", rect, (f) => {
       const g = f?.geometry;
       const p = f?.properties || {};
       if (++n % 2048 === 0) {
@@ -991,8 +1012,8 @@ export async function loadFgbNetwork() {
       if (g?.type === "LineString") pushLine(g.coordinates, p, isMain);
       else if (g?.type === "MultiLineString") for (const part of g.coordinates) pushLine(part, p, isMain);
     }, onHeader);
-    if (skipMain && !main) throw sayable("net.skip_main_cloud"); // no header came
     if (!lines.length) throw sayable("status.fgb_no_ways");
+    if (skipMain && !main) throw sayable("net.skip_main_cloud"); // no header came
     if (skipMain && main.every(Boolean)) throw sayable("net.skip_main_all");
     if (state.dem !== demRef) {
       status.textContent = t("status.load_superseded");
@@ -1002,7 +1023,7 @@ export async function loadFgbNetwork() {
     progressBar.style.width = "80%";
     status.textContent = t("status.osm_rasterising", fmtNum(lines.length));
     await new Promise((r) => setTimeout(r, 0));   // let the status paint
-    installNetworkFromLines(lines, 4326, "FGB viário (América do Sul)", { meta, main, skipMain, part });
+    installNetworkFromLines(lines, 4326, "FGB viário", { meta, main, skipMain, part });
   } catch (err) {
     if (!err.sayable) console.error("[fgb-net]", err);
     status.innerHTML = `<span style="color:#ff6b6b">${err.sayable ? escapeHtml(err.message) : t("status.fgb_failed")}</span>`; // the cause is in the console

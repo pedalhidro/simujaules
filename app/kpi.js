@@ -86,8 +86,9 @@ export function installKpiResult(matrix, snap, outdated, matrixAlt = null, matri
   if (kInput && kInput.dataset.auto === "1") kInput.value = String(defaultReachTarget(snap.popM));
   const popLabel = document.getElementById("kpi-pop-label");
   if (popLabel) {
-    popLabel.setAttribute("data-i18n", snap.popM != null ? "kpi.pop_census" : "kpi.pop");
-    popLabel.textContent = t(snap.popM != null ? "kpi.pop_census" : "kpi.pop");
+    const key = snap.popM != null ? "kpi.pop_" + (snap.popFrom || "census") : "kpi.pop"; // state.refPopFrom
+    popLabel.setAttribute("data-i18n", key);
+    popLabel.textContent = t(key);
   }
   renderKpiBlock();
 }

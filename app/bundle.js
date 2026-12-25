@@ -279,6 +279,7 @@ function buildMetadata(result, withOutputs = true) {
     // The population a census placement stands for (null otherwise) — what
     // 3B's "K people" are counted in.
     refPopM:       state.refPopM,
+    refPopFrom:    state.refPopM != null ? state.refPopFrom : null,
   };
   const viz = {
     fieldColormap:  activeColormap,
@@ -1087,7 +1088,10 @@ export function applyMetadataToUI(md, bin = {}) {
     // After the loop: addRefPoint voids it. Only for the very set it was
     // drawn with — a trimmed or partly blocked one no longer stands for it.
     if (Number.isFinite(p.refPopM) && p.refPopM > 0 &&
-        state.refPoints.length === p.refPoints.length) state.refPopM = p.refPopM;
+        state.refPoints.length === p.refPoints.length) {
+      state.refPopM = p.refPopM;
+      state.refPopFrom = ["kontur", "both"].includes(p.refPopFrom) ? p.refPopFrom : "census"; // before v117: census
+    }
     syncRefDisplay();
     refHistorySettle();
   }
