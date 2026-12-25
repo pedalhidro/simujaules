@@ -906,7 +906,8 @@ hashes.
     and results; anything that EXPLAINS goes behind a "?" (`.tip-btn` +
     `.tip-text`; a static one is `<button class="tip-btn" data-tip="<id>">`
     next to a hidden `#<id>`, wired by `wireStaticTips()` in `app/guide.js`)
-    or inside a `details.tech` fold — not in a visible paragraph. A status
+    or inside a `details.tech` fold — not in a visible paragraph. So do long
+    lists of figures (3C.c's stretches: one line, the rest folded; v116). A status
     line that only says "nothing here yet" is listed in `EMPTY_NOTES`
     (`app/guide.js`): a MutationObserver gives it `.empty-note`
     (`display: none`) while its text is empty or equals its empty sentence in
