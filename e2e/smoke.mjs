@@ -33,7 +33,8 @@
 //            t water pulls on a coastal DEM (OSM + FGB, canned) ·
 //            u first visit (the welcome card and its two examples; every other
 //              group is a returning visitor) ·
-//            v phone and tablet layouts (touch, sheet, keyboard room)
+//            v phone and tablet layouts (touch, sheet, keyboard room) ·
+//            w free terrain × all streets × cycling streets
 //   --no-cdn-cache   fetch CDN libraries live instead of via ./cdn-cache/
 //   --chromium <path> (or env SMOKE_CHROMIUM)   explicit Chromium executable
 //   Exit code: 0 clean · 1 problems (listed in the report / on stderr) · 2 crash.
@@ -106,7 +107,7 @@ if (!fs.existsSync(path.join(ROOT, "index.html"))) {
 }
 // Step groups (see header). A group runs if --only is absent or any prefix's
 // first letter is one of its step letters.
-const GROUPS = { core: "abcdefghijkl", net: "m", graph: "n", draw: "o", config: "p", refgeom: "q", mask: "r", osm: "s", water: "t", first: "u", phone: "v" };
+const GROUPS = { core: "abcdefghijkl", net: "m", graph: "n", draw: "o", config: "p", refgeom: "q", mask: "r", osm: "s", water: "t", first: "u", phone: "v", scenarios: "w" };
 const wantGroup = (g) => !ONLY || ONLY.some((p) => GROUPS[g].includes(p[0]));
 
 // ---------------------------------------------------------------- constants
@@ -1723,16 +1724,18 @@ async function scenariosOfThePassesAlone(page) {
       const pane = window.__smokeMap.getPane("passesPane"), sees = (q) => !!document.querySelector(q)?.offsetParent || getComputedStyle(document.querySelector(q)).display !== "none";
       return {
         select: document.getElementById("energy-source").value, cap: document.getElementById("map-legend-cap").textContent,
+        colours: [...document.querySelectorAll("#map-legend-mix:not([hidden]) > *")].map((e) => e.textContent.trim()).join(", "),
         scale: sees("#map-legend .map-legend-bar") || sees("#map-legend .map-legend-ticks"), edit: sees("#map-legend-edit"),
         picture: [...pane.querySelectorAll("img")].map((i) => i.src).join() + [...pane.querySelectorAll("canvas")].map((c) => c.toDataURL()).join(),
       };
     });
     if (s.select !== src || s.scale || !s.edit) throw new Error("the key with the passes alone: " + JSON.stringify({ src, ...s, picture: 0 }));
     caps[src] = s.cap;
+    if (s.colours !== (src === "difference" ? "ruas, terreno livre, os dois juntos" : "")) throw new Error(`the colours named in ${src}: ${s.colours}`);
     pictures.add(sha(s.picture));
   }
   if (pictures.size !== 3) throw new Error(`three scenarios, ${pictures.size} picture(s)`);
-  if (!/Laranja.*Azul/.test(caps.difference) || caps.constrained !== caps.unconstrained || !caps.constrained) throw new Error("captions: " + JSON.stringify(caps));
+  if (!caps.difference || caps.difference === caps.constrained || caps.constrained !== caps.unconstrained || !caps.constrained) throw new Error("captions: " + JSON.stringify(caps));
   await setChecked(page, "passes-visible", false);
   await waitIdle(page);
   if (await page.isVisible("#map-legend")) throw new Error("a key with nothing on the map");
@@ -2050,20 +2053,20 @@ async function groupNet(browser, port, F) {
       const auto = await image();
       expect(await real(), "||1|||", "at first");
       const hint = await page.getAttribute("#mc-max", "placeholder");
-      await page.click('#mc-side [data-side="terrain"]');
+      await page.click('#mc-side [data-side="unconstrained"]');
       if ((await page.getAttribute("#mc-max", "placeholder")) === hint) throw new Error("the terrain's fields show the streets' range");
       expect(await type("mc-min", "1e-7"), { real: "||1|1e-7||", shown: "1e-7", redrawn: true }, "the terrain's minimum");
       expect(await type("mc-gamma", "0.5"), { real: "||1|1e-7||0.5", shown: "0.5", redrawn: true }, "the terrain's gamma");
       // The other colour: nothing of the terrain's in its fields. A decimal
       // comma is a number; what is not a number is automatic.
-      await page.click('#mc-side [data-side="streets"]');
+      await page.click('#mc-side [data-side="constrained"]');
       expect([await page.inputValue("#mc-min"), await page.inputValue("#mc-gamma")], ["", "1"], "the streets' fields");
       expect(await type("mc-min", "2,5e-7"), { real: "2.5e-7||1|1e-7||0.5", shown: "2.5e-7", redrawn: true }, "the streets' minimum");
       expect((await type("mc-min", "abc")).real, "||1|1e-7||0.5", "text that is not a number");
       // Left without Enter, by a tap on the other colour: it goes where it was typed.
       await page.click("#mc-max", { clickCount: 3 });
       await page.keyboard.type("1e-2");
-      await page.click('#mc-side [data-side="terrain"]');
+      await page.click('#mc-side [data-side="unconstrained"]');
       await page.waitForTimeout(100);
       await waitIdle(page);
       expect([await real(), await page.inputValue("#mc-min")], ["|1e-2|1|1e-7||0.5", "1e-7"], "a value left half-way");
@@ -2071,7 +2074,7 @@ async function groupNet(browser, port, F) {
       await page.click("#mc-auto");
       expect(await real(), "|1e-2|1|||0.5", "auto, on the terrain");
       await setValue(page, "passes-gamma-b", "");
-      await page.click('#mc-side [data-side="streets"]');
+      await page.click('#mc-side [data-side="constrained"]');
       await page.click("#mc-auto");
       await page.waitForTimeout(100);
       await waitIdle(page);
@@ -2841,7 +2844,7 @@ async function groupOsm(browser, port, F) {
       return streets();
     };
     const want = (r, n, bridges, out) => {
-      const said = /([\d.]+) trechos de vias principais sem cicloinfra/.exec(r.meta)?.[1] ?? null;
+      const said = /([\d.]+) trechos de vias principais sem cicloinfra ficaram de fora/.exec(r.meta)?.[1] ?? null;
       if (r.error || r.streets !== n || r.bridges !== bridges || said !== out) throw new Error(`wanted ${n} streets, ${bridges} bridges, ${out} left out: ${JSON.stringify(r)}`);
       return r;
     };
@@ -3098,6 +3101,181 @@ async function writeFixtures() {
   return F;
 }
 
+// w. The comparison of three (v114): free terrain × all streets × cycling
+// streets, on a street file that says what kind of road each one is.
+const DIFFERENCES = ["difference-all", "difference", "difference-cycling", "difference-streets"];
+async function groupScenarios(browser, port, F) {
+  const { ctx, page } = await openGroup(browser, port, F, "w.scenarios");
+  // The scenarios as the result holds them, hashed.
+  const fields = () => page.evaluate(async () => {
+    const { state } = await import("./app/state.js");
+    const L = state.lastResult, kinds = state.streetKinds;
+    const hash = async (a) => a && [...new Uint8Array(await crypto.subtle.digest("SHA-256", a.slice()))].slice(0, 8).map((x) => x.toString(16).padStart(2, "0")).join("");
+    const maps = { energy: { constrained: L.energy, ...L.energyAlt }, passes: { constrained: L.passes, ...L.passesAlt }, reach: { ...L.reach?.counts }, fills: { ...L.reach?.fills } };
+    const out = {};
+    for (const [m, of] of Object.entries(maps)) for (const [k, a] of Object.entries(of)) if (a) out[`${m}.${k}`] = await hash(a);
+    const outside = (a, streets) => { let n = 0; for (let i = 0; i < streets.length; i++) if (!streets[i] && a[i] > 0) n++; return n; };
+    return {
+      hashes: out, streets: kinds?.cells ?? null,
+      cyclingRoutesOffCyclingStreets: kinds?.cycling && L.passesAlt?.cycling ? outside(L.passesAlt.cycling, kinds.cycling) : null,
+      allRoutesOffCyclingStreets: kinds?.cycling && L.passes ? outside(L.passes, kinds.cycling) : null,
+      pointsOffCyclingStreets: kinds?.cycling ? state.refPoints.filter(([r, c]) => !kinds.cycling[r * state.dem.W + c]).length : null,
+    };
+  });
+  const passesPicture = () => page.evaluate(() => window.__smokeMap.getPane("passesPane").querySelector("img")?.src ?? "");
+  const show = async (sel) => {
+    const button = sel.startsWith("difference") ? "difference" : sel;
+    await page.click(`#map-legend-src [data-src="${button}"]`);
+    if (button === "difference") await page.selectOption("#map-legend-diff", sel);
+    await waitIdle(page);
+    return {
+      picture: sha(await passesPicture()),
+      ...(await page.evaluate(() => ({
+        select: document.getElementById("energy-source").value, cap: document.getElementById("map-legend-cap").textContent,
+        colours: [...document.querySelectorAll("#map-legend-mix:not([hidden]) > *")].map((e) => e.textContent.trim()).join(", "),
+      }))),
+    };
+  };
+  const importBundle = async (file) => {
+    const w0 = await page.evaluate(() => window.__smoke.metaWrites);
+    await page.setInputFiles("#bundle-file", file);
+    await page.waitForFunction((w0) => window.__smoke.metaWrites > w0 || !!document.getElementById("status").querySelector('span[style*="ff6b6b"]'), w0, { timeout: STEP_TIMEOUT, polling: 50 });
+    const err = await page.evaluate(() => document.getElementById("status").querySelector('span[style*="ff6b6b"]')?.textContent || null);
+    if (err) throw new Error("bundle import failed: " + err);
+    await waitIdle(page);
+  };
+  const same = (a, b, what) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} vs ${JSON.stringify(b)}`); };
+  let three = null, views = null;
+  try {
+    await step("w.three-scenarios", async () => {
+      await loadNetwork(page, F.gpkgRoads);
+      await setChecked(page, "vec-compare", true);
+      if (await page.isVisible("#vec-compare-note")) throw new Error("something is said to be in the way: " + (await uiText(page, ["vec-compare-note"]))["vec-compare-note"]);
+      await setValue(page, "mode", "from");
+      await setValue(page, "e-max", 60);
+      await setChecked(page, "want-density", true);
+      await setValue(page, "max-workers", 1);
+      await setValue(page, "n-refs", NET_REFS.length);
+      for (const rc of NET_REFS) await clickCell(page, rc);
+      const run = await runCompute(page);
+      three = await fields();
+      const wanted = ["constrained", "cycling", "unconstrained"], pairs = DIFFERENCES.slice(1);
+      for (const k of [...wanted, ...pairs]) for (const m of ["energy", "reach"]) if (!three.hashes[`${m}.${k}`]) throw new Error(`no ${m}.${k}: ${Object.keys(three.hashes)}`);
+      for (const k of wanted) if (!three.hashes[`passes.${k}`]) throw new Error("no passes." + k);
+      if (three.cyclingRoutesOffCyclingStreets !== 0) throw new Error(`routes on the cycling streets left them at ${three.cyclingRoutesOffCyclingStreets} cells`);
+      if (!(three.allRoutesOffCyclingStreets > 0)) throw new Error("no route on all the streets took a main road: the fixture compares nothing");
+      if (three.pointsOffCyclingStreets !== 0) throw new Error("a point is not on a cycling street");
+      return { ...run, ...three, kpi: await uiText(page, ["kpi-terrain"]) };
+    });
+    await step("w.every-difference", async () => {
+      const c0 = await page.evaluate(() => window.__smoke.created);
+      views = {};
+      for (const sel of ["constrained", "cycling", "unconstrained", ...DIFFERENCES]) {
+        views[sel] = await show(sel);
+        if (views[sel].select !== sel) throw new Error(`${sel} chosen, ${views[sel].select} shown`);
+      }
+      if (new Set(Object.values(views).map((v) => v.picture)).size !== 7) throw new Error("two views share a picture: " + JSON.stringify(views));
+      same(DIFFERENCES.map((d) => views[d].colours), [
+        "todas as vias, vias cicláveis, terreno livre, as duas vias, terreno e todas, terreno e cicláveis, os três juntos",
+        "todas as vias, terreno livre, os dois juntos", "vias cicláveis, terreno livre, os dois juntos", "todas as vias, vias cicláveis, os dois juntos",
+      ], "the colours named");
+      if ((await page.evaluate(() => window.__smoke.created)) !== c0) throw new Error("choosing a view started a computation");
+      // One set of fields per colour on the map.
+      await show("difference-all");
+      await page.click("#map-legend-edit");
+      await page.click('#mc-tabs [data-layer="passes"]');
+      const sides = await page.evaluate(() => [...document.querySelectorAll("#mc-side button")].filter((b) => b.getClientRects().length).map((b) => b.dataset.side));
+      same(sides, ["constrained", "cycling", "unconstrained"], "colours to adjust");
+      await page.click('#mc-side [data-side="cycling"]');
+      await page.click("#mc-gamma", { clickCount: 3 });
+      await page.keyboard.type("0.5");
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(100);
+      await waitIdle(page);
+      same(await page.evaluate(() => ["passes-gamma", "passes-gamma-b", "passes-gamma-c"].map((id) => document.getElementById(id).value)), ["1", "", "0.5"], "the green's gamma");
+      if (sha(await passesPicture()) === views["difference-all"].picture) throw new Error("the green's gamma changed nothing");
+      await setValue(page, "passes-gamma-c", "");
+      await page.click("#mc-close");
+      return views;
+    });
+    // The bundle holds the three; so does the page after reading it back.
+    await step("w.three-scenarios-bundle", async () => {
+      const b = await exportBundle(page, "w-three");
+      for (const f of ["network_cycling.tif", "energy_cycling.tif", "energy_difference_cycling.tif", "energy_difference_streets.tif", "passes_cycling.tif", "reach_cycling.tif"]) if (!b.files[f]) throw new Error("no " + f + ": " + Object.keys(b.files));
+      await loadNetwork(page, F.gpkg); // a file that says nothing of the roads: two scenarios, and why
+      const note = await uiText(page, ["vec-compare-note"]);
+      if (!/não dizem quais são cicláveis/.test(note["vec-compare-note"])) throw new Error("nothing said about a file that cannot tell: " + JSON.stringify(note));
+      await importBundle(b.file);
+      const back = await fields();
+      same(back.hashes, three.hashes, "the fields after the bundle");
+      same(back.streets, three.streets, "the streets after the bundle");
+      const after = {};
+      for (const sel of DIFFERENCES) after[sel] = await show(sel);
+      for (const sel of DIFFERENCES) same(after[sel], views[sel], sel + " after the bundle");
+      const again = await exportBundle(page, "w-three-again");
+      for (const [f, x] of Object.entries(b.files)) if (/tif$/.test(f)) same(again.files[f]?.sha256, x.sha256, f);
+      return { files: Object.keys(b.files).sort(), note };
+    });
+    // Each scenario is what the page computes for those streets alone.
+    await step("w.each-scenario-alone", async () => {
+      await loadNetwork(page, F.gpkgRoads);
+      await setChecked(page, "vec-compare", false);
+      const alone = async () => { await runCompute(page); return (await fields()).hashes; };
+      const all = await alone();
+      await setChecked(page, "net-skip-main", true);
+      await loadNetwork(page, F.gpkgRoads);
+      const cycling = await alone();
+      for (const m of ["energy", "passes", "reach", "fills"]) {
+        same(three.hashes[`${m}.constrained`], all[`${m}.constrained`], `all the streets, ${m}`);
+        same(three.hashes[`${m}.cycling`], cycling[`${m}.constrained`], `the cycling streets, ${m}`);
+      }
+      // With the main roads left out, the comparison still has all the streets.
+      await setChecked(page, "vec-compare", true);
+      await runCompute(page);
+      const other = await exportBundle(page, "w-three-skip");
+      if (!other.files["network_all.tif"]) throw new Error("the other streets are not in the bundle");
+      same((await fields()).hashes, three.hashes, "the comparison with the main roads left out");
+      await setChecked(page, "net-skip-main", false);
+      return { all, cycling };
+    });
+    await step("w.three-routes", async () => {
+      await loadNetwork(page, F.gpkgRoads);
+      await setChecked(page, "want-density", false);
+      await setValue(page, "e-max", 0);
+      await setSrcDst(page, NET_SRC, NET_DST);
+      const run = await runCompute(page);
+      const r = await page.evaluate(async () => {
+        const { state } = await import("./app/state.js");
+        const L = state.lastResult, on = (p, m) => p.filter((i) => !m[i]).length;
+        return {
+          energy: [L.pathAltEnergy, L.pathEnergy, L.pathCyclingEnergy], cells: [L.pathAlt, L.path, L.pathCycling].map((p) => p?.length ?? 0),
+          off: [on(L.path, state.streetKinds.all), on(L.pathCycling, state.streetKinds.cycling)],
+        };
+      });
+      if (r.off.join() !== "0,0" || !r.cells.every((n) => n > 1)) throw new Error("the routes: " + JSON.stringify(r));
+      if (!(r.energy[0] <= r.energy[1] && r.energy[1] <= r.energy[2])) throw new Error("more streets cannot cost more: " + r.energy);
+      await show("difference-all");
+      const lines = await page.evaluate(() => { let n = 0; window.__smokeMap.eachLayer((l) => { if (l instanceof L.Polyline && ["rgb(255, 165, 60)", "rgb(40, 165, 95)", "rgb(0, 90, 195)"].includes(l.options.color)) n++; }); return n; });
+      if (lines !== 3) throw new Error(lines + " routes on the map, not 3");
+      const b = await exportBundle(page, "w-routes");
+      if (!b.files["path_cycling.geojson"]) throw new Error("no path_cycling.geojson");
+      return { ...run, ...r, lines };
+    });
+    await step("w.exact-lines-compare-two", async () => {
+      await setChecked(page, "vec-graph-mode", true);
+      const note = (await uiText(page, ["vec-compare-note"]))["vec-compare-note"];
+      if (!/ainda não são separadas/.test(note)) throw new Error("the note: " + note);
+      const run = await runGraphCompute(page);
+      const two = await page.evaluate(() => [...document.querySelectorAll("#map-legend-src button")].filter((b) => b.getClientRects().length).map((b) => b.textContent.trim()));
+      same(two, ["ruas", "livre", "diferença"], "the scenarios of the exact lines");
+      await setChecked(page, "vec-graph-mode", false);
+      return { ...run, note };
+    });
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function runGroup(name, fn) {
   try { await fn(); }
   catch (err) {
@@ -3234,18 +3412,23 @@ async function groupFirst(browser, port, F) {
       });
       await step("u.example-map-scenario-buttons", async () => {
         const seen = {};
-        for (const src of ["unconstrained", "difference", "constrained"]) {
-          await page.click(`#map-legend-src [data-src="${src}"]`);
+        // The setup file tells the cycling streets apart: three scenarios, and
+        // in the difference the choice of which to compare.
+        for (const src of ["unconstrained", "cycling", "difference-all", "difference", "difference-cycling", "difference-streets", "constrained"]) {
+          const button = src.startsWith("difference") ? "difference" : src;
+          await page.click(`#map-legend-src [data-src="${button}"]`);
+          if (button === "difference") await page.selectOption("#map-legend-diff", src);
+          else if (await page.isVisible("#map-legend-diff")) throw new Error("what to compare is asked with one scenario on the map");
           await waitIdle(page);
           const s = await page.evaluate(() => ({
             select: document.getElementById("energy-source").value,
             pressed: [...document.querySelectorAll('#map-legend-src [aria-pressed="true"]')].map((b) => b.dataset.src),
             cap: document.getElementById("map-legend-cap").textContent,
           }));
-          if (s.select !== src || s.pressed.join() !== src) throw new Error("the button and 3D disagree: " + JSON.stringify(s));
+          if (s.select !== src || s.pressed.join() !== button) throw new Error("the button and 3D disagree: " + JSON.stringify(s));
           seen[src] = s.cap;
         }
-        if (seen.difference === seen.constrained) throw new Error("the difference is captioned like the streets");
+        if (new Set(Object.values(seen)).size !== 4) throw new Error("captions: " + JSON.stringify(seen)); // one for the energy, one per pair; all three = the widest pair
         return seen;
       });
       await step("u.example-tip-is-about-energy", async () => {
@@ -3682,6 +3865,7 @@ async function main() {
     if (wantGroup("water")) await runGroup("water", () => groupWater(browser, port, F));
     if (wantGroup("first")) await runGroup("first", () => groupFirst(browser, port, F));
     if (wantGroup("phone")) await runGroup("phone", () => groupPhone(browser, port, F));
+    if (wantGroup("scenarios")) await runGroup("scenarios", () => groupScenarios(browser, port, F));
   } finally {
     await browser.close().catch(() => {});
     server.close();

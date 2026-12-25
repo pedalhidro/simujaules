@@ -9,17 +9,24 @@ import { fmtKJ, fmtNum, fmtPct, t } from "./i18n.js";
 import { layerOrder, map } from "./map.js";
 import { state } from "./state.js";
 import { latLngToPixel } from "./network-view.js";
-import { graphModeActive } from "./graph-mode.js";
-import { displayedEnergyField, displayedPairChannel, displayedReach, readRangeInput } from "./render.js";
+import {
+  displayedEnergyField, displayedPairChannel, displayedReach, displayedScenario, hasCycling, readRangeInput,
+  shownResult,
+} from "./render.js";
 import { reachPercent } from "../lib/reach.js";
-import { syncMapColors, twoColours } from "./palette.js";
+import { fieldOf, isDifference, mixTable } from "../lib/scenarios.js";
+import { syncMapColors } from "./palette.js";
 
 const FIRST_RESULT_KEY = "simu-first-result";
 
+// A difference field's place in the texts: with the cycling streets, which two
+// of the three it is about.
+const diffKind = (key) => (key !== "difference" ? key.replace("difference", "diff") : hasCycling() ? "diff-all" : "diff");
+
 // What the colours measure, from the run that produced them.
 function legendKind() {
-  const sel = document.getElementById("energy-source")?.value || "constrained";
-  if (sel === "difference") return "diff";
+  const shown = fieldOf(displayedScenario());
+  if (isDifference(shown)) return diffKind(shown);
   const k = state.lastResultKind;
   if (k && k.density) return "density";
   const mode = (k && k.mode) || document.getElementById("mode")?.value || "from";
@@ -61,7 +68,7 @@ function keyField() {
 
 // What the reach colours count, from the run that produced them.
 function reachKind(reach) {
-  if (reach && reach.kind === "difference") return "diff";
+  if (reach && isDifference(reach.kind)) return diffKind(reach.kind);
   const mode = (state.lastResultKind && state.lastResultKind.mode) || "from";
   return mode === "to" ? "to" : mode === "round" ? "round" : "from";
 }
@@ -99,7 +106,36 @@ export function mapKey() {
 // key says in words what the picture shows.
 function passesCaption() {
   const pair = displayedPairChannel();
-  return t(pair ? "psrc." + pair.kind : twoColours() ? "legend.cap_passes_diff" : "legend.cap_passes");
+  return t(pair ? "psrc." + pair.kind : state.passesChannels ? "legend.cap_passes_diff" : "legend.cap_passes");
+}
+
+// Whose passes each colour is, in a difference view: one entry per scenario and
+// per set of scenarios that coincide. [{ rgb, text }], or null.
+export function passesColours() {
+  const channels = state.passesChannels;
+  if (!channels || !passesShown()) return null;
+  const three = channels.length > 2;
+  const name = (key) => t(key === "unconstrained" ? "esrc.unconstrained" : key === "cycling" ? "esrc.cycling" : hasCycling() ? "esrc.all" : "esrc.short_constrained");
+  return mixTable(channels).slice(1).map((rgb, i) => {
+    const set = channels.filter((_, k) => (i + 1) & (1 << k));
+    const text = set.length === 1 ? name(set[0])
+      : set.length === channels.length ? t(three ? "legend.mix_three" : "legend.mix_two")
+      : t(!set.includes("unconstrained") ? "legend.mix_streets" : set.includes("cycling") ? "legend.mix_cycling_terrain" : "legend.mix_all_terrain");
+    return { rgb, text, n: set.length };
+  }).sort((a, b) => a.n - b.n);
+}
+function drawColours(entries) {
+  const box = document.getElementById("map-legend-mix");
+  const key = entries ? entries.map((e) => e.rgb + e.text).join("|") : "";
+  if (!box || box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.hidden = !entries;
+  box.replaceChildren(...(entries || []).map((e) => {
+    const row = document.createElement("span"), dot = document.createElement("i");
+    dot.style.background = `rgb(${e.rgb.join(",")})`;
+    row.append(dot, e.text);
+    return row;
+  }));
 }
 
 // Called at the end of render.js's applyLayerControls() and
@@ -133,6 +169,7 @@ export function syncMapLegend() {
   set("map-legend-cap", key ? key.cap : passesShown() ? passesCaption() : "");
   set("map-legend-lo", key ? key.lo : "");
   set("map-legend-hi", key ? key.hi : "");
+  drawColours(passesColours());
   box.setAttribute("aria-label", t("legend.aria"));
 }
 
@@ -142,7 +179,7 @@ export function syncMapLegend() {
 // exact street lines) while they change something: a layer that is switched on,
 // or the route. A trips channel of 3C is one field, whatever the scenario.
 function canSwitchScenario() {
-  const r = state.lastGraphResult && graphModeActive() ? state.lastGraphResult : state.lastResult;
+  const r = shownResult();
   if (!r || !(r.energyAlt || r.passesAlt)) return false;
   const on = (id) => document.getElementById(id)?.checked ?? false;
   return on("energy-visible") || on("reach-visible") || !!r.pathAlt?.length ||
@@ -152,18 +189,35 @@ function syncScenarioButtons() {
   const row = document.getElementById("map-legend-src");
   const sel = document.getElementById("energy-source");
   if (!row || !sel) return false;
-  const can = canSwitchScenario();
+  const can = canSwitchScenario(), three = can && hasCycling(), shown = displayedScenario();
   row.hidden = !can;
-  for (const b of row.children) b.setAttribute("aria-pressed", String(b.dataset.src === sel.value));
+  row.classList.toggle("four", three); // four names, two by two
+  for (const b of row.children) {
+    const word = three ? b.dataset.three : b.dataset.two;
+    b.hidden = !word;
+    if (word && b.dataset.i18n !== word) { b.dataset.i18n = word; b.textContent = t(word); }
+    b.setAttribute("aria-pressed", String(b.dataset.src === (isDifference(shown) ? "difference" : shown)));
+  }
+  // Of the three, which ones the difference compares.
+  const pick = document.getElementById("map-legend-diff");
+  pick.hidden = !(three && isDifference(shown));
+  if (!pick.hidden) pick.value = shown;
   return can;
 }
-document.getElementById("map-legend-src")?.addEventListener("click", (e) => {
-  const src = e.target.closest("button")?.dataset.src;
+function chooseScenario(src) {
   const sel = document.getElementById("energy-source");
   if (!src || !sel || sel.value === src) return;
   sel.value = src;
   sel.dispatchEvent(new Event("change", { bubbles: true }));
+}
+document.getElementById("map-legend-src")?.addEventListener("click", (e) => {
+  const src = e.target.closest("button")?.dataset.src;
+  if (src !== "difference") { chooseScenario(src); return; }
+  // With three scenarios "difference" opens on the last comparison chosen here,
+  // the first time all three.
+  if (!isDifference(displayedScenario())) chooseScenario(hasCycling() ? document.getElementById("map-legend-diff").value : src);
 });
+document.getElementById("map-legend-diff")?.addEventListener("change", (e) => chooseScenario(e.target.value));
 
 // ---- Readout under the pointer / the last tap ---------------------------------
 const readEl = document.getElementById("map-legend-read");
@@ -191,7 +245,7 @@ function readAt(latlng) {
     const rc = field ? latLngToPixel(latlng) : null;
     if (rc) {
       const v = field[rc[0] * state.dem.W + rc[1]];
-      txt = Number.isFinite(v) ? t("legend.read_" + legendKind(), fmtKJ(v)) : t("legend.read_none");
+      txt = Number.isFinite(v) ? t("legend.read_" + legendKind().split("-")[0], fmtKJ(v)) : t("legend.read_none");
     }
   }
   if (readEl.textContent !== txt) readEl.textContent = txt;

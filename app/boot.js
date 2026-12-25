@@ -100,6 +100,7 @@ function styleSnapshot() {
     pbM: document.getElementById("passes-vmax-b")?.value || "",
     gb:  document.getElementById("passes-gamma-b")?.value || "",
     wb:  document.getElementById("passes-mean-window-b")?.value || "",
+    c:   ["passes-vmin-c", "passes-vmax-c", "passes-gamma-c", "passes-mean-window-c"].map((id) => document.getElementById(id)?.value || ""),
     rm:  document.getElementById("reach-min")?.value || "",
     rM:  document.getElementById("reach-max")?.value || "",
   });
@@ -166,6 +167,8 @@ document.addEventListener("DOMContentLoaded", () => {
     "passes-gamma", "passes-mean-window",
     "passes-vmin-b", "passes-vmax-b",
     "passes-gamma-b", "passes-mean-window-b",
+    "passes-vmin-c", "passes-vmax-c",
+    "passes-gamma-c", "passes-mean-window-c",
     "passes-blend",
     "reach-min", "reach-max",
   ]) {
@@ -192,7 +195,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const reset = document.getElementById("range-reset");
   if (reset) {
     reset.addEventListener("click", () => {
-      for (const id of ["vmin", "vmax", "passes-vmin", "passes-vmax", "passes-vmin-b", "passes-vmax-b", "reach-min", "reach-max"]) {
+      for (const id of ["vmin", "vmax", "passes-vmin", "passes-vmax", "passes-vmin-b", "passes-vmax-b", "passes-vmin-c", "passes-vmax-c", "reach-min", "reach-max"]) {
         const el = document.getElementById(id);
         if (el) el.value = "";
       }

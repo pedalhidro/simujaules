@@ -6,11 +6,12 @@ import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
 import { networkLineWeightPx } from "./network-view.js";
 import {
-  applyEnergyOverlay, applyLayerControls, applyPassesOverlay, dualPassesFields, passesAsDensity,
-  readRangeInput, renderDualPassesToDataURL, renderFieldToDataURL, syncRangePlaceholders,
-  syncTerrainPlaceholders, updateLegendTicks,
+  applyEnergyOverlay, applyLayerControls, applyPassesOverlay, channelKnobs, displayedEnergyField,
+  displayedScenario, passesAsDensity, readRangeInput, renderFieldToDataURL, renderScenarioPasses,
+  scenarioPassesFields, syncChannelPlaceholders, syncRangePlaceholders, syncScenarioOptions,
+  updateLegendTicks,
 } from "./render.js";
-import { STREETS_RGB, TERRAIN_RGB } from "../lib/dual-scale.js";
+import { DIFFERENCE_VIEWS, SCENARIO_RGB, cssOf } from "../lib/scenarios.js";
 import { applyColormapToLegend, colormap, routeColour } from "./colormaps.js";
 
 // ------- "Follow the vectors" graph mode -------
@@ -95,15 +96,6 @@ export function computeNetworkGraphToken() {
   return `${state.networkFeatureCount}|${graphJunctionMode()}|${state.dem ? state.dem.W + "x" + state.dem.H : "0"}|imp${state.impassableToken}`;
 }
 
-// Difference-view scenario colours, the single source of truth shared by the
-// density passes overlay AND the source→destination route polylines: network /
-// constrained = warm orange, terrain / unconstrained = azure blue. They are
-// additive complements (sum to white where both routes coincide) and stay
-// discriminable under red–green colour-blindness. Keeping the route lines on the
-// same constants means they never drift from the field tints.
-export const NET_ORANGE_CSS = `rgb(${STREETS_RGB[0]}, ${STREETS_RGB[1]}, ${STREETS_RGB[2]})`;
-export const TERR_BLUE_CSS  = `rgb(${TERRAIN_RGB[0]}, ${TERRAIN_RGB[1]}, ${TERRAIN_RGB[2]})`;
-
 // Flat raster-index path → Leaflet [lat,lng] cell-centre polyline.
 function rasterPathToLatLngs(p) {
   const { W, originX, originY, dx, dy } = state.dem;
@@ -114,30 +106,32 @@ function rasterPathToLatLngs(p) {
   });
 }
 
-// Comparison content for a compare route line: shows BOTH the network and the
-// terrain route's energy + length (and the Δ), so hovering / tapping EITHER line
-// compares the two at once. `focus` ("network" | "terrain") bolds the line you
-// are pointing at. Returns an HTML string (energies/lengths are numbers; the
-// labels come from the trusted STRINGS table but are escaped defensively).
-function compareRoutesContent(netE, netL, terrE, terrL, focus) {
-  const fmtE = (e) => fmtKJ(e);
-  const fmtL = (l) => fmtKm(l);
-  const row = (swatch, label, e, l, on) => {
+// Comparison content for a compare route line: every scenario's route with its
+// energy + length, and what the streets cost extra (Δ), so hovering / tapping
+// ANY line compares them all at once. `routes`: [{ key, energy, length }], the
+// streets first and the terrain last; `focus`: the one pointed at, in bold.
+// Returns an HTML string (energies/lengths are numbers; the labels come from
+// the trusted STRINGS table but are escaped defensively).
+function compareRoutesContent(routes, focus) {
+  const of = (key) => routes.find((r) => r.key === key);
+  const three = !!of("cycling");
+  const label = (key) => t(key === "unconstrained" ? "route.terrain" : key === "cycling" ? "route.cycling" : three ? "route.streets" : "route.network");
+  let html = routes.map((r) => {
     const dot = `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;` +
-      `background:${swatch};margin-right:5px;vertical-align:middle"></span>`;
-    const body = `${dot}${escapeHtml(label)}: <span class="v">${fmtE(e)}</span> · ${fmtL(l)}`;
-    return on ? `<strong>${body}</strong>` : body;
-  };
-  let html =
-    row(NET_ORANGE_CSS, t("route.network"), netE, netL, focus === "network") + "<br/>" +
-    row(TERR_BLUE_CSS,  t("route.terrain"), terrE, terrL, focus === "terrain");
-  // Δ = network − terrain ≥ 0: the energy cost of staying on the network.
-  if (Number.isFinite(netE) && Number.isFinite(terrE)) {
-    const d = netE - terrE;
-    const pct = terrE > 0 ? (d / terrE) * 100 : null;
-    html += `<br/>${escapeHtml(t("route.delta"))}: <span class="v">${d >= 0 ? "+" : ""}${fmtKJ(d)}</span>` +
+      `background:${cssOf(r.key)};margin-right:5px;vertical-align:middle"></span>`;
+    const body = `${dot}${escapeHtml(label(r.key))}: <span class="v">${fmtKJ(r.energy)}</span> · ${fmtKm(r.length)}`;
+    return r.key === focus ? `<strong>${body}</strong>` : body;
+  }).join("<br/>");
+  // Δ ≥ 0: the energy cost of keeping to the streets, and to the cycling ones.
+  const delta = (key, a, b) => {
+    if (!Number.isFinite(a?.energy) || !Number.isFinite(b?.energy)) return;
+    const d = a.energy - b.energy;
+    const pct = b.energy > 0 ? (d / b.energy) * 100 : null;
+    html += `<br/>${escapeHtml(t(key))}: <span class="v">${d >= 0 ? "+" : ""}${fmtKJ(d)}</span>` +
       (pct != null ? ` (${pct >= 0 ? "+" : ""}${pct.toFixed(0)}%)` : "");
-  }
+  };
+  delta(three ? "route.delta_streets" : "route.delta", of("constrained"), of("unconstrained"));
+  if (three) delta("route.delta_cycling", of("cycling"), of("constrained"));
   // Disclosure, not recomputation: the two routes are cross-metric (8-connected
   // grid vs true polylines) — see the finding this note documents.
   html += `<br/><span style="opacity:.75;font-size:var(--fs-s)">${escapeHtml(t("route.compare_metric_note"))}</span>`;
@@ -147,8 +141,8 @@ function compareRoutesContent(netE, netL, terrE, terrL, focus) {
 // Attach the compare content to a route line as BOTH a hover tooltip (desktop)
 // and a click/tap popup (touch), so the energy comparison is reachable however
 // the user points at it. `focus` flags which line this is.
-export function bindRouteCompare(layer, focus, netE, netL, terrE, terrL) {
-  const html = compareRoutesContent(netE, netL, terrE, terrL, focus);
+export function bindRouteCompare(layer, focus, routes) {
+  const html = compareRoutesContent(routes, focus);
   layer.bindTooltip(html, { sticky: true });
   layer.bindPopup(html);
 }
@@ -337,9 +331,8 @@ export function renderGraphOverlay() {
   // The displayed-scenario picker only makes sense after a graph-mode COMPARE run.
   const srcRow = document.getElementById("energy-source-row");
   if (srcRow) srcRow.style.display = energyAlt ? "" : "none";
-  const energySel = energyAlt
-    ? (document.getElementById("energy-source")?.value || "constrained")
-    : "constrained";
+  syncScenarioOptions();
+  const energySel = displayedScenario();
 
   // Energy: interpolated RASTER (built in finishGraph), shown through the same
   // energy imageOverlay grid mode uses → the Energy visibility/opacity/colormap
@@ -347,11 +340,7 @@ export function renderGraphOverlay() {
   // In a compare run the picker swaps the raster: the graph (constrained) field,
   // the full-DEM unconstrained field, or their difference.
   if (state.energyOverlay) { state.energyOverlay.remove(); state.energyOverlay = null; }
-  const energyField = (energyAlt && energySel === "unconstrained" && energyAlt.unconstrained)
-    ? energyAlt.unconstrained
-    : (energyAlt && energySel === "difference" && energyAlt.difference)
-      ? energyAlt.difference
-      : state.graphEnergyRaster;
+  const energyField = displayedEnergyField();
   if (energyField) {
     const out = renderFieldToDataURL(energyField, W, H, {
       usePercentileBounds: true, percentiles: [1, 80],
@@ -383,7 +372,7 @@ export function renderGraphOverlay() {
   // rasterised + mean-smoothed grid when N is set (so it respects the mean filter
   // exactly like the terrain raster). A rasterised network can't share the single
   // passes overlay with the terrain raster, so in the difference view the two are
-  // composited into one orange/azure image (renderDualPassesToDataURL — the same
+  // composited into one orange/azure image (renderScenarioPasses — the same
   // path raster mode's difference uses, additive blend baked into the pixels).
   const netWin = parseInt(document.getElementById("passes-mean-window")?.value, 10);
   const netRasterize = showNet && Number.isFinite(netWin) && netWin > 1;
@@ -391,17 +380,15 @@ export function renderGraphOverlay() {
   // Difference: the streets on the grid, painted together with the terrain or,
   // drawn as vectors, only to give each colour its range (lib/dual-scale.js).
   const netGrid = showNet && (netRasterize || showTerr) ? rasterizeGraphPasses(graph, result.edgePasses) : null;
-  const dualOpts = {
-    userMin: readRangeInput("passes-vmin", null), userMax: readRangeInput("passes-vmax", null),
-    gamma: numOr("passes-gamma", 1), meanWindow: netRasterize ? netWin : 1,
-    userMinB: readRangeInput("passes-vmin-b", null), userMaxB: readRangeInput("passes-vmax-b", null),
-    gammaB: numOr("passes-gamma-b", null), meanWindowB: intOr("passes-mean-window-b", null),
-  };
-  const dual = netGrid && showTerr && !netRasterize ? dualPassesFields(netGrid, terrainPasses, W, H, dualOpts) : null;
+  const channels = DIFFERENCE_VIEWS.difference;
+  const knobs = channelKnobs(channels);
+  if (!netRasterize) knobs[0].window = 1;
+  const dual = netGrid && showTerr && !netRasterize ? scenarioPassesFields([netGrid, terrainPasses], channels, W, H, knobs) : null;
+  state.passesChannels = showNet && showTerr ? channels : null; // the colours on the map, for the key and its panel
 
   if (showNet && !netRasterize) {
     state.graphPassesLayer = buildGraphFieldLayer(graph, result.edgePasses, {
-      pane: "passesPane", greyscale: !diffView, tint: diffView ? STREETS_RGB : null, range: dual && [dual.lo, dual.hi],
+      pane: "passesPane", greyscale: !diffView, tint: diffView ? SCENARIO_RGB.constrained : null, range: dual && [dual[0].lo, dual[0].hi],
       minId: "passes-vmin", maxId: "passes-vmax", percentiles: [10, 90], skipZero: true });
     if (state.graphPassesLayer) {
       state.graphPassesLayer.addTo(map);
@@ -413,17 +400,18 @@ export function renderGraphOverlay() {
   if (netRasterize && showTerr) {
     // Difference: rasterised network (orange, A) + terrain (azure, B) → one image.
     if (netGrid) {
-      const out = renderDualPassesToDataURL(netGrid, terrainPasses, W, H, dualOpts);
+      const out = renderScenarioPasses([netGrid, terrainPasses], channels, W, H, knobs);
       state.passesDataUrl = out.url;
-      state.lastPassesAutoMin = out.lo; state.lastPassesAutoMax = out.hi;
-      syncTerrainPlaceholders(out);
+      state.lastPassesAutoMin = out.painted[0].lo; state.lastPassesAutoMax = out.painted[0].hi;
+      syncChannelPlaceholders(channels, out.painted);
     } else state.passesDataUrl = null;
   } else if (dual) {
     // Difference with the streets as vectors: only the terrain (azure) is an image.
-    state.passesDataUrl = renderFieldToDataURL(dual.b, W, H, {
-      userMin: dual.loB, userMax: dual.hiB, gamma: dual.gammaB, tint: TERRAIN_RGB, treatZeroAsTransparent: true,
+    const terr = dual[1];
+    state.passesDataUrl = renderFieldToDataURL(terr.field, W, H, {
+      userMin: terr.lo, userMax: terr.hi, gamma: terr.gamma, tint: SCENARIO_RGB.unconstrained, treatZeroAsTransparent: true,
     }).url;
-    syncTerrainPlaceholders(dual);
+    syncChannelPlaceholders(channels, dual);
   } else if (netRasterize) {
     // Constrained: rasterised network only → single greyscale raster.
     if (netGrid) {
@@ -444,7 +432,7 @@ export function renderGraphOverlay() {
       usePercentileBounds: true, percentiles: [10, 90], maxAboveMin: true,
       userMin: readRangeInput("passes-vmin", null), userMax: readRangeInput("passes-vmax", null),
       gamma: numOr("passes-gamma", 1), meanWindow: win > 1 ? win : 1,
-      useGreyscale: !diffView, tint: diffView ? TERRAIN_RGB : null,
+      useGreyscale: !diffView, tint: diffView ? SCENARIO_RGB.unconstrained : null,
       treatZeroAsTransparent: true, densityNormalize: true,
     });
     state.passesDataUrl = out.url;
@@ -462,13 +450,15 @@ export function renderGraphOverlay() {
     const showNetRoute  = energySel === "constrained" || energySel === "difference";
     const showTerrRoute = energySel === "unconstrained" || energySel === "difference";
     const netGraphPath = result.path || (result.routes && result.routes.length ? result.routes[0] : null);
-    const netE = netGraphPath ? netGraphPath.energy : null;
-    const netL = netGraphPath ? netGraphPath.lengthM : null;
+    const all = [
+      { key: "constrained", energy: netGraphPath ? netGraphPath.energy : null, length: netGraphPath ? netGraphPath.lengthM : null },
+      { key: "unconstrained", energy: pathAltEnergy, length: pathAltLengthM },
+    ];
     if (showTerrRoute) {
       const ln = L.polyline(rasterPathToLatLngs(pathAlt), {
-        color: TERR_BLUE_CSS, weight: 4, opacity: 0.95, pane: "routesPane",
+        color: cssOf("unconstrained"), weight: 4, opacity: 0.95, pane: "routesPane",
       });
-      bindRouteCompare(ln, "terrain", netE, netL, pathAltEnergy, pathAltLengthM);
+      bindRouteCompare(ln, "unconstrained", all);
       routesGroup.addLayer(ln);
     }
     if (showNetRoute && netGraphPath) {
@@ -476,9 +466,9 @@ export function renderGraphOverlay() {
       // (which is interactive:false) so it carries the compare tooltip/popup too.
       const pts = netGraphPath.nodes.map((n) => cellFracToLatLng(graph.nodeR[n], graph.nodeC[n]));
       const ln = L.polyline(pts, {
-        color: NET_ORANGE_CSS, weight: 4, opacity: 0.95, pane: "routesPane",
+        color: cssOf("constrained"), weight: 4, opacity: 0.95, pane: "routesPane",
       });
-      bindRouteCompare(ln, "network", netE, netL, pathAltEnergy, pathAltLengthM);
+      bindRouteCompare(ln, "constrained", all);
       routesGroup.addLayer(ln);
     }
   } else if (result.routes && result.routes.length) {
@@ -499,6 +489,7 @@ export function renderGraphOverlay() {
   const netBody = document.getElementById("density-net-body");
   const terrBody = document.getElementById("density-terrain-body");
   const dualRow = document.getElementById("passes-dual-row");
+  for (const id of ["passes-cycling-row", "passes-primary-name"]) document.getElementById(id).style.display = "none"; // the grid's three-way view
   const terrPrimary = showTerr && !showNet;
   const primaryHost = terrPrimary ? terrBody : netBody;
   if (primaryCtl && primaryHost && primaryCtl.parentElement !== primaryHost) primaryHost.insertBefore(primaryCtl, primaryHost.firstChild);

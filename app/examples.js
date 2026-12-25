@@ -3,11 +3,12 @@
 // and presses Calcular.
 //
 //   sampa      São Paulo's urban site at 30 m, WITH its streets, water and
-//              bridges and 100 reference points placed by the census, compared
-//              with and without the streets under a 150 kJ limit. Two files of
-//              this site, examples/sampa-30m.tif and examples/sampa-30m-setup.zip
-//              (about 5 MB): pulling the same streets live reads 67 MB twice,
-//              and costs the public credits. The setup is an ordinary bundle
+//              bridges and 100 reference points placed by the census: free
+//              terrain, all the streets and the cycling streets compared, under
+//              a 150 kJ limit. Two files of this site, examples/sampa-30m.tif
+//              and examples/sampa-30m-setup.zip (about 5 MB): pulling the same
+//              streets live reads 67 MB twice, and costs the public credits.
+//              The setup is an ordinary bundle
 //              with no result in it — the comparison itself runs here, on the
 //              device. How both files are made: examples/README.md.
 //   ariquemes  FABDEM around Ariquemes (Rondônia), read live from the

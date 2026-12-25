@@ -25,6 +25,8 @@ import { kpiInvalidate, makeRefIcon } from "./points.js";
 // block then reads both — the same KPIs on free terrain, the share of the
 // terrain's reach the network delivers, and the trips only the terrain
 // allows (the most any new link can add). Still threshold-only arithmetic.
+// With three scenarios (v114) the two sentences are for all the streets, and
+// matCyc is the same table along the cycling streets only.
 
 // The first line's target ("… reach at least N others"). The initiative's is
 // one million people; an area holding fewer than four million gets a quarter
@@ -46,7 +48,7 @@ function outboundMatrix(matrix, K, mode) {
   return mat;
 }
 
-export function installKpiResult(matrix, snap, outdated, matrixAlt = null) {
+export function installKpiResult(matrix, snap, outdated, matrixAlt = null, matrixCycling = null) {
   if (!matrix || !snap) {
     if (outdated && snap) {
       // The native backend predates the matrix: keep the block visible with
@@ -64,14 +66,15 @@ export function installKpiResult(matrix, snap, outdated, matrixAlt = null) {
   }
   const K = snap.refs.length;
   const mat = outboundMatrix(matrix, K, snap.mode);
-  const matAlt = (matrixAlt && matrixAlt.length === K * K) ? outboundMatrix(matrixAlt, K, snap.mode) : null;
+  const other = (m) => ((m && m.length === K * K) ? outboundMatrix(m, K, snap.mode) : null);
+  const matAlt = other(matrixAlt), matCyc = other(matrixCycling);
   // Marker recoloring is only valid while the on-map refs still ARE the
   // run's refs — a mid-run ref edit already invalidated once, but the
   // arriving result re-installs against its own snapshot.
   const refsMatch = state.refPoints.length === K &&
     state.refPoints.every(([r, c], i) => snap.refs[i].r === r && snap.refs[i].c === c);
   state.kpi = {
-    mat, matAlt, K, refs: snap.refs, popM: snap.popM,
+    mat, matAlt, matCyc, K, refs: snap.refs, popM: snap.popM,
     eMax: snap.eMax, eMaxMode: snap.eMaxMode, mode: snap.mode, refsMatch,
   };
   // Prefill M from the census proxy; editable (non-census sampling needs a
@@ -114,7 +117,7 @@ function kpiEval() {
   // displayed threshold values stay what the user typed.
   const corrRaw = parseFloat(document.getElementById("kpi-corr")?.value);
   const corr = Number.isFinite(corrRaw) ? Math.min(1.5, Math.max(1, corrRaw)) : 1;
-  const { mat, matAlt, K } = kpi;
+  const { mat, matAlt, matCyc, K } = kpi;
   const c1 = reachCounts(mat, K, eK * corr);
   const c2 = reachCounts(mat, K, eJ * corr);
   const perRef = popM != null ? popM / K : 0;
@@ -127,7 +130,12 @@ function kpiEval() {
     return [p1, p2];
   };
   const [pass1, pass2] = passes(c1, c2);
-  const ev = { eK, kPeople, eJ, jPct, popM, corr, c1, c2, pass1, pass2, K, terrain: null };
+  const ev = { eK, kPeople, eJ, jPct, popM, corr, c1, c2, pass1, pass2, K, terrain: null, cycling: null };
+  if (matCyc) {
+    const y1 = reachCounts(matCyc, K, eK * corr), y2 = reachCounts(matCyc, K, eJ * corr);
+    const [yp1, yp2] = passes(y1, y2);
+    ev.cycling = { c1: y1, c2: y2, pass1: yp1, pass2: yp2, gap: reachGap(y1, c1) };
+  }
   if (matAlt) {
     // The same counts on free terrain, and the gap at E₁.
     const t1 = reachCounts(matAlt, K, eK * corr);
@@ -205,7 +213,16 @@ function renderKpiBlock() {
       const reach = (mean) => (ev.popM != null
         ? fmtNum(Math.round((ev.popM / ev.K) * mean))
         : `${fmtNum(100 * mean / ev.K, 1)}%`);
+      const cy = ev.cycling;
       const lines = [
+        ...(cy ? [
+          t("kpi.all_streets"),
+          ev.popM != null
+            ? t("kpi.cycling_kpis", pct(cy.pass1), pct(cy.pass2))
+            : t("kpi.cycling_kpi2", pct(cy.pass2)),
+          t(ev.popM != null ? "kpi.cycling_gap" : "kpi.cycling_gap_frac",
+            ev.eK, reach(cy.gap.meanNet), cy.gap.efficiency != null ? fmtNum(100 * cy.gap.efficiency, 1) : "—"),
+        ] : []),
         ev.popM != null
           ? t("kpi.terrain_kpis", pct(tr.pass1), pct(tr.pass2))
           : t("kpi.terrain_kpi2", pct(tr.pass2)),
@@ -284,12 +301,13 @@ function kpiExportRefsCsv() {
   // Compare runs add the terrain scenario's counts: a reference with a low
   // network count and a high terrain one is held back by the network, one
   // with both low by the relief itself.
-  const tr = ev.terrain;
+  const tr = ev.terrain, cy = ev.cycling;
   const lines = [
     `# simujaules accessibility — per-reference table`,
     `# K=${kpi.K} mode=${kpi.mode} eMax_kJ=${kpi.eMax}${kpi.mode === "round" ? ` eMaxMode=${kpi.eMaxMode}` : ""} M=${num(ev.popM)} E1_kJ=${ev.eK} K_people=${ev.kPeople} E2_kJ=${ev.eJ} J_pct=${ev.jPct} grid_corr=${ev.corr}`,
     `index,row,col,lat,lng,count_E1,acc_pop_E1,frac_refs_E1,kpi1_pass,count_E2,frac_refs_E2,kpi2_pass` +
-      (tr ? `,terrain_count_E1,terrain_acc_pop_E1,terrain_count_E2` : ""),
+      (tr ? `,terrain_count_E1,terrain_acc_pop_E1,terrain_count_E2` : "") +
+      (cy ? `,cycling_count_E1,cycling_acc_pop_E1,cycling_count_E2` : ""),
   ];
   const perRef = ev.popM != null ? ev.popM / kpi.K : null;
   for (let i = 0; i < kpi.K; i++) {
@@ -305,6 +323,7 @@ function kpiExportRefsCsv() {
       (ev.c2[i] / kpi.K).toFixed(4),
       ev.c2[i] / kpi.K >= ev.jPct / 100 - 1e-12 ? 1 : 0,
       ...(tr ? [tr.c1[i], perRef != null ? Math.round(perRef * tr.c1[i]) : "", tr.c2[i]] : []),
+      ...(cy ? [cy.c1[i], perRef != null ? Math.round(perRef * cy.c1[i]) : "", cy.c2[i]] : []),
     ].join(","));
   }
   kpiDownload("simujaules-access-refs.csv", lines.join("\n") + "\n");

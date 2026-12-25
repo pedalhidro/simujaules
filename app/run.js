@@ -11,14 +11,16 @@ import {
   computeMode, effectiveBackendUrl,
 } from "./compute-source.js";
 import { progress, progressBar, resultMeta, runBtn, status } from "./dom.js";
-import { networkConstraintActive, pixelToLatLng, snapToNetwork } from "./network-view.js";
+import {
+  comparePlan, networkConstraintActive, pixelToLatLng, pointStreets, snapToNetwork,
+} from "./network-view.js";
 import {
   computeNetworkGraphToken, graphJunctionMode, graphModeActive, networkLinesToCellLines,
   rasterizeGraphEnergy, removeGraphLayers, renderGraphOverlay,
 } from "./graph-mode.js";
 import { refLabel, scheduleStatusClear, syncPointDisplays, updateRunButtonState } from "./points.js";
 import { installKpiResult } from "./kpi.js";
-import { rerenderCachedResult, syncPassesSourceUI } from "./render.js";
+import { rerenderCachedResult, syncPassesSourceUI, syncScenarioOptions } from "./render.js";
 import {
   backendServesNDirs, densityEngine, densityPoolSize, interpPoolSize, loadWasmEngine,
   memBudgetBytes, readPairFlowOpts, singleEngine,
@@ -34,6 +36,7 @@ import { buildComputeGrid, buildPortals, stampBridgeDeckPasses } from "./grid.js
 import { addDensityPartial, createSlotMerger } from "../lib/pool-merge.js";
 import { maskRows, pairExcludeMask, pairFlowShare } from "../lib/pair-flow.js";
 import { packReachCount, packReachFill, reachDiffCount, reachFillSeeds } from "../lib/reach.js";
+import { ENERGY_DIFFERENCE } from "../lib/scenarios.js";
 import { revealResult, syncMapLegend } from "./legend.js";
 import { creditsRefuse } from "./credits.js";
 
@@ -99,7 +102,8 @@ runBtn.addEventListener("click", async () => {
   // empty routes.
   if (constrainNet && state.dem) {
     const W = state.dem.W;
-    const offNet = (rc) => rc && !state.networkMask[rc[0] * W + rc[1]];
+    const streets = pointStreets(); // the cycling ones in a three-way comparison
+    const offNet = (rc) => rc && !streets[rc[0] * W + rc[1]];
     const reSnapAndUpdate = (rc, marker, displayId, label) => {
       if (!rc || !offNet(rc)) return rc;
       const snapped = snapToNetwork(rc);
@@ -208,7 +212,9 @@ runBtn.addEventListener("click", async () => {
     progress.classList.remove("active");
     updateRunButtonState();
     state.computeStartedAt = 0;
-    stampBridgeDeckPasses(m.passes); // deck cells carry the bridge flow (portals skip them)
+    // Deck cells carry the bridge flow (portals skip them), in every scenario.
+    stampBridgeDeckPasses(m.passes, nets.constrained);
+    for (const key in m.passesAlt || {}) stampBridgeDeckPasses(m.passesAlt[key], nets[key]);
     // Snapshot the run's OWN mode — the #mode select isn't disabled mid-run,
     // so reading it live in renderResult would mislabel a result if the user
     // changed it while this compute was in flight (see the round_note gate).
@@ -315,13 +321,47 @@ runBtn.addEventListener("click", async () => {
     return () => clearInterval(id);
   };
 
+  // ---- The scenarios (lib/scenarios.js) -------------------------------------
+  // What each one keeps to. "constrained" is the run itself: the streets in
+  // use, or all of them in a three-way comparison (comparePlan, shared with the
+  // estimate), where the cycling ones are a scenario of their own.
+  const plan = comparePlan();
+  const three = plan.three && constrainNet;
+  const nets = {
+    constrained: !constrainNet ? null : three ? state.streetKinds.all : state.networkMask,
+    cycling: three ? state.streetKinds.cycling : null,
+    unconstrained: null,
+  };
+  // The energy differences of a comparison, from the raw fields E[scenario]:
+  // on the streets of the scenario that costs more only (off them its values
+  // are interpolation, not analysis), never negative, then filled like it when
+  // the interpolation is on (differenceFills).
+  const energyDifferences = (E) => {
+    const out = {};
+    for (const [key, [dear, cheap]] of Object.entries(ENERGY_DIFFERENCE)) {
+      const A = E[dear], B = E[cheap], net = nets[dear];
+      if (!A || !B) continue;
+      const diff = new Float32Array(N);
+      for (let i = 0; i < N; i++) {
+        diff[i] = net[i] && Number.isFinite(A[i]) && Number.isFinite(B[i]) ? Math.max(0, A[i] - B[i]) : Infinity;
+      }
+      out[key] = diff;
+    }
+    return out;
+  };
+  // Their fills, for runInterps: `into[key]` is replaced by the filled field.
+  const differenceFills = (into) => (wantNetworkInterp ? Object.keys(into).map((key) => ({
+    field: () => into[key], net: nets[ENERGY_DIFFERENCE[key][0]], done: (filled) => { into[key] = filled; },
+  })) : []);
+
   // Per-worker DEM clones — buffers are transferred, so each worker needs
   // its own copy. The pool sizing below accounts for this memory.
-  const demPayload = () => {
+  // `net`: the streets the scenario keeps to (`nets` below), or null.
+  const demPayload = (net) => {
     // buildComputeGrid composes the impassable mask + bridge corridors into the
     // height/mask; networkMask stays the separate constraint slot the worker ANDs.
     const { height, mask, transfer } = buildComputeGrid();
-    const networkMask = constrainNet ? new Uint8Array(state.networkMask) : null;
+    const networkMask = net ? new Uint8Array(net) : null;
     if (networkMask) transfer.push(networkMask.buffer);
     return { height, mask, networkMask, transfer };
   };
@@ -355,11 +395,10 @@ runBtn.addEventListener("click", async () => {
   const pairOpts = wantMatrix ? readPairFlowOpts() : { on: false, budget: 0, slack: 1 };
   const pairOn = pairOpts.on;
 
-  const portals = buildPortals();
   // The engine's run message is built by lib/run-message.js — the same builder
   // the MCP server and the census harness call, so a new field cannot reach
   // one sender and not the others (the worker silently defaults missing keys).
-  const baseMsg = buildRunMessage({
+  const messageFor = (net) => buildRunMessage({
     H, W,
     dxM: state.dem.dxM,
     dyM: state.dem.dyM,
@@ -378,14 +417,17 @@ runBtn.addEventListener("click", async () => {
     // Bridge portal edges (hybrid raster overlay). Small arrays — spread into
     // every worker message via baseMsg (structured-cloned, NOT transferred, so
     // the shared arrays survive across the density pool's workers). The native
-    // backend path appends them to its Blob separately.
-    portals: portals || null,
+    // backend path appends them to its Blob separately. Those a scenario may
+    // take depend on its streets (grid.js bridgesOver).
+    portals: buildPortals(net),
   });
+  const baseMsg = messageFor(nets.constrained);
 
   // Shared tail for the density paths (pool and native backend): optional
   // IDW fill as a follow-up worker task (the fill helpers live in the
   // worker; per-slice filling would be wrong), then computeDone.
   // ---- Pooled network interpolation -----------------------------------------
+  // One field (several: runInterps below).
   // The IDW fill is embarrassingly parallel by rows: split the grid into
   // bands across the worker pool (each band worker gets the FULL inputs —
   // rays read past band edges — so memory is ~6 bytes/cell per worker,
@@ -393,20 +435,22 @@ runBtn.addEventListener("click", async () => {
   // it runs as one cheap full-grid pass after the merge. Resolves with the
   // filled field; failures go through computeFailed (promise stays pending,
   // the generation bump kills the chain).
-  const runInterp = (energy) => new Promise((resolve) => {
+  // `net`: the streets the field was computed on, the seeds of the fill.
+  const retire = (w) => { w.terminate(); state.workers = state.workers.filter((x) => x !== w); }; // frees its copy of the grid
+  const runInterp = (energy, net) => new Promise((resolve) => {
     status.textContent = t("status.interpolating_net");
     progressBar.style.width = "0%";
     const interpPayload = () => ({
       // Effective mask (impassable blocked, corridors open) so IDW energy never
       // bleeds across water; networkMask stays the fill seed.
       mask: buildComputeGrid({ maskOnly: true }).mask,
-      networkMask: new Uint8Array(state.networkMask),
+      networkMask: new Uint8Array(net),
     });
     const smoothThenResolve = (filled) => {
       if (!(interpSmoothing > 0)) { resolve(filled); return; }
       const { mask, networkMask } = interpPayload();
       const w = spawnWorker((m) => {
-        if (m.kind === "smooth-done") resolve(m.energy);
+        if (m.kind === "smooth-done") { retire(w); resolve(m.energy); }
         else if (m.kind === "error") computeFailed(m.message);
       });
       w.postMessage(
@@ -423,7 +467,7 @@ runBtn.addEventListener("click", async () => {
       const w = spawnWorker((m) => {
         if (m.kind === "progress") {
           progressBar.style.width = `${Math.min(100, m.progress * 100).toFixed(1)}%`;
-        } else if (m.kind === "interp-done") resolve(m.energy);
+        } else if (m.kind === "interp-done") { retire(w); resolve(m.energy); }
         else if (m.kind === "error") computeFailed(m.message);
       });
       w.postMessage(
@@ -450,6 +494,7 @@ runBtn.addEventListener("click", async () => {
           for (let i = 0; i < P; i++) acc += frac[i];
           progressBar.style.width = `${Math.min(100, (acc / P) * 100).toFixed(1)}%`;
         } else if (m.kind === "interp-done") {
+          retire(w);
           merged.set(m.energy, m.rowStart * W);
           frac[slot] = 1;
           if (--remaining === 0) smoothThenResolve(merged);
@@ -468,55 +513,109 @@ runBtn.addEventListener("click", async () => {
     }
   });
 
-  // The reach count off the streets (v106): the energy's own fill, same
-  // distance and smoothing, over the count of the open street cells.
-  // Resolves the packed fill (lib/reach.js), or null with no count to fill.
-  const runReachInterp = async (count) => {
-    if (!count || gen !== state.computeGen) return null;
+  // Several fields to fill (v114): each goes whole to one worker, as many at a
+  // time as the bands of a single field would take. Copying the grid for every
+  // band of every field took longer than the bands saved; the result is the
+  // same, bit for bit. A job: { field() → the Float32Array (consumed), net,
+  // done(filled) }.
+  const runInterps = async (jobs) => {
+    if (jobs.length < 2) {
+      for (const j of jobs) j.done(await runInterp(j.field(), j.net));
+      return;
+    }
+    status.textContent = t("status.interpolating_net");
+    progressBar.style.width = "0%";
     const open = buildComputeGrid({ maskOnly: true }).mask;
-    return packReachFill(await runInterp(reachFillSeeds(count, state.networkMask, open)), K);
+    const frac = new Float64Array(jobs.length);
+    await new Promise((resolve) => {
+      let next = 0, left = jobs.length;
+      const start = () => {
+        if (next >= jobs.length || gen !== state.computeGen) return;
+        const k = next++, { field, net, done } = jobs[k];
+        const show = (v) => {
+          frac[k] = v;
+          progressBar.style.width = `${Math.min(100, (frac.reduce((a, b) => a + b, 0) / jobs.length) * 100).toFixed(1)}%`;
+        };
+        const w = spawnWorker((m) => {
+          if (m.kind === "progress") show(m.progress);
+          else if (m.kind === "interp-done") {
+            retire(w);
+            show(1);
+            done(m.energy);
+            if (--left) start(); else resolve();
+          } else if (m.kind === "error") computeFailed(m.message);
+        });
+        const energy = field(), mask = new Uint8Array(open), networkMask = new Uint8Array(net);
+        w.postMessage(
+          { kind: "interp", energy, networkMask, mask, H, W, dx: state.dem.dxM, dy: state.dem.dyM, interpMaxDistance, interpSmoothing },
+          [energy.buffer, mask.buffer, networkMask.buffer],
+        );
+      };
+      for (let i = Math.min(interpPoolSize(N, H), jobs.length); i > 0; i--) start();
+    });
   };
 
-  const finishDensityOutputs = (energy, density, alt, src) => {
+  // `R`: the raw outputs by scenario ({ constrained } alone, or with the others
+  // of a comparison).
+  const finishDensityOutputs = async (R, energyDiff = null, pairFlow = null) => {
     // Split the two phases so the online correction learns them independently
     // (interp often dominates a network-constrained run).
-    const computeMs = performance.now() - state.computeStartedAt;
-    const finalize = (energyOut, interpMs, reachFill = null, reachDiffFill = null) => computeDone({
-      energy: energyOut, passes: density,
+    const computeMs = performance.now() - state.computeStartedAt, t0 = performance.now();
+    const run = R.constrained, fillOn = wantNetworkInterp && constrainNet;
+    const others = Object.keys(R).filter((key) => key !== "constrained");
+    // Reach (v94): how many of the run's K reference points arrive at each
+    // cell — the divisor of the mean, kept instead of dropped — and, on a
+    // comparison, how many more arrive in one scenario than in another. Only
+    // the browser's pool hands it over (see computeDensityField); null on a run
+    // the compute server did. The counts are never filled; `fills` (v106) are
+    // the same fields interpolated off the streets, present exactly when the
+    // run interpolated its energy.
+    const reach = run.reach ? { refs: K, limited: eMax > 0, counts: {}, fills: {} } : null;
+    const streetsOf = {}; // what each count was made on
+    if (reach) {
+      for (const key in R) if (R[key].reach) { reach.counts[key] = R[key].reach; streetsOf[key] = nets[key]; }
+      for (const [key, [dear, cheap]] of Object.entries(ENERGY_DIFFERENCE)) {
+        if (!reach.counts[dear] || !reach.counts[cheap]) continue;
+        reach.counts[key] = reachDiffCount(reach.counts[dear], reach.counts[cheap]);
+        streetsOf[key] = nets[dear];
+      }
+    }
+    const energy = Object.fromEntries(Object.keys(R).map((key) => [key, R[key].energy]));
+    if (fillOn) {
+      const jobs = Object.keys(R).filter((key) => nets[key]).map((key) => ({
+        field: () => energy[key], net: nets[key], done: (filled) => { energy[key] = filled; },
+      }));
+      if (energyDiff) jobs.push(...differenceFills(energyDiff));
+      // The reach count off the streets (v106): the energy's own fill, same
+      // distance and smoothing, over the count of the open street cells.
+      if (reach) {
+        const open = buildComputeGrid({ maskOnly: true }).mask;
+        for (const key in reach.counts) {
+          const net = streetsOf[key];
+          if (net) jobs.push({ field: () => reachFillSeeds(reach.counts[key], net, open), net, done: (points) => { reach.fills[key] = packReachFill(points, K); } });
+        }
+      }
+      await runInterps(jobs);
+      if (gen !== state.computeGen) return;
+    }
+    const alt = others.length > 0;
+    computeDone({
+      energy: energy.constrained, passes: run.passes,
       path: null, pathEnergy: null, pathLengthM: null, routes: null,
       elapsedMs: performance.now() - state.computeStartedAt,
-      computeMs, interpMs: interpMs || 0,
-      energyAlt: alt?.energyAlt || null,
-      passesAlt: alt?.passesAlt || null,
+      computeMs, interpMs: fillOn ? performance.now() - t0 : 0,
+      energyAlt: alt ? { ...Object.fromEntries(others.map((key) => [key, energy[key]])), ...energyDiff } : null,
+      passesAlt: alt ? Object.fromEntries(others.map((key) => [key, R[key].passes])) : null,
       // Accessibility matrix + the refs/population snapshot it was run with.
-      matrix: src?.matrix || null,
-      matrixOutdated: !!src?.matrixOutdated,
-      // Compare runs: the terrain scenario's matrix (what the relief allows).
-      matrixAlt: alt?.matrixAlt || null,
+      matrix: run.matrix || null,
+      matrixOutdated: !!run.matrixOutdated,
+      // Compare runs: the matrices of the other scenarios (what the relief
+      // allows, what the cycling streets do).
+      matrixAlt: R.unconstrained?.matrix || null,
+      matrixCycling: R.cycling?.matrix || null,
       kpi: kpiSnapshot,
-      pairFlow: alt?.pairFlow || src?.pairFlowResult || null,
-      // Reach (v94): how many of the run's K reference points arrive at each
-      // cell — the divisor of the mean above, kept instead of dropped. Only
-      // the browser's pool hands it over (see computeDensityField); null on
-      // a run the compute server did. The counts are never filled; `fill` /
-      // `differenceFill` (v106) are the same field interpolated off the
-      // streets, present exactly when the run interpolated its energy.
-      reach: src?.reach ? {
-        refs: K, count: src.reach, limited: eMax > 0,
-        unconstrained: alt?.reachUnconstrained || null,
-        difference: alt?.reachDifference || null,
-        fill: reachFill, differenceFill: reachDiffFill,
-      } : null,
+      pairFlow, reach,
     });
-    if (wantNetworkInterp && constrainNet) {
-      const t = performance.now();
-      (async () => {
-        const e = await runInterp(energy);
-        const fill = await runReachInterp(src?.reach);
-        const diffFill = await runReachInterp(alt?.reachDifference);
-        if (gen === state.computeGen) finalize(e, performance.now() - t, fill, diffFill);
-      })();
-    } else finalize(energy, 0);
   };
 
   // ---- Density worker pool -------------------------------------------------
@@ -538,8 +637,8 @@ runBtn.addEventListener("click", async () => {
 
   // Run one full density field over the worker pool and resolve with the
   // raw outputs (no interp, no UI finalisation — the callers compose those).
-  // useNetwork toggles the network constraint per scenario, which is what
-  // the constrained-vs-unconstrained comparison varies. Progress maps into
+  // `net` = the streets the scenario keeps to (null = free terrain), which is
+  // what a comparison varies. Progress maps into
   // [progressBase, progressBase + progressScale].
   // Engine per scenario (v80): the wasm engine when densityEngine picks it and
   // its module loads — otherwise the JS worker; the pool is sized for the
@@ -549,19 +648,20 @@ runBtn.addEventListener("click", async () => {
   // needs the matrix. `budget2` (> 0, optional) adds a second, never-masked
   // count in the same run: the compare run's terrain scenario asks for the
   // latent demand AND every trip the budget allows over the terrain (v90).
-  const computeDensityField = async ({ useNetwork, progressBase = 0, progressScale = 1, wantMatrix: sliceMatrix = false, pair = null }) => {
+  const computeDensityField = async ({ net, progressBase = 0, progressScale = 1, wantMatrix: sliceMatrix = false, pair = null }) => {
     const round = densityMode === "round";
+    const message = messageFor(net);
     const pairSpec = (pair && sliceMatrix && matrixCells) ? pair : null;
     const pairBudget2 = (pairSpec && pairSpec.budget2 > 0) ? pairSpec.budget2 : 0;
     // How many Uint32 flow accumulators a worker holds (0, 1 or 2) — what the
     // pool size and the engine choice budget for.
     const nPair = pairSpec ? (pairBudget2 > 0 ? 2 : 1) : 0;
-    let engine = densityEngine({ N, K, round, nDirs, hasNet: useNetwork, pair: nPair });
+    let engine = densityEngine({ N, K, round, nDirs, hasNet: !!net, pair: nPair });
     const wasmSpec = engine ? await loadWasmEngine(engine) : null;
     if (gen !== state.computeGen) return new Promise(() => {});
     if (!wasmSpec) engine = null;
     noteRunEngine(engine);
-    const poolN = densityPoolSize({ N, K, round, nDirs, hasNet: useNetwork, engine, pair: nPair });
+    const poolN = densityPoolSize({ N, K, round, nDirs, hasNet: !!net, engine, pair: nPair });
     return new Promise((resolve) => {
       const density = new Float64Array(N);
       const energySum = new Float64Array(N);
@@ -666,7 +766,7 @@ runBtn.addEventListener("click", async () => {
           }
         }, engine ? WASM_WORKER_URL : WORKER_URL);
         const { height, mask, transfer } = buildComputeGrid();
-        const networkMask = useNetwork ? new Uint8Array(state.networkMask) : null;
+        const networkMask = net ? new Uint8Array(net) : null;
         if (networkMask) transfer.push(networkMask.buffer);
         // This slice's rows of the exclude mask, copied and transferred.
         const pairExclude = (pairSpec && pairSpec.exclude) ? maskRows(pairSpec.exclude, K, lo, hi) : null;
@@ -675,7 +775,7 @@ runBtn.addEventListener("click", async () => {
           {
             // This slice's refs, raw accumulators back (densityPartial), and
             // never the IDW fill — interp (if any) runs after the merge.
-            ...densitySliceMessage(baseMsg, {
+            ...densitySliceMessage(message, {
               refPoints: state.refPoints.slice(lo, hi),
               // Accessibility matrix: each slice samples its refs' fields at
               // ALL K ref cells (matrixCells is structured-cloned, shared
@@ -728,7 +828,7 @@ runBtn.addEventListener("click", async () => {
         status.innerHTML = `<span style="color:#ffb86b">${escapeHtml(workerWarningText(m))}</span>`;
       }
     }, engine ? WASM_WORKER_URL : WORKER_URL);
-    const { height, mask, networkMask, transfer } = demPayload();
+    const { height, mask, networkMask, transfer } = demPayload(nets.constrained);
     w.postMessage({ ...baseMsg, height, mask, networkMask, ...(wasmSpec ? { wasm: wasmSpec } : {}) }, transfer);
   };
 
@@ -737,7 +837,8 @@ runBtn.addEventListener("click", async () => {
   // which runs the per-ref Dijkstras on all cores. Any failure — server not
   // running, version mismatch, network error — falls back to the in-browser
   // pool. Protocol documented in backend/src/main.rs.
-  const startDensityBackend = async (baseUrl, { useNetwork, wantMatrix: sliceMatrix = false }) => {
+  const startDensityBackend = async (baseUrl, { net, wantMatrix: sliceMatrix = false }) => {
+    const portals = buildPortals(net);
     progressBar.style.width = "10%"; // no streaming progress from the backend
     // Liveness ticker: large runs take a while server-side and fetch gives
     // no progress events — an elapsed counter shows the app isn't hung.
@@ -756,7 +857,7 @@ runBtn.addEventListener("click", async () => {
         cost, eMax, eMaxMode,
         densityMode,
         refPoints: state.refPoints.map(([r, c]) => [r, c]),
-        hasNetwork: useNetwork,
+        hasNetwork: !!net,
         // The engines still implement maximize, but the app never asks for it.
         maximize: false,
         // Bridge portal edges appended after the (optional) network mask, in
@@ -780,7 +881,7 @@ runBtn.addEventListener("click", async () => {
       const { height: gridHeight, mask: gridMask } = buildComputeGrid();
       const body = new Blob([
         head, json, gridHeight, gridMask,
-        ...(useNetwork ? [state.networkMask] : []),
+        ...(net ? [net] : []),
         ...(portals ? [portals.u, portals.v, portals.lenM, portals.hu, portals.hv] : []),
       ]);
       const resp = await fetch(`${baseUrl}/density`, { method: "POST", body, headers: cloudComputeHeaders() });
@@ -845,6 +946,7 @@ runBtn.addEventListener("click", async () => {
   // the plain from/to/round energy field. Throws on any failure → browser
   // fallback (a 404 from an old backend without /single lands here too).
   const startSingleBackend = async (baseUrl) => {
+    const portals = buildPortals(nets.constrained);
     progressBar.style.width = "10%"; // no streaming progress from the backend
     const t0 = performance.now();
     status.textContent = t(cloudMode ? "status.cloud_computing" : "status.backend_computing");
@@ -874,7 +976,7 @@ runBtn.addEventListener("click", async () => {
       const { height: gridHeight, mask: gridMask } = buildComputeGrid();
       const body = new Blob([
         head, json, gridHeight, gridMask,
-        ...(constrainNet ? [state.networkMask] : []),
+        ...(constrainNet ? [nets.constrained] : []),
         ...(portals ? [portals.u, portals.v, portals.lenM, portals.hu, portals.hv] : []),
       ]);
       const resp = await fetch(`${baseUrl}/single`, { method: "POST", body, headers: cloudComputeHeaders() });
@@ -963,125 +1065,83 @@ runBtn.addEventListener("click", async () => {
     return computeDensityField(opts);
   };
 
-  // ---- Constrained vs unconstrained comparison ------------------------------
-  // Two full-grid single-source workers: the primary run exactly as
-  // configured (network mask, passes, top-N, path, interp), plus a secondary
-  // run WITHOUT the network (energy + passes when enabled). The energy
-  // difference (constrained − unconstrained, clamped at 0 — a constraint can
-  // never reduce cost) quantifies what the network costs in energy; it's
-  // defined on network cells only (off-network constrained values are interp
-  // visualisation, not analysis). Passes difference is signed: positive
-  // where the network concentrates traffic, negative where unconstrained
-  // corridors ran.
+  // ---- Comparing scenarios from one point -----------------------------------
+  // One full-grid single-source worker per scenario: the run exactly as
+  // configured (streets, passes, top-N, path, interp), the free terrain and,
+  // in a three-way comparison, the cycling streets — each with its energy,
+  // passes when enabled, and best route. The energy differences quantify what
+  // the streets cost (energyDifferences above).
   //
   // Each worker's resident set (height+mask+E+settled+parents+order+passes,
-  // ~26-40 B/cell) is comparable to a density-pool worker's, but nothing
-  // budgeted the pair — run BOTH in parallel only when that fits the SAME
-  // conservative budget the density/interp pools use (38/55 B/cell are
-  // densityPoolSize's constants; slightly conservative here, which is fine).
-  // Otherwise run wB only after wA's buffers are actually released
-  // (terminated), so the two full-grid workers are never resident together —
-  // peak memory halves at the cost of serialized wall time.
-  const startComparePair = () => {
-    let primary = null, secondary = null;
-    const maybeFinish = async () => {
-      if (!primary || !secondary) return;
-      // The difference is ANALYSED on network cells only (off-network
-      // constrained values are interpolation, not analysis), then — when
-      // the interp option is on — visually filled across non-network
-      // cells exactly like the constrained field.
-      const net = state.networkMask;
-      let diff = new Float32Array(N);
-      for (let i = 0; i < N; i++) {
-        if (net && !net[i]) { diff[i] = Infinity; continue; }
-        const a = primary.energy[i], b = secondary.energy[i];
-        diff[i] = (Number.isFinite(a) && Number.isFinite(b)) ? Math.max(0, a - b) : Infinity;
+  // ~26-40 B/cell) is comparable to a density-pool worker's, so as many run
+  // side by side as fit the SAME conservative budget the density/interp pools
+  // use (38/55 B/cell are densityPoolSize's constants). A finished one is
+  // terminated at once — its buffers are released before the next starts.
+  const startCompareSingles = () => {
+    const keys = ["constrained", "unconstrained", ...(three ? ["cycling"] : [])];
+    const out = {}, frac = keys.map(() => 0);
+    const slots = Math.max(1, Math.floor(memBudgetBytes() / ((mode === "round" ? 55 : 38) * N)));
+    let next = 0;
+    const finish = async () => {
+      const run = out.constrained;
+      const E = Object.fromEntries(keys.map((key) => [key, out[key].energy]));
+      const diffs = energyDifferences(E);
+      await runInterps(differenceFills(diffs));
+      if (gen !== state.computeGen) return;
+      const { constrained, ...others } = E;
+      run.energyAlt = { ...others, ...diffs };
+      if (keys.every((key) => out[key].passes)) {
+        run.passesAlt = Object.fromEntries(keys.slice(1).map((key) => [key, out[key].passes]));
       }
-      if (wantNetworkInterp && constrainNet) {
-        diff = await runInterp(diff);
-        if (gen !== state.computeGen) return;
+      // The other scenarios' best routes (only with a destination set).
+      const alt = out.unconstrained, cyc = out.cycling;
+      if (alt.path && alt.path.length) {
+        run.pathAlt = alt.path;
+        run.pathAltEnergy = alt.pathEnergy ?? null;
+        run.pathAltLengthM = alt.pathLengthM ?? null;
       }
-      primary.energyAlt = { unconstrained: secondary.energy, difference: diff };
-      if (primary.passes && secondary.passes) {
-        primary.passesAlt = { unconstrained: secondary.passes };
+      if (cyc?.path && cyc.path.length) {
+        run.pathCycling = cyc.path;
+        run.pathCyclingEnergy = cyc.pathEnergy ?? null;
+        run.pathCyclingLengthM = cyc.pathLengthM ?? null;
       }
-      // The secondary now also traces the unconstrained best TERRAIN route (only
-      // when a destination is set) → the compare route view's blue line.
-      if (secondary.path && secondary.path.length) {
-        primary.pathAlt = secondary.path;
-        primary.pathAltEnergy = secondary.pathEnergy ?? null;
-        primary.pathAltLengthM = secondary.pathLengthM ?? null;
-      }
-      computeDone(primary);
+      computeDone(run);
     };
-    const perWorker = (mode === "round" ? 55 : 38) * N;
-    const parallelOk = 2 * perWorker <= memBudgetBytes();
-    // Progress: in the parallel case only the primary reports (unchanged
-    // behaviour). In the sequential case wA and wB each cover half the bar —
-    // without this, wB's run (roughly as long as wA's, on exactly the huge
-    // DEMs this fix targets) would leave the bar sitting at ~100% with zero
-    // feedback for the whole second pass.
-    const startSecondary = (opts = {}) => {
-      const { progressBase = 0, progressScale = 1 } = opts;
-      const wB = spawnWorker((m) => {
+    const start = () => {
+      if (next >= keys.length) return;
+      const k = next++, key = keys[k], net = nets[key];
+      const w = spawnWorker((m) => {
         if (m.kind === "progress") {
-          if (progressBase || progressScale !== 1) reportProgress(progressBase + progressScale * m.progress);
-        } else if (m.kind === "done") { secondary = m; maybeFinish(); }
-        else if (m.kind === "error") computeFailed(m.message);
-      });
-      // No network — same mode/cost/budget; passes mirror the primary so the
-      // overlay is comparable across scenarios. Bridges are terrain, so the
-      // composed grid applies here too (only the networkMask constraint slot
-      // differs from the primary). We KEEP baseMsg's goalR/goalC so the
-      // unconstrained partner ALSO traces the best TERRAIN route to the
-      // destination (single best — no top-N/interp); that's the compare route
-      // view's blue line.
-      const { height, mask, transfer } = buildComputeGrid();
-      wB.postMessage(
-        {
-          ...baseMsg,
-          height, mask, networkMask: null,
-          wantTopN: false,
-          wantNetworkInterp: false,
-        },
-        transfer,
-      );
-    };
-    const wA = spawnWorker((m) => {
-      if (m.kind === "progress") reportProgress(parallelOk ? m.progress : m.progress * 0.5);
-      else if (m.kind === "done") {
-        primary = m;
-        if (!parallelOk) {
-          // Release wA's full-grid buffers before wB allocates its own —
-          // otherwise the two ~3.5 GB workers are resident together anyway
-          // and the memory-halving below doesn't hold (computeDone's later
-          // terminate loop is a no-op on an already-removed worker, so this
-          // is safe to do here).
-          wA.terminate();
-          state.workers = state.workers.filter((w) => w !== wA);
-          startSecondary({ progressBase: 0.5, progressScale: 0.5 });
+          frac[k] = m.progress;
+          reportProgress(frac.reduce((a, b) => a + b, 0) / keys.length);
+        } else if (m.kind === "done") {
+          out[key] = m;
+          frac[k] = 1;
+          retire(w);
+          if (keys.every((x) => out[x])) finish(); else start();
+        } else if (m.kind === "error") computeFailed(m.message);
+        else if (m.kind === "warning" && key === "constrained") {
+          console.warn("[worker]", m.message);
+          status.innerHTML = `<span style="color:#ffb86b">${escapeHtml(workerWarningText(m))}</span>`;
         }
-        maybeFinish();
-      }
-      else if (m.kind === "error") computeFailed(m.message);
-      else if (m.kind === "warning") {
-        console.warn("[worker]", m.message);
-        status.innerHTML = `<span style="color:#ffb86b">${escapeHtml(workerWarningText(m))}</span>`;
-      }
-    });
-    {
-      const { height, mask, networkMask, transfer } = demPayload();
-      wA.postMessage({ ...baseMsg, height, mask, networkMask }, transfer);
-    }
-    if (parallelOk) startSecondary();
+      });
+      // Same mode/cost/budget for all, and the destination too: every scenario
+      // traces its best route. Alternatives (top-N) are the run's own only.
+      const { height, mask, networkMask, transfer } = demPayload(net);
+      w.postMessage({
+        ...(key === "constrained" ? baseMsg : { ...messageFor(net), wantTopN: false, wantNetworkInterp: wantNetworkInterp && !!net }),
+        height, mask, networkMask,
+      }, transfer);
+    };
+    for (let i = 0; i < Math.min(slots, keys.length); i++) start();
   };
 
-  const compareOn = constrainNet && !!document.getElementById("vec-compare")?.checked;
+  const compareOn = constrainNet && plan.on;
   // Graph mode is inherently network-constrained, so "Compare with unconstrained"
   // applies there too (independent of the now-locked-on raster constrain toggle):
   // graph mode runs a full-DEM unconstrained RASTER scenario alongside the graph
   // compute and exposes the difference through the displayed-scenario picker.
-  const graphCompareOn = graphModeActive() && !!document.getElementById("vec-compare")?.checked;
+  const graphCompareOn = graphModeActive() && plan.on;
 
   // Compute source: Browser (in-page pool) / Localhost (native Rust) / Cloud
   // (local orchestrator → pre-baked VM). backendOn = "anything but browser":
@@ -1093,7 +1153,7 @@ runBtn.addEventListener("click", async () => {
   // Will THIS run actually use the native backend? It only does raster density
   // and backend-eligible single-source (from/to/round); top-N, the destination
   // path, graph mode, AND a non-density compare (which routes to the
-  // browser-only startComparePair) always run in-browser. Used to avoid booting a
+  // browser-only startCompareSingles) always run in-browser. Used to avoid booting a
   // cloud VM for a run that would compute in-browser anyway.
   // nDirs ≠ 8: served by backend ≥ 0.2.0 (the move-set port). Cloud is
   // OPTIMISTIC here — the VM's version is only known after boot, so we boot
@@ -1137,54 +1197,36 @@ runBtn.addEventListener("click", async () => {
     };
   };
 
-  // Density + compare: the two scenarios run sequentially (each already
-  // saturates the cores), splitting the progress bar. Diffs come from the
-  // RAW constrained field (pre-interp); the energy difference is therefore
-  // naturally confined to network cells.
+  // Density + compare: the scenarios run one after the other (each already
+  // saturates the cores), splitting the progress bar. The differences come from
+  // the RAW fields (pre-interp).
   const startDensityCompare = async () => {
-    // Both scenarios carry the accessibility matrix: A (the constrained one)
-    // is the realistic access the KPIs report; B (free terrain) is what the
-    // relief allows — the ceiling no network can beat (v86).
+    // Every scenario carries the accessibility matrix: the run's own (A) is the
+    // access the KPIs report; the terrain's (B) is what the relief allows — the
+    // ceiling no network can beat (v86).
     // Pair flow: A counts the trips within the budget (importance of what
     // exists); B counts only the trips the network does NOT serve and the
     // terrain would, with the slack applied (latent demand) — and, as a
     // second count in the same run, every trip the budget allows over the
     // terrain (the terrain's own "trips within the budget").
+    const part = 1 / (three ? 3 : 2);
     const A = await densityField({
-      useNetwork: true, progressBase: 0, progressScale: 0.5, wantMatrix,
+      net: nets.constrained, progressBase: 0, progressScale: part, wantMatrix,
       pair: pairOn ? { budget: pairOpts.budget, exclude: null } : null,
     });
     if (gen !== state.computeGen) return;
     const B = await densityField({
-      useNetwork: false, progressBase: 0.5, progressScale: 0.5, wantMatrix,
+      net: null, progressBase: part, progressScale: part, wantMatrix,
       pair: (pairOn && A.matrix)
         ? { budget: pairOpts.budget / pairOpts.slack, exclude: pairExcludeMask(A.matrix, pairOpts.budget), budget2: pairOpts.budget }
         : null,
     });
     if (gen !== state.computeGen) return;
-    let diffE = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      const a = A.energy[i], b = B.energy[i];
-      diffE[i] = (Number.isFinite(a) && Number.isFinite(b)) ? Math.max(0, a - b) : Infinity;
-    }
-    // Difference is computed from the RAW constrained field (network cells
-    // only), then visually filled like the constrained field when the
-    // interp option is on.
-    if (wantNetworkInterp && constrainNet) {
-      diffE = await runInterp(diffE);
-      if (gen !== state.computeGen) return;
-    }
-    finishDensityOutputs(A.energy, A.passes, {
-      energyAlt: { unconstrained: B.energy, difference: diffE },
-      passesAlt: { unconstrained: B.passes },
-      matrixAlt: B.matrix || null,
-      pairFlow: pairFlowResult(A, B),
-      // Reach of the terrain scenario, and how many more points arrive over
-      // the open terrain than along the streets (raw counts; filled off the
-      // streets, like the energy difference, in finishDensityOutputs).
-      reachUnconstrained: (A.reach && B.reach) ? B.reach : null,
-      reachDifference: (A.reach && B.reach) ? reachDiffCount(A.reach, B.reach) : null,
-    }, A);
+    const C = three ? await densityField({ net: nets.cycling, progressBase: 2 * part, progressScale: part, wantMatrix }) : null;
+    if (gen !== state.computeGen) return;
+    const R = { constrained: A, unconstrained: B, ...(C ? { cycling: C } : {}) };
+    const diffs = energyDifferences(Object.fromEntries(Object.entries(R).map(([key, r]) => [key, r.energy])));
+    finishDensityOutputs(R, diffs, pairFlowResult(A, B));
   };
 
   // Full-DEM UNCONSTRAINED raster energy field for graph-mode compare (no network
@@ -1195,7 +1237,7 @@ runBtn.addEventListener("click", async () => {
   // raster), present only for the density partner (the from/to partner is
   // energy-only). Used for the graph-mode difference's 3C.b terrain channel.
   const computeUnconstrainedEnergy = () => {
-    if (wantDensity) return computeDensityField({ useNetwork: false }).then((r) => ({ energy: r.energy, passes: r.passes || null, path: null, pathEnergy: null, pathLengthM: null }));
+    if (wantDensity) return computeDensityField({ net: null }).then((r) => ({ energy: r.energy, passes: r.passes || null, path: null, pathEnergy: null, pathLengthM: null }));
     return new Promise((resolve) => {
       const w = spawnWorker((m) => {
         if (m.kind === "done") resolve({ energy: m.energy, passes: m.passes || null, path: m.path || null, pathEnergy: m.pathEnergy ?? null, pathLengthM: m.pathLengthM ?? null });
@@ -1206,7 +1248,7 @@ runBtn.addEventListener("click", async () => {
       // KEEP baseMsg's goalR/goalC so the partner ALSO traces the best TERRAIN
       // route to the destination → the compare route view's blue line.
       w.postMessage(
-        { ...baseMsg, height, mask, networkMask: null, wantTopN: false, wantNetworkInterp: false },
+        { ...messageFor(null), height, mask, networkMask: null, wantTopN: false, wantNetworkInterp: false },
         transfer,
       );
     });
@@ -1399,15 +1441,14 @@ runBtn.addEventListener("click", async () => {
     } else if (wantDensity) {
       (async () => {
         const r = await densityField({
-          useNetwork: constrainNet, wantMatrix,
+          net: nets.constrained, wantMatrix,
           pair: pairOn ? { budget: pairOpts.budget, exclude: null } : null,
         });
         if (gen !== state.computeGen) return;
-        r.pairFlowResult = pairFlowResult(r);
-        finishDensityOutputs(r.energy, r.passes, null, r);
+        finishDensityOutputs({ constrained: r }, null, pairFlowResult(r));
       })();
     } else if (compareOn) {
-      startComparePair();
+      startCompareSingles();
     } else if (useBackend && !wantTopN && !state.dst &&
                (nDirs === 8 || cloudMode || backendServesNDirs())) {
       // Single-source energy field on the native backend (energy + optional
@@ -1443,7 +1484,7 @@ runBtn.addEventListener("click", async () => {
         let energy = r.energy, interpMs = 0;
         if (wantNetworkInterp && constrainNet) {
           const ti = performance.now();
-          energy = await runInterp(energy);
+          energy = await runInterp(energy, nets.constrained);
           if (gen !== state.computeGen) return;
           interpMs = performance.now() - ti;
         }
@@ -1529,7 +1570,7 @@ runBtn.addEventListener("click", async () => {
 });
 
 // ------- Render -------
-export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, routes, elapsedMs, energyAlt, passesAlt, pathAlt, pathAltEnergy, pathAltLengthM, runMode, matrix, matrixOutdated, matrixAlt, kpi, pairFlow, stringPulled, reach }) {
+export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, routes, elapsedMs, energyAlt, passesAlt, pathAlt, pathAltEnergy, pathAltLengthM, pathCycling, pathCyclingEnergy, pathCyclingLengthM, runMode, matrix, matrixOutdated, matrixAlt, matrixCycling, kpi, pairFlow, stringPulled, reach }) {
   // A grid result supersedes any graph-mode overlay.
   removeGraphLayers();
   state.lastGraphResult = null;
@@ -1537,10 +1578,15 @@ export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, ro
   // Cache for live re-render on colormap / view / range changes.
   state.lastResult = {
     energy, passes, path, pathEnergy, pathLengthM, routes, elapsedMs,
+    // Compare runs: the other scenarios' fields and the differences, by the
+    // names of lib/scenarios.js.
     energyAlt: energyAlt || null,
     passesAlt: passesAlt || null,
-    // Compare runs also carry the unconstrained best TERRAIN route (blue), shown
-    // alongside / instead of the network route (orange) per the scenario picker.
+    // … and their best routes: over the free terrain, and along the cycling
+    // streets of a three-way run.
+    pathCycling: pathCycling || null,
+    pathCyclingEnergy: pathCyclingEnergy ?? null,
+    pathCyclingLengthM: pathCyclingLengthM ?? null,
     pathAlt: pathAlt || null,
     pathAltEnergy: pathAltEnergy ?? null,
     pathAltLengthM: pathAltLengthM ?? null,
@@ -1548,9 +1594,8 @@ export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, ro
     // a compare) the trips only the terrain allows. Analysis layers of THIS
     // run — never exported in a bundle, gone with the result.
     pairFlow: pairFlow || null,
-    // Reach (v94): { refs, count, unconstrained, difference, fill,
-    // differenceFill } — how many of
-    // the run's reference points arrive at each cell. Density runs computed
+    // Reach (v94): { refs, limited, counts, fills } — how many of the run's
+    // reference points arrive at each cell, by scenario and difference. Density runs computed
     // in this browser (and bundles saved from one); null otherwise.
     reach: reach || null,
   };
@@ -1563,6 +1608,7 @@ export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, ro
     const sel = document.getElementById("energy-source");
     if (sel) sel.value = "constrained";
   }
+  syncScenarioOptions();
 
   // Auto bounds (state.lastAutoMin/Max and lastPassesAutoMin/Max) are
   // populated by renderFieldToDataURL during rerenderCachedResult below
@@ -1612,7 +1658,10 @@ export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, ro
       meta.push(t("route.round_note"));
     }
   }
-  // Compare run: the unconstrained best terrain route, alongside the network one.
+  // Compare run: the other scenarios' best routes, alongside the run's own.
+  if (pathCycling && pathCycling.length && pathCyclingEnergy != null) {
+    meta.push(t("route.cycling_meta", fmtKJ(pathCyclingEnergy), fmtKm(pathCyclingLengthM)));
+  }
   if (pathAlt && pathAlt.length && pathAltEnergy != null) {
     meta.push(t("route.terrain_meta", fmtKJ(pathAltEnergy), fmtKm(pathAltLengthM)));
   }
@@ -1645,7 +1694,7 @@ export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, ro
 
   // Accessibility KPIs: install (or clear) the pairwise-matrix cache OUTSIDE
   // state.lastResult — style re-renders must never touch it.
-  installKpiResult(matrix || null, kpi || null, !!matrixOutdated, matrixAlt || null);
+  installKpiResult(matrix || null, kpi || null, !!matrixOutdated, matrixAlt || null, matrixCycling || null);
 }
 
 

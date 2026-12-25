@@ -1088,6 +1088,15 @@
       background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 6px;
       font-family: var(--font-text); font-size: var(--fs-s); font-weight: 500; line-height: 1.15;
     }
+    .map-legend-src button[hidden], .map-legend-diff[hidden], .map-legend-mix[hidden] { display: none; }
+    .map-legend-src.four { display: grid; grid-template-columns: 1fr 1fr; }
+    .map-legend-src.four[hidden] { display: none; }
+    /* Three scenarios to name, and up to seven colours: a wider key. */
+    .map-legend:has(.map-legend-src.four:not([hidden])) { width: 276px; }
+    body:not(.colors-open):has(.map-legend-src.four:not([hidden])) { --key-col: 288px; }
+    .map-legend-diff { width: 100%; margin: 0 0 7px; padding: 4px 6px; font-size: var(--fs-s); pointer-events: auto; }
+    .map-legend-mix { display: grid; grid-template-columns: auto auto; justify-content: start; gap: 2px 10px; margin-top: 6px; line-height: 1.2; }
+    .map-legend-mix i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.6); }
     .map-legend-src button[aria-pressed="true"] { background: var(--accent-2); border-color: var(--accent-2); color: #0d0f12; }
     /* Many reference points on a small map: dots, their numbers once there is
        room for them (app/points.js syncRefDensity). */
@@ -1310,6 +1319,11 @@
         overflow-y: auto;
       }
       .map-legend { right: 8px; bottom: calc(var(--sheet-h, 52vh) + 8px); width: 172px; }
+      /* With three scenarios the key runs along the sheet: low and wide leaves
+         more of the map than a tall column. */
+      .map-legend:has(.map-legend-src.four:not([hidden])) { left: 8px; width: auto; }
+      .map-legend-src.four { grid-template-columns: repeat(4, auto); }
+      .map-legend-mix { grid-template-columns: repeat(3, auto); }
       .map-colors {
         left: 8px; right: 8px; width: auto; bottom: calc(var(--sheet-h, 52vh) + 8px);
         max-height: calc(100vh - var(--sheet-h, 52vh) - 16px - var(--sat)); max-height: calc(100dvh - var(--sheet-h, 52vh) - 16px - var(--sat));
@@ -1320,6 +1334,11 @@
          under: the sheet half open, the credits bar in between, a short screen. */
       body:has(#panel.sheet-half) .map-legend, body.credits-bar-on .map-legend { right: 60px; }
       @media (max-height: 640px) { .map-legend { right: 60px; } }
+      /* The wide key: between the map's two columns of buttons there. */
+      body:has(#panel.sheet-half) .map-legend:has(.map-legend-src.four:not([hidden])), body.credits-bar-on .map-legend:has(.map-legend-src.four:not([hidden])) { left: 60px; }
+      @media (max-height: 640px) { .map-legend:has(.map-legend-src.four:not([hidden])) { left: 60px; } }
+      /* The sheet half open and the credits bar: room for the choice alone. */
+      body.credits-bar-on:has(#panel.sheet-half) .map-legend:has(.map-legend-src.four:not([hidden])) :is(.map-legend-cap, .map-legend-mix, .map-legend-bar, .map-legend-ticks, .map-legend-edit) { display: none; }
 
       /* ---- Public credits on the phone -------------------------------------
          The alert bar sits just above the sheet (--sheet-h is the sheet's
@@ -1403,6 +1422,7 @@
       .leaflet-touch .leaflet-control-zoom a { width: 44px; height: 44px; line-height: 44px; }
       .map-legend-src button { min-height: 36px; padding: 4px 5px; font-size: var(--fs-s); }
       .map-legend-src button::after { content: ""; position: absolute; inset: -4px 0; } /* 36 + 8 = a 44 px target */
+      .map-legend-diff { min-height: 44px; font-size: 16px; }
       .map-legend-edit, .layer-colors { min-height: 36px; font-size: var(--fs-s); }
       .map-legend-edit::after, .layer-colors::after { content: ""; position: absolute; inset: -4px 0; }
       .mc-close { width: 36px; height: 36px; font-size: 22px; }
@@ -1425,6 +1445,9 @@
       body #status-float { left: calc((var(--sidebar-w) + 100vw - var(--sar)) / 2); top: calc(8px + var(--sat)); bottom: auto; max-width: calc(100vw - var(--sidebar-w) - var(--sar) - 128px); }
       body #app.panel-collapsed #status-float { left: 50%; max-width: calc(100vw - var(--sal) - var(--sar) - 128px); }
       .map-legend { bottom: calc(8px + var(--sab)); right: calc(64px + var(--sar)); width: 172px; } /* beside the map's buttons */
+      .map-legend:has(.map-legend-src.four:not([hidden])) { width: min(340px, calc(100vw - var(--sidebar-w) - 72px)); }
+      .map-legend-src.four { grid-template-columns: repeat(4, auto); }
+      .map-legend-mix { grid-template-columns: repeat(3, auto); }
       :root { --key-col: 240px; }
       #layer-order-modal { top: calc(8px + var(--sat)); right: calc(64px + var(--sar)); }
       #layer-order-modal > .modal { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px - var(--sat) - var(--sab)); }
@@ -1579,13 +1602,13 @@
         <summary><span data-i18n="group.flows">0. Fluxos prontos</span></summary>
         <div class="examples flows">
           <button type="button" class="ex-link" id="ex-sampa30">
-            <span data-i18n="ex.sampa30">Exemplo 1: Sítio Urbano de São Paulo</span> <span class="ex-tag" data-i18n="ex.tag.sampa30">100 pontos onde as pessoas moram, 150 kJ, com e sem as ruas · ~5 MB</span>
+            <span data-i18n="ex.sampa30">Exemplo 1: Sítio Urbano de São Paulo</span> <span class="ex-tag" data-i18n="ex.tag.sampa30">100 pontos onde as pessoas moram, 150 kJ, no terreno, em todas as vias e nas cicláveis · ~5 MB</span>
           </button>
           <button type="button" class="ex-link" id="ex-ariquemes">
             <span data-i18n="ex.ariquemes">Exemplo 2: Ariquemes, Rondônia</span> <span class="ex-tag" data-i18n="ex.tag.ariquemes">do centro para todo lado · ~7 MB</span>
           </button>
           <button type="button" class="ex-link" id="flow-standard">
-            <span data-i18n="flow.standard">Fluxo padrão, nesta parte do mapa</span> <span class="ex-tag" data-i18n="flow.tag.standard">relevo FABDEM, ruas e 200 pontos onde as pessoas moram, 200 kJ, com e sem as ruas</span>
+            <span data-i18n="flow.standard">Fluxo padrão, nesta parte do mapa</span> <span class="ex-tag" data-i18n="flow.tag.standard">relevo FABDEM, ruas e 200 pontos onde as pessoas moram, 200 kJ, no terreno, em todas as vias e nas cicláveis</span>
           </button>
           <button type="button" class="ex-link" id="flow-segments">
             <span data-i18n="flow.segments">Fluxo padrão + 10 trechos de 5 km</span> <span class="ex-tag" data-i18n="flow.tag.segments">o mesmo, e os trechos que mais rotas compartilham</span>
@@ -1658,8 +1681,13 @@
         </label>
         <label class="check-row">
           <input type="checkbox" id="vec-compare" />
-          <span data-i18n="net.compare">Comparar com o terreno livre (sem as ruas)</span>
+          <span data-i18n="net.compare">Comparar terreno, todas vias, e vias cicláveis</span>
+          <button type="button" class="tip-btn" data-tip="tip-compare" data-i18n-aria="tip.open" aria-label="Explicar esta opção" aria-expanded="false" aria-controls="tip-compare">?</button>
         </label>
+        <div class="tip-text" id="tip-compare" data-i18n="net.compare_tip" hidden>Faz o mesmo cálculo três vezes: pelo terreno livre, por todas as vias e só pelas vias cicláveis. Vias cicláveis são todas menos as vias expressas e avenidas principais (motorway, trunk e primary no OpenStreetMap, e os seus acessos) sem ciclovia, ciclofaixa, faixa compartilhada ou sinalização de rota ciclável. Depois, em “diferença”, no mapa, escolha as três juntas ou duas delas. Os pontos ficam sobre vias cicláveis, para os três cálculos partirem dos mesmos lugares.</div>
+        <!-- What keeps the comparison to two scenarios, when something does
+             (network-view.js comparePlan). -->
+        <div class="hint" id="vec-compare-note" style="margin: 0 0 6px;" hidden></div>
         <input type="file" id="vector-file" data-i18n-aria="aria.vector_file" />
         <button type="button" class="ex-link" id="ex-viario" style="margin-top: 4px;">
           <span data-i18n="net.example_viario">Viário RMSampa</span> <span class="ex-tag" data-i18n="net.example_viario_tag">~145 MB · nuvem · dados © OpenStreetMap, ODbL</span>
@@ -2105,6 +2133,7 @@
             <summary data-i18n="group.result_density_net">3C.a. Densidade nas ruas</summary>
             <div id="density-net-body">
               <div id="passes-primary">
+                <div class="hint" id="passes-primary-name" data-i18n="passes.primary_name" style="display: none;">Todas as vias</div>
                 <div class="row">
                   <div>
                     <label data-i18n="vmin.passes">min (auto = p10)</label>
@@ -2126,6 +2155,19 @@
                     <label data-i18n="passes.mean_window">filtro média N</label>
                     <input type="number" id="passes-mean-window" value="5" min="1" max="200" step="1" />
                   </div>
+                </div>
+              </div>
+              <!-- The green's own controls, when the cycling streets are one of
+                   the colours besides the main one (blank = automatic). -->
+              <div id="passes-cycling-row" style="display: none;">
+                <div class="hint" data-i18n="passes.cycling_name">Vias cicláveis</div>
+                <div class="row">
+                  <div><label for="passes-vmin-c">min</label><input type="text" data-number autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="passes-vmin-c" placeholder="=" /></div>
+                  <div><label for="passes-vmax-c">max</label><input type="text" data-number autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="passes-vmax-c" placeholder="=" /></div>
+                </div>
+                <div class="row">
+                  <div><label for="passes-gamma-c">γ</label><input type="number" id="passes-gamma-c" placeholder="=" min="0.01" step="0.05" /></div>
+                  <div><label for="passes-mean-window-c">N</label><input type="number" id="passes-mean-window-c" placeholder="=" min="1" max="200" step="1" /></div>
                 </div>
               </div>
             </div>
@@ -2286,9 +2328,15 @@
           <div id="energy-source-row" style="display: none;">
             <label data-i18n="layer.energy_source">Cenário exibido (energia e passagens)</label>
             <select id="energy-source">
-              <option value="constrained"   data-i18n="esrc.constrained">só pelas ruas</option>
+              <!-- data-three: the words of a comparison with the cycling
+                   streets; empty = only there (render.js syncScenarioOptions). -->
+              <option value="constrained"   data-i18n="esrc.constrained" data-three="esrc.all">só pelas ruas</option>
+              <option value="cycling"       data-i18n="esrc.cycling" data-three="" hidden disabled>vias cicláveis</option>
               <option value="unconstrained" data-i18n="esrc.unconstrained">terreno livre</option>
-              <option value="difference"    data-i18n="esrc.difference">diferença (quanto as ruas custam a mais)</option>
+              <option value="difference-all"     data-i18n="esrc.d_three" data-three="" hidden disabled>diferença: terreno, todas as vias e vias cicláveis</option>
+              <option value="difference"         data-i18n="esrc.difference" data-three="esrc.d_all">diferença (quanto as ruas custam a mais)</option>
+              <option value="difference-cycling" data-i18n="esrc.d_cycling" data-three="" hidden disabled>diferença: terreno e vias cicláveis</option>
+              <option value="difference-streets" data-i18n="esrc.d_streets" data-three="" hidden disabled>diferença: todas as vias e vias cicláveis</option>
             </select>
           </div>
           <div class="row">
@@ -2385,7 +2433,7 @@
       <p data-i18n="welcome.lead">O Simujaules pinta o mapa com o esforço, em quilojoules (kJ), de pedalar de um ponto a todos os outros. Subir custa; descer devolve um pouco.</p>
       <button type="button" id="welcome-try" class="welcome-primary">
         <span data-i18n="welcome.try">Ver São Paulo</span>
-        <span class="ex-tag" data-i18n="welcome.try_tag">de 100 pontos onde as pessoas moram, com e sem as ruas · ~5 MB</span>
+        <span class="ex-tag" data-i18n="welcome.try_tag">de 100 pontos onde as pessoas moram, pelo terreno, por todas as vias e pelas cicláveis · ~5 MB</span>
       </button>
       <button type="button" id="welcome-ariquemes" class="secondary welcome-second">
         <span data-i18n="welcome.ariquemes">Ver Ariquemes, Rondônia</span>
@@ -2398,13 +2446,24 @@
          a pointer device — the energy under the cursor. -->
     <div id="map-legend" class="map-legend" hidden>
       <div class="map-legend-src" id="map-legend-src" role="group" data-i18n-aria="layer.energy_source" aria-label="Cenário exibido (energia e passagens)" hidden>
-        <button type="button" data-src="constrained" aria-pressed="true" data-i18n="esrc.short_constrained">ruas</button>
-        <button type="button" data-src="unconstrained" aria-pressed="false" data-i18n="esrc.short_unconstrained">livre</button>
-        <button type="button" data-src="difference" aria-pressed="false" data-i18n="esrc.short_difference">diferença</button>
+        <!-- data-two / data-three: the words after a comparison of two or of
+             three scenarios (legend.js syncScenarioButtons). -->
+        <button type="button" data-src="constrained" aria-pressed="true" data-two="esrc.short_constrained" data-three="esrc.all" data-i18n="esrc.short_constrained">ruas</button>
+        <button type="button" data-src="cycling" aria-pressed="false" data-two="" data-three="esrc.cycling" data-i18n="esrc.cycling" hidden>vias cicláveis</button>
+        <button type="button" data-src="unconstrained" aria-pressed="false" data-two="esrc.short_unconstrained" data-three="esrc.unconstrained" data-i18n="esrc.short_unconstrained">livre</button>
+        <button type="button" data-src="difference" aria-pressed="false" data-two="esrc.short_difference" data-three="esrc.short_difference" data-i18n="esrc.short_difference">diferença</button>
       </div>
+      <select id="map-legend-diff" class="map-legend-diff" data-i18n-aria="esrc.pick" aria-label="O que comparar" hidden>
+        <option value="difference-all" data-i18n="esrc.p_three">terreno × todas × cicláveis</option>
+        <option value="difference" data-i18n="esrc.p_all">terreno × todas</option>
+        <option value="difference-cycling" data-i18n="esrc.p_cycling">terreno × cicláveis</option>
+        <option value="difference-streets" data-i18n="esrc.p_streets">todas × cicláveis</option>
+      </select>
       <div class="map-legend-cap" id="map-legend-cap"></div>
       <div class="map-legend-bar swatch"></div>
       <div class="map-legend-ticks"><span id="map-legend-lo"></span><span id="map-legend-hi"></span></div>
+      <!-- Whose passes each colour is, in a difference view. -->
+      <div class="map-legend-mix" id="map-legend-mix" hidden></div>
       <button type="button" class="map-legend-edit" id="map-legend-edit" data-i18n="colors.open">Ajustar cores</button>
       <div class="map-legend-read" id="map-legend-read" aria-live="off"></div>
     </div>
@@ -2426,11 +2485,12 @@
         </div>
         <select id="mc-palette" hidden data-i18n-aria="colors.all" data-i18n-title="colors.all" aria-label="Todas as paletas" title="Todas as paletas"></select>
       </div>
-      <!-- The passes' difference view: each colour has its own range, gamma and
+      <!-- The passes' difference views: each colour has its own range, gamma and
            filter (3C.a and 3C.b); the fields below are those of the one chosen. -->
-      <div class="map-legend-src mc-side" id="mc-side" role="group" data-i18n-aria="colors.side" aria-label="Qual das duas cores ajustar" hidden>
-        <button type="button" data-side="streets" aria-pressed="true"><i aria-hidden="true"></i><span data-i18n="colors.side.streets">ruas</span></button>
-        <button type="button" data-side="terrain" aria-pressed="false"><i aria-hidden="true"></i><span data-i18n="colors.side.terrain">terreno livre</span></button>
+      <div class="map-legend-src mc-side" id="mc-side" role="group" data-i18n-aria="colors.side" aria-label="Qual das cores ajustar" hidden>
+        <button type="button" data-side="constrained" aria-pressed="true"><i aria-hidden="true"></i><span data-i18n="esrc.short_constrained">ruas</span></button>
+        <button type="button" data-side="cycling" aria-pressed="false"><i aria-hidden="true"></i><span data-i18n="esrc.cycling">vias cicláveis</span></button>
+        <button type="button" data-side="unconstrained" aria-pressed="false"><i aria-hidden="true"></i><span data-i18n="esrc.unconstrained">terreno livre</span></button>
       </div>
       <div class="mc-row">
         <label for="mc-min"><span data-i18n="colors.min">mín.</span><span class="mc-unit"></span></label>

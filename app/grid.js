@@ -173,7 +173,9 @@ function dijkstraLocal(seeds, nbr, nbrLen, m) {
 export function recomputeCorridors() {
   state.corridorCells = null; state.corridorBase = null; state.corridorRamp = null;
   state.corridorSet = null;
-  const dem = state.dem, imp = state.impassable, net = state.networkMask;
+  // Every street, also when only the cycling ones are in use: the comparison
+  // runs on all of them, and the others' own mask keeps them closed.
+  const dem = state.dem, imp = state.impassable, net = state.streetKinds?.all || state.networkMask;
   const on = !!document.getElementById("imp-corridor")?.checked;
   if (!dem || !imp || !net || !on) return;
   const { H, W, dxM, dyM, height, mask: dmask } = dem;
@@ -333,9 +335,10 @@ export function buildComputeGrid(opts = {}) {
 // directed deck cost from these + the (composed) height array, so JS and Rust
 // derive identical costs (parity). Returns null when no bridges are loaded — in
 // which case the compute is byte-identical to before (no-op invariant).
-export function buildPortals() {
-  const brs = state.bridges;
-  if (!brs || !brs.length || !bridgesEnabled()) return null; // 1d master toggle
+// `net`: the streets the run keeps to (bridgesOver), or null.
+export function buildPortals(net = null) {
+  const brs = bridgesEnabled() ? bridgesOver(net) : []; // 1d master toggle
+  if (!brs.length) return null;
   const n = brs.length;
   const u = new Int32Array(n), v = new Int32Array(n), lenM = new Float64Array(n);
   // Deck-END elevations from OSM `ele` (NaN = unmapped → the engine falls back to
@@ -347,6 +350,21 @@ export function buildPortals() {
     hv[i] = (brs[i].eleB != null) ? brs[i].eleB : NaN;
   }
   return { u, v, lenM, hu, hv, n };
+}
+
+// The bridges a run along the streets `net` may take. On the cycling streets
+// (state.streetKinds) those of a main road left out are no way across, though
+// both their ends often lie on a street that stays. A deck belongs to a street
+// left out when all of its cells are street cells and some are not of the
+// cycling ones (deck and street are the same OpenStreetMap line).
+export function bridgesOver(net) {
+  const all = state.bridges || [], kinds = state.streetKinds;
+  if (!net || net !== kinds?.cycling) return all;
+  return all.filter((b) => {
+    if (b.drawn) return true;
+    const cells = bridgeDeckCells(b);
+    return cells.every((i) => net[i]) || !cells.every((i) => kinds.all[i]);
+  });
 }
 
 // Grid cells a bridge's deck geometry passes through (Bresenham along its
@@ -378,7 +396,8 @@ function bridgeDeckCells(br) {
 // single source, and a tight estimate for round/density. max() so a deck cell
 // with heavier ground traffic underneath isn't lowered. Raster modes only —
 // graph mode already routes the (flattened) deck edges, so they carry passes.
-export function stampBridgeDeckPasses(passes) {
+// `net`: the streets the run kept to.
+export function stampBridgeDeckPasses(passes, net = null) {
   if (!passes || !state.bridges || !state.dem || !bridgesEnabled()) return;
   const { W, H } = state.dem;
   // The deck is a 1-cell-wide Bresenham line over water (mask=0, unreached by the
@@ -387,7 +406,7 @@ export function stampBridgeDeckPasses(passes) {
   // Dilate the stamp by the render stride (≥1) so the deck always lands on a
   // sampled cell and reads as a continuous line.
   const rad = Math.max(1, overlayCanvasDims(W, H).stride);
-  for (const br of state.bridges) {
+  for (const br of bridgesOver(net)) {
     const a = passes[br.endA], b = passes[br.endB];
     if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
     const flow = Math.min(a, b);

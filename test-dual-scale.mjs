@@ -1,7 +1,16 @@
-// The automatic ranges of the passes' difference view (lib/dual-scale.js):
-// streets in orange, free terrain in blue, each with its own range, as much of
-// one as of the other left on the map. Run: node test-dual-scale.mjs
-import { STREETS_RGB, TERRAIN_RGB, dualAutoRanges, dualRanges, intensity, maxAbove, reservoirRng, seenStrength } from "./lib/dual-scale.js";
+// The difference views of the passes: the automatic ranges (lib/dual-scale.js:
+// each scenario in its colour with its own range, as much of one as of the
+// other left on the map) and the scenarios, views and mixed colours
+// (lib/scenarios.js). Run: node test-dual-scale.mjs
+import { autoRanges, intensity, maxAbove, reservoirRng, scenarioRanges, seenStrength } from "./lib/dual-scale.js";
+import { DIFFERENCE_VIEWS, ENERGY_DIFFERENCE, SCENARIO_RGB, channelsOf, fieldOf, isDifference, mixInto, mixTable, suffixOf } from "./lib/scenarios.js";
+
+const STREETS_RGB = SCENARIO_RGB.constrained, TERRAIN_RGB = SCENARIO_RGB.unconstrained, TWO = DIFFERENCE_VIEWS.difference;
+const dualAutoRanges = (a, b) => { const [ra, rb] = autoRanges([a, b], TWO); return { a: ra, b: rb }; };
+const dualRanges = (a, b, u) => {
+  const [ra, rb] = scenarioRanges([a, b], TWO, [{ min: u.userMin, max: u.userMax }, { min: u.userMinB, max: u.userMaxB }]);
+  return { lo: ra.lo, hi: ra.hi, loB: rb.lo, hiB: rb.hi };
+};
 
 let failures = 0;
 const assert = (ok, what) => { console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failures++; };
@@ -14,7 +23,7 @@ function field(N, share, unit) {
   for (let i = 0; i < N; i++) if (rand() < share) f[i] = unit * Math.exp(9 * rand() ** 2);
   return f;
 }
-// What renderDualPassesToDataURL leaves on the map: colour × intensity, times
+// What renderScenarioPasses leaves on the map: colour × intensity, times
 // the opacity, one hue against the other.
 function seen(a, b, r) {
   let orange = 0, blue = 0;
@@ -95,6 +104,52 @@ console.log("typed ends");
   const peaks = dualRanges(a, b, { userMinB: min });
   assert(top > min && peaks.loB === min && peaks.hiB === top && intensity(top, peaks.loB, peaks.hiB) === 1, "a minimum above the automatic maximum leaves the peaks in sight");
   assert(maxAbove(1e-7, 1e-9) === 1e-6 && maxAbove(0, 0) === 1, "nothing above the minimum: ten times it");
+}
+
+console.log("three scenarios");
+{
+  // Painted apart from the library's own count: the pixel (colour × intensity,
+  // opacity), taken back to what each scenario adds to it.
+  const three = DIFFERENCE_VIEWS["difference-all"], mix = mixTable(three);
+  const seen3 = (f, r) => {
+    const seen = [0, 0, 0];
+    for (let i = 0; i < f[0].length; i++) {
+      const t = f.map((x, k) => intensity(x[i], r[k].lo, r[k].hi)), order = [0, 1, 2].sort((a, b) => t[b] - t[a]), opacity = Math.min(1, t[0] + t[1] + t[2]);
+      const one = (t[order[0]] - t[order[1]]) * seenStrength(SCENARIO_RGB[three[order[0]]]) * opacity;
+      const pair = (t[order[1]] - t[order[2]]) * seenStrength(mix[(1 << order[0]) | (1 << order[1])]) * opacity;
+      seen[order[0]] += one + pair; seen[order[1]] += pair;
+    }
+    return seen;
+  };
+  const N = 120_000, all = field(N, 0.35, 1e-12), cycling = Float32Array.from(all, (v) => (rand() < 0.8 ? v * 1.3 : 0)), terrain = field(N, 0.9, 3e-12);
+  const f = [all, cycling, terrain], r = autoRanges(f, three), s = seen3(f, r), top = Math.max(...s), low = Math.min(...s);
+  assert(top / low < 1.06, `as much of each: ${s.map((v) => (v / low).toFixed(3)).join(" / ")}`);
+  assert(r.every((x) => x.hi > x.lo && x.lo > 0), "each with its own range");
+  const own = scenarioRanges(f, three, [{ max: r[0].hi * 2 }, {}, { max: 7e-10 }]);
+  assert(own[0].hi === r[0].hi * 2 && near(own[1].hi, r[1].hi * 2, 1e-12) && own[2].hi === 7e-10 && own[2].lo === r[2].lo, "a maximum typed for the first takes along those without their own");
+  const none = new Float32Array(N);
+  assert(autoRanges([all, none, terrain], three).every((x) => Number.isFinite(x.lo) && x.hi > x.lo), "one of the three with nothing: still a range");
+}
+
+console.log("views and colours");
+{
+  const px = (view, t) => mixInto([0, 0, 0], t, mixTable(channelsOf(view))).map(Math.round).join();
+  const white = "255,255,255", orange = STREETS_RGB.join(), green = SCENARIO_RGB.cycling.join(), blue = TERRAIN_RGB.join();
+  for (const [view, channels] of Object.entries(DIFFERENCE_VIEWS)) {
+    const only = channels.map((_, k) => channels.map((_, j) => (j === k ? 1 : 0)));
+    assert(px(view, channels.map(() => 1)) === white, `${view}: white where all pass`);
+    assert(only.every((t, k) => px(view, t) === SCENARIO_RGB[channels[k]].join()), `${view}: each alone in its own colour`);
+    assert(px(view, channels.map(() => 0)) === "0,0,0", `${view}: nothing where none passes`);
+  }
+  assert(px("difference", [0.5, 0.25]) === STREETS_RGB.map((v, i) => Math.round(0.5 * v + 0.25 * TERRAIN_RGB[i])).join(), "orange and blue: the sum of the two colours, as before the third scenario");
+  const seven = [1, 2, 3, 4, 5, 6, 7].map((m) => px("difference-all", [m & 1, (m >> 1) & 1, m >> 2]));
+  assert(new Set(seven).size === 7 && seven[0] === orange && seven[1] === green && seven[3] === blue && seven[6] === white, "all three: seven colours, one per combination");
+  assert(px("difference-all", [0.6, 0.6, 0.6]) === "153,153,153", "all three alike and weaker: the same white, dimmer");
+  assert(JSON.stringify(["constrained", "cycling", "unconstrained"].map((s) => [channelsOf(s), isDifference(s), fieldOf(s)])) ===
+    JSON.stringify([["constrained"], ["cycling"], ["unconstrained"]].map((c) => [c, false, c[0]])), "a scenario alone is its own only channel");
+  assert(Object.keys(DIFFERENCE_VIEWS).every((v) => isDifference(v) && ENERGY_DIFFERENCE[fieldOf(v)]), "every difference view has an energy difference to show");
+  assert(["constrained", "cycling", "unconstrained"].map((k) => suffixOf(DIFFERENCE_VIEWS["difference-all"], k)).join() === ",-c,-b" &&
+    suffixOf(DIFFERENCE_VIEWS["difference-cycling"], "cycling") === "", "the first channel answers to 3C.a's fields, the others to their own");
 }
 
 if (failures) { console.error(`\n${failures} assertion(s) FAILED`); process.exit(1); }

@@ -61,7 +61,7 @@ export function densityPoolSize({ N, K, round, nDirs = 8, hasNet = false, engine
 
 // The #max-workers override (0 = auto). A set value is also the user vouching
 // for a big-RAM machine that navigator.deviceMemory (capped at 8) can't see.
-function maxWorkersOverride() {
+export function maxWorkersOverride() {
   const v = parseInt(document.getElementById("max-workers")?.value, 10);
   return Number.isFinite(v) && v > 0 ? v : 0;
 }

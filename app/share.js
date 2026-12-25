@@ -11,7 +11,7 @@ import { runBtn, status } from "./dom.js";
 import { DEM_EXAMPLES } from "./dem.js";
 import { latLngToPixel, pixelToLatLng } from "./network-view.js";
 import { scheduleStatusClear, setEndpoint, syncPointDisplays, updateRunButtonState } from "./points.js";
-import { mapKey } from "./legend.js";
+import { mapKey, passesColours } from "./legend.js";
 import { COLORMAPS, activeColormap } from "./colormaps.js";
 import { loadExampleThen, sheetHeightPx, showWelcomeIfNew } from "./guide.js";
 
@@ -388,7 +388,8 @@ async function composeShareImage() {
   const key = mapKey();
   const hasKey = !!key;
   const keyCap = key ? key.cap : "";
-  const cardH = pad + capLines.length * 21 + (hasKey ? 46 : 0) + 4 + creditLines.length * 14 + pad - 4;
+  const colours = passesColours() || []; // whose passes each colour is, three to a line
+  const cardH = pad + capLines.length * 21 + (hasKey ? 46 : 0) + Math.ceil(colours.length / 3) * 18 + 4 + creditLines.length * 14 + pad - 4;
   const cx = pad, cy = H - cardH - pad;
   ctx.fillStyle = "rgba(20, 23, 28, 0.9)";
   roundRect(ctx, cx, cy, cardW, cardH, 10);
@@ -415,6 +416,17 @@ async function composeShareImage() {
     ctx.fillText(keyCap, cx + pad, y + 32, textW);
     y += 46;
   }
+  ctx.font = `400 12px ${font}`;
+  colours.forEach((c, i) => {
+    const x = cx + pad + (i % 3) * (textW / 3);
+    ctx.fillStyle = `rgb(${c.rgb.join(",")})`;
+    ctx.beginPath();
+    ctx.arc(x + 5, y - 4, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#e6e8ec";
+    ctx.fillText(c.text, x + 14, y, textW / 3 - 18);
+    if (i % 3 === 2 || i === colours.length - 1) y += 18;
+  });
   y += 4;
   ctx.fillStyle = "#b9bfc9";
   ctx.font = `400 11px ${font}`;
