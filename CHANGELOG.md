@@ -12,7 +12,7 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
-## v117 — 2026-12-25
+## v118 — 2026-12-25
 
 > **O mundo inteiro.** Ruas, pontes, rios e lagos agora vêm da nuvem para qualquer
 > lugar, não só para a América do Sul, e os pontos de referência caem onde as
@@ -32,6 +32,14 @@ history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
   census sector. `state.refPopFrom` says whose count it is (3B's label, the status
   line, the share image's credits, `refPopFrom` in a bundle).
 - On Brazil's side a broken world file leaves the census alone, and says so.
+
+## v117 — 2026-12-25
+
+> **Créditos públicos também com cartão.** Além do Pix, a recarga aceita cartão,
+> até R$ 500, na página do Mercado Pago, que pede o CPF do titular.
+
+- `lib/creditos.js` and `lib/creditos.css`: copies of `client/` in
+  `pedalhidro/atencao`, re-synced.
 
 ## v116 — 2026-12-25
 

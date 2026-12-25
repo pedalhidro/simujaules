@@ -90,6 +90,13 @@
   background: var(--creditos-accent); color: var(--creditos-accent-ink); width: 100%;
 }
 .creditos-primary:disabled { opacity: .55; cursor: default; }
+.creditos-second {
+  font: inherit; font-weight: 700; min-height: 42px; padding: 8px 14px; border-radius: 10px; cursor: pointer; width: 100%;
+  border: 1px solid var(--creditos-accent); background: transparent; color: var(--creditos-accent);
+}
+.creditos-second:disabled { opacity: .55; cursor: default; }
+.creditos-dialog .creditos-card-hint { margin: 0; }
+.creditos-dialog a.creditos-go-card { box-sizing: border-box; display: grid; place-items: center; text-decoration: none; color: var(--creditos-accent-ink); }
 .creditos-pay { display: grid; gap: 8px; justify-items: center; margin-top: 12px; text-align: center; }
 .creditos-qr { background: #ffffff; padding: 8px; border-radius: 8px; image-rendering: pixelated; }
 .creditos-code { font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; resize: none; word-break: break-all; }

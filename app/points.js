@@ -555,7 +555,7 @@ export function placeRandomRefPoints(n) {
 // inverse-CDF, and drop each point inside its area with a 2-D Sobol rejection
 // draw. Structural parity with the Python (NOT bit-parity — there's no harness
 // pairing them).
-// Two sources (v117): the sectors of Brazil's 2022 census (~450 MB, built by
+// Two sources (v118): the sectors of Brazil's 2022 census (~450 MB, built by
 // census/build_fgb.py) and, for the rest of the world, Kontur Population
 // (hexagons of ~400 m, CC BY 4.0; amora's scripts/build-mundo.py). Both live in
 // the cloud bucket, NOT in the deployed app bundle.

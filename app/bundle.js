@@ -1090,7 +1090,7 @@ export function applyMetadataToUI(md, bin = {}) {
     if (Number.isFinite(p.refPopM) && p.refPopM > 0 &&
         state.refPoints.length === p.refPoints.length) {
       state.refPopM = p.refPopM;
-      state.refPopFrom = ["kontur", "both"].includes(p.refPopFrom) ? p.refPopFrom : "census"; // before v117: census
+      state.refPopFrom = ["kontur", "both"].includes(p.refPopFrom) ? p.refPopFrom : "census"; // before v118: census
     }
     syncRefDisplay();
     refHistorySettle();

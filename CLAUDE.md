@@ -72,7 +72,7 @@ hashes.
   browser keeps their pieces for a day: `fgbStream` puts the file's ETag in the
   address (`fgbVersionedUrl`), or one read mixes two files. Read them through
   `fgbStream` only.
-  **The whole world** (v117): streets, lakes and rivers are one file each for South
+  **The whole world** (v118): streets, lakes and rivers are one file each for South
   America (amora's `build-viario.py`, weekly) and 13 parts for the rest (amora's
   `build-mundo.py`, monthly, on R2 only). Which files hold an area:
   `lib/cloud-files.js`, whose boxes are `build-mundo.py`'s `PARTES` — change both or
@@ -80,7 +80,7 @@ hashes.
   Read an area with `fgbStreamArea(what, rect, …)`, never one file by name: at a
   cut the same street is in two files, and it hands it over once. A file that
   cannot be read fails the pull; half the streets must not pass for all.
-  **People** (v117): `peopleOf()` in `app/points.js`. The census (all its sectors,
+  **People** (v118): `peopleOf()` in `app/points.js`. The census (all its sectors,
   the empty ones too) wherever it covers the terrain; Kontur (`world-population.fgb`,
   an estimate, CC BY 4.0 — the credit in the help and on the share image is the
   licence's condition) for what it does not. A hexagon that touches a sector is the

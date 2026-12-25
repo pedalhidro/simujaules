@@ -864,7 +864,7 @@ export async function loadOsmNetwork() {
 // `Cache-Control: private` — senão a Cloudflare, a cada chave fria, ignora o
 // Range e devolve 200 com o arquivo INTEIRO (1,7–4,5 GB). CORS do bucket: `*`
 // (GET/HEAD, Range liberado); o CSP já permite fabdem.pedalhidrografi.co.
-// Desde a v117 o resto do mundo também está lá, em partes: quais arquivos cobrem
+// Desde a v118 o resto do mundo também está lá, em partes: quais arquivos cobrem
 // uma área é com `lib/cloud-files.js`; `fgbStreamArea` lê todos como se fossem um.
 // O MAR (v85): polígonos de oceano do MUNDO inteiro, ~1,3 GB, ~53 mil feições.
 // Não vem do extrato Geofabrik como os outros: é o produto "water polygons"
