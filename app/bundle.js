@@ -29,7 +29,9 @@ import {
   COLORMAPS, activeColormap, applyColormapToLegend, setActiveColormap,
 } from "./colormaps.js";
 import { readRasterFromGeoTIFF, writeRasterAsGeoTIFF } from "./geotiff.js";
-import { reachCountFromPercent, reachDiffCount, reachPercentRaster } from "../lib/reach.js";
+import {
+  reachCountFromPercent, reachDiffCount, reachFillFromPercent, reachFillUnit, reachPercentRaster,
+} from "../lib/reach.js";
 import {
   bridgesEnabled, corridorOffsetMetres, impassableEnabled, recomputeCorridors,
 } from "./grid.js";
@@ -265,7 +267,8 @@ function buildMetadata(result, withOutputs = true) {
       gamma:      parseFloat(document.getElementById("passes-gamma")?.value),
       meanWindow: parseInt(document.getElementById("passes-mean-window")?.value, 10) || 1,
     },
-    // The reach layer's colour range in percent (null = that end of 0 … 100).
+    // The reach layer's colour range in percent (null = automatic: the end
+    // of what is shown).
     reach: {
       min: readRangeInput("reach-min", null),
       max: readRangeInput("reach-max", null),
@@ -444,6 +447,16 @@ function buildMetadata(result, withOutputs = true) {
         format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file: "reach_unconstrained.tif",
         unit: "percent", referencePoints: reach.refs,
       } : null;
+      // The same shares interpolated off the streets (v106), for a run that
+      // interpolated its energy: what the map draws. reach.tif stays the count.
+      md.outputs.reachInterpolated = (reach && reach.fill) ? {
+        format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file: "reach_interpolated.tif",
+        unit: "percent", referencePoints: reach.refs,
+      } : null;
+      md.outputs.reachDifferenceInterpolated = (reach && reach.differenceFill) ? {
+        format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file: "reach_difference_interpolated.tif",
+        unit: "percent", referencePoints: reach.refs,
+      } : null;
       md.outputs.routes = result.routes && result.routes.length ? {
         format: "GeoJSON",
         file:   "routes.geojson",
@@ -607,6 +620,10 @@ export async function downloadBundle() {
       if (r.reach.unconstrained) {
         zip.file("reach_unconstrained.tif", new Uint8Array(writeRasterAsGeoTIFF(reachPercentRaster(r.reach.unconstrained, r.reach.refs), dem, "float32")));
       }
+      const steps = r.reach.refs * reachFillUnit(r.reach.refs);
+      for (const [name, fill] of [["reach_interpolated.tif", r.reach.fill], ["reach_difference_interpolated.tif", r.reach.differenceFill]]) {
+        if (fill) zip.file(name, new Uint8Array(writeRasterAsGeoTIFF(reachPercentRaster(fill, steps), dem, "float32")));
+      }
     }
     // The rasterised network mask reproduces the constrained compute even
     // when the source .gpkg isn't handy at reload. Stored as a 1-byte-per-
@@ -755,6 +772,11 @@ export async function readBundleArchive(buf) {
   const ruTif = zip.file("reach_unconstrained.tif");
   capEntry(ruTif, "reach_unconstrained.tif", RASTER_CAP);
   if (ruTif) bin.reachUnconstrainedPct = await readRasterFromGeoTIFF(await ruTif.async("arraybuffer"), "float32");
+  for (const [name, key] of [["reach_interpolated.tif", "reachFillPct"], ["reach_difference_interpolated.tif", "reachDiffFillPct"]]) {
+    const f = zip.file(name);
+    capEntry(f, name, RASTER_CAP);
+    if (f) bin[key] = await readRasterFromGeoTIFF(await f.async("arraybuffer"), "float32");
+  }
   const nTif = zip.file("network.tif"), nBin = zip.file("network.bin");
   capEntry(nTif, "network.tif", RASTER_CAP); capEntry(nBin, "network.bin", RASTER_CAP);
   if (nTif) {
@@ -1150,6 +1172,8 @@ export function applyMetadataToUI(md, bin = {}) {
           reach = {
             refs: reachRefs, count, limited: !!reachMd.energyLimited,
             unconstrained: un, difference: un ? reachDiffCount(count, un) : null,
+            fill: bin.reachFillPct?.length === N ? reachFillFromPercent(bin.reachFillPct, reachRefs) : null,
+            differenceFill: un && bin.reachDiffFillPct?.length === N ? reachFillFromPercent(bin.reachDiffFillPct, reachRefs) : null,
           };
         }
       }

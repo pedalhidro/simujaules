@@ -18,13 +18,20 @@
 //       share of the reference points: under an energy limit the count is
 //       the same however the points are split into slices and on both
 //       engines, no energy is summed where the count is zero, and the
-//       percent raster of the bundle gives the count back exactly.
+//       percent raster of the bundle gives the count back exactly;
+//   (e) the same count interpolated off the streets (v106) by the worker's
+//       own "interp" job: street cells keep the whole count, a street no
+//       point reaches counts as 0, blocked cells and cells with no street
+//       near stay empty, and the packed fill survives the bundle's raster.
 // Run: node test-pool-merge.mjs
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { addDensityPartial, createSlotMerger } from "./lib/pool-merge.js";
-import { packReachCount, reachCountFromPercent, reachDiffCount, reachPercent, reachPercentRaster } from "./lib/reach.js";
+import {
+  packReachCount, packReachFill, reachBounds, reachCountFromPercent, reachDiffCount,
+  reachFillFromPercent, reachFillSeeds, reachFillUnit, reachPercent, reachPercentRaster,
+} from "./lib/reach.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -43,7 +50,7 @@ function loadWorker(withWasm) {
   const sandbox = {
     postMessage: (m) => {
       messages.push(m);
-      if (settle && (m.kind === "done" || m.kind === "error")) settle();
+      if (settle && (m.kind === "done" || m.kind === "interp-done" || m.kind === "error")) settle();
     },
     self: {}, performance, console, WebAssembly, TextEncoder, TextDecoder,
   };
@@ -56,7 +63,7 @@ function loadWorker(withWasm) {
     const err = messages.find((m) => m.kind === "error");
     if (err) throw new Error("worker error: " + err.message);
     if (messages.some((m) => m.kind === "engine-fallback")) throw new Error("wasm engine fell back to JS");
-    return messages.find((m) => m.kind === "done");
+    return messages.find((m) => m.kind === "done" || m.kind === "interp-done");
   };
 }
 const engines = [
@@ -251,6 +258,53 @@ for (const engine of engines) for (const dmode of ["from", "round"]) {
   assert(bad([0, NaN], 6) && bad([0, -1], 6) && bad([0, 100.5], 6) && bad([Infinity], 6), "non-finite or out-of-range values are refused");
   assert(bad([0, 100], 0) && bad([0, 100], 65536) && bad([0, 100], -2), "no points, or more than 65 535, is refused");
   assert(reachPercentRaster(Uint8Array.from([1, 2]), 0).every((v) => v === 0), "no points → an all-zero raster");
+}
+
+// ---- reach off the streets: the worker's interpolation over the count ----
+{
+  console.log("reach: interpolated off the streets");
+  const H = 9, W = 30, N = H * W, K = 10, at = (r, c) => r * W + c;
+  const streets = new Uint8Array(N), open = new Uint8Array(N).fill(1), count = new Uint8Array(N);
+  // Three streets from top to bottom: every point, no point, and a blocked one.
+  for (let r = 0; r < H; r++) {
+    streets[at(r, 2)] = 1; count[at(r, 2)] = K;
+    streets[at(r, 8)] = 1;
+    streets[at(r, 14)] = 1; open[at(r, 14)] = 0;
+  }
+  open[at(4, 5)] = 0; // a blocked cell between the two streets
+  count[at(4, 6)] = 7; // off the streets: must not be read
+  const seeds = reachFillSeeds(count, streets, open);
+  assert(seeds[at(0, 2)] === K && seeds[at(0, 8)] === 0 && seeds[at(0, 14)] === Infinity && seeds[at(4, 6)] === Infinity,
+    "starts from open street cells only, a street no point reaches included as 0");
+  const run = loadWorker(false);
+  const job = (energy) => run({
+    kind: "interp", energy, networkMask: streets.slice(), mask: open.slice(), H, W, dx: 30, dy: 30, interpMaxDistance: 8, interpSmoothing: 0,
+  });
+  const points = (await job(seeds)).energy;
+  const fill = packReachFill(points, K), unit = reachFillUnit(K);
+  let onStreet = true, inside = true;
+  for (let i = 0; i < N; i++) {
+    if (streets[i] && open[i] && fill[i] !== count[i] * unit) onStreet = false;
+    if (fill[i] > K * unit) inside = false;
+  }
+  assert(fill instanceof Uint16Array && onStreet && inside, "street cells keep the whole count; nothing exceeds every point");
+  const row = [3, 4, 5, 6, 7].map((c) => fill[at(0, c)] / unit);
+  assert(row.every((v, i) => v > 0 && v < K && (i === 0 || v < row[i - 1])), "between the two streets the share falls from one to the other: " + row.map((v) => v.toFixed(2)).join(" "));
+  assert(fill[at(4, 5)] === 0 && fill[at(4, 14)] === 0, "blocked cells stay empty");
+  assert(fill[at(4, 25)] === 0, "no street within the distance → empty");
+
+  let exact = true;
+  for (const k of [1, 3, 7, 100, 255, 1000, 65535]) {
+    const u = reachFillUnit(k);
+    const f = Uint16Array.from({ length: 65536 }, (_, i) => Math.min(i, k * u));
+    const back = reachFillFromPercent(reachPercentRaster(f, k * u), k);
+    if (!back || back.some((v, i) => v !== f[i])) exact = false;
+  }
+  assert(exact, "packed fill → percent raster → packed fill is exact, for every value");
+  assert(reachFillFromPercent(Float32Array.from([0, NaN]), 5) === null && reachFillFromPercent(Float32Array.from([101]), 5) === null
+    && packReachFill(new Float32Array(1), 65536) === null, "not a share, or more points than 16 bits hold: refused");
+  const b = reachBounds(Uint8Array.from([0, 3, 0, 9, 5]));
+  assert(b.lo === 3 && b.hi === 9 && reachBounds(new Uint8Array(4)) === null, "smallest and largest share above 0; none → null");
 }
 
 if (failures) { console.error(`\n${failures} assertion(s) FAILED`); process.exit(1); }

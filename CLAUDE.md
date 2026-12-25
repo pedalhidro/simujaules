@@ -853,20 +853,30 @@ hashes.
     for single-source results, street-GRAPH density, compute-server runs and
     bundles without `reach.tif`. Without an energy limit every connected
     cell is 100%; that also gets a notice, not a hidden layer.
-  - **Never interpolated.** On a streets run the count exists on street
-    cells only; the IDW fill that spreads energy off the streets would turn
-    a whole number of points into a fraction. Off-street cells read 0%.
+  - **Interpolated off the streets exactly when the energy is** (v106, asked
+    for by the maintainer; until then never). On a streets run the count
+    exists on street cells only. With `#net-interp` on, `finishDensityOutputs`
+    (`app/run.js`) runs the energy's own fill (`runInterp`) over it, and over
+    the compare run's difference: `reach.fill` / `reach.differenceFill`,
+    `Uint16` in steps of 1/`reachFillUnit(K)` point, so whole counts stay
+    exact. The seeds (`reachFillSeeds`) are the OPEN street cells, a count of
+    0 included — a street nobody reaches must pull its surroundings down.
+    `count` is never overwritten: `displayedReach()` returns both (`count` and
+    `shown` + `unit`), the painter and the key use `shown`, and the readout
+    says "≈ … estimated from the streets around" where the two differ.
+    `predictInterpMs` counts the second fill.
   - **Compare runs** keep three counts (streets, free terrain,
     `reachDiffCount` = points that arrive only over free terrain) and the
     layer follows `#energy-source` like the energy field does.
-  - **Scale 0…100% unless 3D narrows it** (v95: `#reach-min`/`#reach-max`,
-    in percent, in `#reach-range-row`, which 3D shows only while the layer
-    is on with something to show — `syncReachRangeRow`). `reachRangePct()`
+  - **Colours from the smallest to the largest share shown unless 3D fixes
+    them** (v106; 0…100% before. `#reach-min`/`#reach-max`, in percent, in
+    `#reach-range-row`, which 3D shows only while the layer
+    is on with something to show — `syncReachRangeRow`; empty, their
+    placeholders show the automatic ends). `reachRangePct()`
     is the one reader: values clamp to 0…100, a range with max ≤ min is
-    ignored as a whole, and the painter turns the percent into points (× K /
-    100) for `renderFieldToDataURL`'s `userMin`/`userMax`. A count of 0 stays
-    transparent whatever the range; shares beyond a fixed end take the end
-    colour, and the key marks that end "≤"/"≥". The key reads the range the
+    ignored as a whole, a field with one single value starts at 0. A share of
+    0 stays transparent whatever the range; shares beyond a fixed end take the
+    end colour, and the key marks that end "≤"/"≥" only when there are any. The key reads the range the
     image was PAINTED with (`state.reachRange`), not the inputs — like the
     energy range, the inputs wait for Aplicar (`styleSnapshot`) and
     "Voltar ao automático" clears them. Active palette; it is a style
@@ -878,7 +888,9 @@ hashes.
     (`mapKey()` in `app/legend.js`); the panel's own legend stays the
     energy one.
   - **Bundle:** `reach.tif` (+ `reach_unconstrained.tif` on compares) is
-    Float32 PERCENT, with `outputs.reach` in the metadata; on reload
+    Float32 PERCENT of the COUNT, with `outputs.reach` in the metadata; the
+    fills go beside it as `reach_interpolated.tif` /
+    `reach_difference_interpolated.tif` (older versions ignore them); on reload
     `reachCountFromPercent` recovers the integer count exactly and refuses
     a raster that is not a whole number of points (K ≤ 65 535).
   - A layer added to `DEFAULT_LAYER_ORDER` must survive a saved order from

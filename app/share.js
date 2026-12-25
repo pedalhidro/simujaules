@@ -384,7 +384,7 @@ async function composeShareImage() {
   ctx.font = `400 11px ${font}`;
   const credit = t("share.credit", mapCredits().join(" · ") || "—");
   const creditLines = wrapText(ctx, credit, textW);
-  // The same key the map shows (energy in kJ, or the reach layer's 0–100 %).
+  // The same key the map shows (energy in kJ, or the reach layer's %).
   const key = mapKey();
   const hasKey = !!key;
   const keyCap = key ? key.cap : "";

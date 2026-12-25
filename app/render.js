@@ -14,6 +14,7 @@ import {
 import { formatEnergy, formatSci } from "./estimate.js";
 import { COLORMAPS, colormap, routeColour } from "./colormaps.js";
 import { syncMapLegend } from "./legend.js";
+import { reachBounds, reachFillUnit, reachPercent } from "../lib/reach.js";
 
 // ---- Passes channel (v86) ---------------------------------------------------
 // A density run with the pair-flow option carries up to three more fields the
@@ -128,11 +129,15 @@ export function displayedEnergyField() {
 // ---- Reach layer (v94) -------------------------------------------------------
 // How many of the run's reference points arrive at each cell under the run's
 // energy limit, as a share of all of them — the count every density run
-// already made (the divisor of the mean-energy field; lib/reach.js). Shown on
-// a FIXED 0–100 % scale, so two runs read against the same key. After a
+// already made (the divisor of the mean-energy field; lib/reach.js). The
+// colours go from the smallest to the largest share shown unless 3D fixes
+// them (v106; 0–100 % until then). After a
 // compare the scenario picker switches it like the other layers: along the
 // streets, over the open terrain, or how many more points arrive over the
-// terrain. Returns { count, refs, kind, limited } or null when the result on
+// terrain. Returns { count, shown, unit, refs, kind, limited } — `count` the
+// engine's whole points, `shown` what is drawn in steps of 1/unit point: the
+// count itself, or its fill off the streets when the run interpolated its
+// energy — or null when the result on
 // screen carries no count for what is selected: a run the compute server
 // did, a street-graph run, a single start point, an older bundle.
 // A view over cached arrays — never a recompute.
@@ -144,23 +149,32 @@ export function displayedReach(r = state.lastResult) {
   const count = alt ? (r.energyAlt ? r.reach[sel] : r.reach.count) : r.reach.count;
   if (!count) return null;
   const kind = (alt && r.energyAlt) ? sel : "constrained";
-  return { count, refs: r.reach.refs, kind, limited: !!r.reach.limited };
+  const fill = kind === "constrained" ? r.reach.fill : kind === "difference" ? r.reach.differenceFill : null;
+  return {
+    count, shown: fill || count, unit: fill ? reachFillUnit(r.reach.refs) : 1,
+    refs: r.reach.refs, kind, limited: !!r.reach.limited,
+  };
 }
 
-// The reach layer's colour range, in percent of the reference points, from
-// 3D's "alcance mín./máx. (%)". Empty = the whole scale (0 … 100 %); a
-// value is clamped to 0 … 100, and a range that does not go up (max ≤ min)
-// is ignored as a whole — what is drawn is always what the key says.
-// `userLo`/`userHi` say which end the person fixed (the key marks it ≤ / ≥:
-// the colours stop there and everything beyond gets the end colour).
-export function reachRangePct() {
+// The reach layer's colour range, in percent of the reference points: from
+// the smallest to the largest share shown (a field with one single value
+// starts at 0, so it takes the top colour), with either end fixed by 3D's
+// "alcance mín./máx. (%)". A value typed there is clamped to 0 … 100, and a
+// range that does not go up (max ≤ min) is ignored as a whole — what is
+// drawn is always what the key says. `below`/`above` say that something shown
+// lies beyond that end (the key marks it ≤ / ≥: it takes the end colour).
+function reachRangePct(reach) {
+  const b = reachBounds(reach.shown);
+  const K = reach.refs * reach.unit;
+  const autoHi = b ? reachPercent(b.hi, K) : 100;
+  const autoLo = b && b.lo < b.hi ? reachPercent(b.lo, K) : 0;
   const clamp = (v) => Math.min(100, Math.max(0, v));
   let lo = readRangeInput("reach-min", null), hi = readRangeInput("reach-max", null);
   if (lo != null) lo = clamp(lo);
   if (hi != null) hi = clamp(hi);
-  const L = lo ?? 0, Hh = hi ?? 100;
-  if (!(Hh > L)) return { lo: 0, hi: 100, userLo: false, userHi: false };
-  return { lo: L, hi: Hh, userLo: lo != null && lo > 0, userHi: hi != null && hi < 100 };
+  let L = lo ?? autoLo, Hh = hi ?? autoHi;
+  if (!(Hh > L)) { L = autoLo; Hh = autoHi; }
+  return { lo: L, hi: Hh, autoLo, autoHi, below: L > autoLo, above: Hh < autoHi };
 }
 
 // 3D shows the reach range only while the reach layer is on with something
@@ -187,16 +201,14 @@ export function applyReachOverlay(repaint = false) {
     state.reachRange = null;
     return;
   }
-  if (repaint || !state.reachOverlay || state.reachDrawn !== reach.count) {
+  if (repaint || !state.reachOverlay || state.reachDrawn !== reach.shown) {
     const { H, W, originX, originY, dx, dy } = state.dem;
-    const range = reachRangePct();
-    const out = renderFieldToDataURL(reach.count, W, H, {
-      // Bounds in points: 0 … every point unless 3D narrows them (the
-      // percent range × K). A cell no point arrives at is left clear, like
-      // a cell out of reach on the energy layer — whatever the range.
-      usePercentileBounds: false, autoMin: 0, autoMax: reach.refs,
-      userMin: range.userLo ? (range.lo * reach.refs) / 100 : null,
-      userMax: range.userHi ? (range.hi * reach.refs) / 100 : null,
+    const range = reachRangePct(reach);
+    const steps = (reach.refs * reach.unit) / 100; // array steps per percent
+    const out = renderFieldToDataURL(reach.shown, W, H, {
+      // A cell no point arrives at is left clear, like a cell out of reach
+      // on the energy layer — whatever the range.
+      usePercentileBounds: false, autoMin: range.lo * steps, autoMax: range.hi * steps,
       useGreyscale: false, treatZeroAsTransparent: true,
     });
     state.reachRange = range;
@@ -204,7 +216,12 @@ export function applyReachOverlay(repaint = false) {
     const { stride, outW, outH } = overlayCanvasDims(W, H);
     const bounds = [[originY - outH * stride * dy, originX], [originY, originX + outW * stride * dx]];
     state.reachOverlay = L.imageOverlay(out.url, bounds, { opacity: 0.85, pane: "reachPane" }).addTo(map);
-    state.reachDrawn = reach.count;
+    state.reachDrawn = reach.shown;
+    // The empty fields show what "automatic" is using, as the energy's do.
+    for (const [id, v] of [["reach-min", range.autoLo], ["reach-max", range.autoHi]]) {
+      const el = document.getElementById(id);
+      if (el) el.placeholder = String(Math.round(v * 10) / 10);
+    }
     state.reachDataUrl = out.url;
   }
   const opacity = parseFloat(document.getElementById("reach-opacity")?.value);

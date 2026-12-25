@@ -1,6 +1,5 @@
-// The key on the map: a colour bar with its two ends labelled (kJ, or % —
-// 0–100 unless 3D narrows it — when the reach layer is the colour field on
-// top), a caption saying what
+// The key on the map: a colour bar with its two ends labelled (kJ, or % when
+// the reach layer is the colour field on top), a caption saying what
 // the colours measure, and a readout of the value under the pointer or the
 // last tap. Plus the result's arrival: a short reveal and, the first time, one
 // sentence about what the picture shows. Display only — every number is read
@@ -57,15 +56,15 @@ export function mapKey() {
   const field = keyField();
   if (field === "reach") {
     const reach = displayedReach();
-    // No point … every point of the run, unless 3D narrowed the range: then
-    // the end the person fixed reads ≤ / ≥ (everything beyond it takes the
-    // end colour). The range is the one the image on the map was painted with.
-    const rg = state.reachRange || { lo: 0, hi: 100, userLo: false, userHi: false };
-    const pct = (v) => fmtPct(v, Number.isInteger(v) ? 0 : 1);
+    // The smallest … the largest share shown, or what 3D fixed: an end with
+    // something beyond it reads ≤ / ≥ (all of that takes the end colour). The
+    // range is the one the image on the map was painted with.
+    const rg = state.reachRange || { lo: 0, hi: 100, below: false, above: false };
+    const pct = (v) => { const r = Math.round(v * 10) / 10; return fmtPct(r, Number.isInteger(r) ? 0 : 1); };
     return {
       field, cap: t("legend.cap_reach_" + reachKind(reach)),
-      lo: (rg.userLo ? "≤ " : "") + pct(rg.lo),
-      hi: (rg.userHi ? "≥ " : "") + pct(rg.hi),
+      lo: (rg.below ? "≤ " : "") + pct(rg.lo),
+      hi: (rg.above ? "≥ " : "") + pct(rg.hi),
     };
   }
   if (field !== "energy") return null;
@@ -98,6 +97,7 @@ export function syncMapLegend() {
   }
   syncScenarioButtons();
   const key = mapKey();
+  if (key?.field !== "energy") box.querySelector(".map-legend-tip")?.remove();
   if (box.hidden !== !key) box.hidden = !key;
   if (!key) return;
   const set = (id, txt) => { const el = document.getElementById(id); if (el && el.textContent !== txt) el.textContent = txt; };
@@ -133,12 +133,16 @@ function readAt(latlng) {
   if (!which) { if (readEl.textContent) readEl.textContent = ""; return; }
   let txt = "";
   if (which === "reach") {
-    // The engine's own count for this cell, and the share it is.
+    // The engine's own count for this cell and the share it is — or, off the
+    // streets of an interpolated run, the estimate drawn there, said as one.
     const reach = displayedReach();
     const rc = reach ? latLngToPixel(latlng) : null;
     if (rc) {
-      const c = reach.count[rc[0] * state.dem.W + rc[1]];
-      txt = c > 0
+      const i = rc[0] * state.dem.W + rc[1];
+      const c = reach.count[i], v = reach.shown[i];
+      txt = v !== c * reach.unit
+        ? t("legend.read_reach_fill", fmtPct(reachPercent(v, reach.refs * reach.unit)))
+        : c > 0
         ? t("legend.read_reach", fmtPct(reachPercent(c, reach.refs)), fmtNum(c), fmtNum(reach.refs))
         : t("legend.read_reach_none");
     }
@@ -196,7 +200,7 @@ function showFirstResultTip() {
   const example = state.example === "sampa";
   let seen = true;
   try { seen = !example && localStorage.getItem(FIRST_RESULT_KEY) === "1"; } catch { /* treat as seen */ }
-  if (seen || !state.passesOverlay) return;
+  if (seen || !state.passesOverlay || keyField() !== "energy") return; // the sentence is about the energy colours
   try { localStorage.setItem(FIRST_RESULT_KEY, "1"); } catch { /* shown again next time */ }
   const box = document.getElementById("map-legend");
   if (!box || box.querySelector(".map-legend-tip")) return;

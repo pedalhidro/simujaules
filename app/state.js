@@ -70,7 +70,7 @@ export const state = {
   energyOverlay: null,
   passesOverlay: null,
   // Reach layer (v94): the overlay exists only while the layer is switched
-  // on; reachDrawn is the count array it was painted from (a re-render is
+  // on; reachDrawn is the array it was painted from (a re-render is
   // skipped while it is still the one to show) and reachDataUrl its image.
   reachOverlay: null,
   reachDrawn: null,
