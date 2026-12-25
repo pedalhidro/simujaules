@@ -12,6 +12,26 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v112 — 2026-12-25
+
+> **Ruas sem as vias expressas, agora também na busca rápida.** A opção de 1B
+> *Deixar de fora vias expressas e avenidas principais sem cicloinfra* passa a
+> valer para *Buscar as ruas desta área* e para os fluxos prontos: o arquivo de
+> ruas da América do Sul foi refeito e já diz o tipo das vias. O mapa de ruas
+> também ficou mais novo.
+
+- amora's `build-viario.py` publishes `south-america-viario.fgb` with the columns
+  `highway`, `bicycle`, `cycleway`, `cycleway_left`, `cycleway_right` and
+  `cycleway_both`, beside `bridge`, `tunnel` and `layer`. The app needed no
+  change to read them (see v111).
+- The cloud files (streets, water areas, rivers, sea) are replaced under the same
+  address, and the browser keeps the pieces it read for a day. For that day a
+  returning visitor mixed two files in one read. `fgbStream` now asks for the
+  file's ETag first (one byte, never from the cache) and puts it in the address.
+- `CHANGELOG.md` is served with `no-cache`: whoever updated in the hour after a
+  release kept the previous changelog.
+- Test: `s.fgb-file-replaced`.
+
 ## v111 — 2026-12-25
 
 > **Ruas sem as vias expressas.** Em 1B há uma opção nova: *Deixar de fora vias

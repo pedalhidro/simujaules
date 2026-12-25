@@ -855,13 +855,30 @@ export const WATER_SEA_FGB_URL    = "https://fabdem.pedalhidrografi.co/viario/wo
 export const FGB_PULL_MAX_DEG2 = (FABDEM_MAX_BYTES / 4) * FABDEM_ARCSEC * FABDEM_ARCSEC;
 const FGB_PULL_TIMEOUT_MS = 120_000;
 
+// amora's job replaces these files under the same address, and the browser keeps
+// each piece it read for a day (max-age=86400): a header of last week's file with
+// streets of this week's is garbage, or a file "without" the columns it has. The
+// file's ETag in the address keeps the generations apart. One byte, never from
+// the cache; without an answer the plain address is used.
+async function fgbVersionedUrl(url) {
+  try {
+    const res = await fetch(url, { headers: { Range: "bytes=0-0" }, cache: "no-store" });
+    const tag = res.status === 206 ? (res.headers.get("etag") || "").replace(/[^A-Za-z0-9]/g, "") : "";
+    res.body?.cancel().catch(() => {});   // a 200 here would be the whole file
+    return tag ? `${url}?v=${tag}` : url;
+  } catch { return url; }
+}
+
 // Stream de um FGB por bbox com timeout — a fetch órfã morre sozinha quando o
 // generator é solto (deserialize não aceita AbortSignal). Uma cópia pros três
 // pulls (viário, água, pontes). `onHeader` gets the file's header before any
 // feature is read; what it throws ends the pull there.
 export async function fgbStream(url, rect, onFeature, onHeader) {
   await Promise.race([
-    (async () => { for await (const f of flatgeobuf.deserialize(url, rect, onHeader)) onFeature(f); })(),
+    (async () => {
+      const versioned = await fgbVersionedUrl(url);
+      for await (const f of flatgeobuf.deserialize(versioned, rect, onHeader)) onFeature(f);
+    })(),
     new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), FGB_PULL_TIMEOUT_MS)),
   ]);
 }

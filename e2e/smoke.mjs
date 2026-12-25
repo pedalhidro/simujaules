@@ -2811,6 +2811,7 @@ async function groupOsm(browser, port, F) {
       await page.evaluate((ways) => {
         window.__fgb = { columns: ["bridge", "tunnel", "layer"], read: 0 };
         window.flatgeobuf.deserialize = async function* (url, rect, onHeader) {
+          window.__fgb.url = url;
           onHeader?.({ columns: window.__fgb.columns.map((name) => ({ name })) });
           for (const w of ways) {
             window.__fgb.read++;
@@ -2830,6 +2831,31 @@ async function groupOsm(browser, port, F) {
       const lane = want(await get("vec-fgb"), 4, 0, "2");
       if (!(lane.cells < all.cells)) throw new Error("the grid does not follow");
       return { refused: refused.error, lane: lane.meta };
+    });
+    // The cloud files are replaced under one address, and the browser keeps their
+    // pieces for a day: each version is read under an address of its own.
+    await step("s.fgb-file-replaced", async () => {
+      const read = async () => { await get("vec-fgb"); return page.evaluate(() => window.__fgb.url); };
+      const plain = await read(); // the harness blocks the host: no version to be had
+      await page.evaluate(() => {
+        const real = window.fetch;
+        window.__fgb.asked = [];
+        window.fetch = (url, opts) => {
+          if (!String(url).startsWith("https://fabdem.pedalhidrografi.co/")) return real(url, opts);
+          window.__fgb.asked.push({ url, range: opts?.headers?.Range, cache: opts?.cache });
+          return Promise.resolve(new Response("x", window.__fgb.etag ? { status: 206, headers: { etag: window.__fgb.etag } } : { status: 200 }));
+        };
+        window.__fgb.etag = '"0a1b-17"';
+      });
+      const one = await read();
+      await page.evaluate(() => { window.__fgb.etag = '"2c3d-18"'; });
+      const two = await read();
+      await page.evaluate(() => { window.__fgb.etag = ""; });
+      const whole = await read(); // the range was ignored: no version either
+      const asked = await page.evaluate(() => window.__fgb.asked);
+      if (!plain.endsWith("/south-america-viario.fgb") || one !== `${plain}?v=0a1b17` || two !== `${plain}?v=2c3d18` || whole !== plain) throw new Error("addresses: " + JSON.stringify([plain, one, two, whole]));
+      if (asked.length !== 3 || !asked.every((a) => a.url === plain && a.range === "bytes=0-0" && a.cache === "no-store")) throw new Error("the version must be asked for with one byte, never from the cache: " + JSON.stringify(asked));
+      return { one, two };
     });
     await step("s.file-main-roads-out", async () => {
       await loadNetwork(page, F.gpkgRoads);
