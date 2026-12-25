@@ -318,6 +318,8 @@ function noSeaHtml(reason) {
 // blocked, a tiny over-block the Overpass pull filters out). Fills the SAME
 // state.osmWaterGeom cache and reuses rebuildOsmWaterMask(), so the
 // #imp-rivers toggle re-applies without re-querying, exactly like OSM.
+// True when all the water of the terrain is in place (also when it has none);
+// not when a file failed, the sea's included. The status line says which.
 export async function loadFgbWater() {
   if (creditsRefuse()) return; // public credits empty
   if (!state.dem) { status.innerHTML = `<span style="color:#ff6b6b">${t("status.load_dem_first")}</span>`; return; }
@@ -383,10 +385,11 @@ export async function loadFgbWater() {
     if (!bodies.length && !rivers.length) {
       if (seaError) status.innerHTML = `${escapeHtml(t("status.water_none"))} ${noSeaHtml(seaError)}`;
       else status.textContent = t("status.water_none");
-      return;
+      return !seaError;
     }
     state.osmWaterGeom = { bodies, rivers, coastlines: [], seaError, label: "FGB água" };
     await rebuildOsmWaterMask();
+    return !seaError;
   } catch (err) {
     console.error("[fgb-water]", err);
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.water_fgb_failed")}</span>`;

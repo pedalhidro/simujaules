@@ -12,6 +12,21 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v119 — 2026-12-25
+
+> **O *Fluxo padrão* conhece a água.** Os dois fluxos do grupo 0 que usam a parte do
+> mapa à vista agora buscam também os rios, os lagos e o mar. Sem isso, o *terreno
+> livre* atravessava a água como se fosse chão plano, e as cores cobriam o mar. As
+> pontes continuam abertas.
+
+- `app/examples.js` `standard()`: `loadFgbWater()` after the streets and before the
+  points, with "apply", "rivers" and "streets open passages" of 1C lent on. The flow
+  stops, with the loader's own message, when the water or the sea cannot be read.
+- `loadFgbWater()` (`app/water.js`) answers true when all the terrain's water is in
+  place, also when there is none.
+- Help: where nobody lives the points are spread evenly; it still said "outside
+  Brazil", untrue since v118.
+
 ## v118 — 2026-12-25
 
 > **O mundo inteiro.** Ruas, pontes, rios e lagos agora vêm da nuvem para qualquer

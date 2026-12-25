@@ -3505,13 +3505,14 @@ async function groupFirst(browser, port, F) {
               fileDirectory: { getValue: () => null }, getOrigin: () => [west, south + 1], getResolution: () => [d, -d],
               readRasters: async ({ window: [x0, y0, x1, y1] }) => {
                 const out = new Float32Array((x1 - x0) * (y1 - y0));
-                for (let y = y0, i = 0; y < y1; y++) for (let x = x0; x < x1; x++) out[i++] = 700 + 40 * Math.sin(x / 23) * Math.cos(y / 31);
+                for (let y = y0, i = 0; y < y1; y++) for (let x = x0; x < x1; x++) out[i++] = (window.__flow.coast ? 45 : 700) + 40 * Math.sin(x / 23) * Math.cos(y / 31);
                 return out;
               },
             }) };
           };
           window.flatgeobuf.deserialize = async function* (url, r) {
-            const what = /setores/.test(url) ? "census" : /world-population/.test(url) ? "kontur" : /viario-?/.test(url.split("/").pop()) ? "streets" : url;
+            const what = /setores/.test(url) ? "census" : /world-population/.test(url) ? "kontur" : /viario-?/.test(url.split("/").pop()) ? "streets"
+              : /water-areas/.test(url) ? "lakes" : /water-rivers/.test(url) ? "rivers" : /world-sea/.test(url) ? "sea" : url;
             window.__flow.asked.push(what);
             (window.__flow.files ||= []).push(url.split("/").pop().split("?")[0]);
             if (window.__flow.broken === what) throw new Error("stand-in: broken");
@@ -3523,6 +3524,10 @@ async function groupFirst(browser, port, F) {
                 yield { geometry: { type: "LineString", coordinates: [[x, r.minY], [x, r.maxY]] }, properties: {} };
                 yield { geometry: { type: "LineString", coordinates: [[r.minX, y], [r.maxX, y]] }, properties: {} };
               }
+            } else if (what === "sea") { // a strait down the middle: a tenth of the view
+              const a = r.minX + w * 0.45, b = r.minX + w * 0.55;
+              yield { geometry: { type: "Polygon", coordinates: [[[a, r.minY], [b, r.minY], [b, r.maxY], [a, r.maxY], [a, r.minY]]] }, properties: {} };
+            } else if (what === "lakes" || what === "rivers") { // none
             } else if (what === "kontur") {
               // 31 × 31 squares of 10 people over the view; none in a desert.
               if (window.__flow.desert) return;
@@ -3581,7 +3586,7 @@ async function groupFirst(browser, port, F) {
         await clickId(page, "flow-standard");
         await done();
         const r = await result();
-        if (r.asked.join(" ") !== "terrain streets census" || r.points !== 200 || r.people !== 10000 || !r.compared || r.stretches) throw new Error("not the standard flow: " + JSON.stringify(r));
+        if (r.asked.join(" ") !== "terrain streets lakes rivers census" || r.points !== 200 || r.people !== 10000 || !r.compared || r.stretches) throw new Error("not the standard flow: " + JSON.stringify(r));
         const now = await settings();
         if (!now.startsWith("200 200 census true true")) throw new Error("wrong settings: " + now);
         const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("simu-params") || "{}"));
@@ -3608,6 +3613,59 @@ async function groupFirst(browser, port, F) {
         if (!status.startsWith(r.stretches + " trechos de 5 km")) throw new Error("the status line does not say it: " + status);
         return { ...r, km };
       });
+      // By the sea: the free terrain does not cross it, the streets' bridges do, and
+      // no point stands in it, also for a person who had switched the water off.
+      // Without the sea (or the lakes) there is no result to misread.
+      await step("u.flow-stays-off-the-water", async () => {
+        const water = (on) => page.evaluate((on) => {
+          const el = document.getElementById("imp-enabled");
+          el.checked = on;
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        }, on);
+        await water(false);
+        await page.evaluate(() => { window.__flow.asked = []; window.__flow.coast = true; });
+        await look(-22.91, -43.18, 15);
+        await clickId(page, "flow-standard");
+        await done();
+        const r = await result();
+        const sea = await page.evaluate(async () => {
+          const { state } = await import("./app/state.js");
+          const free = state.lastResult.energyAlt.unconstrained, W = state.dem.W, bridge = state.corridorSet;
+          const s = { cells: 0, crossed: 0, bridges: 0, bridgesUsed: 0, land: 0, wet: 0 };
+          for (let i = 0; i < free.length; i++) {
+            if (!state.impassable[i]) { if (Number.isFinite(free[i])) s.land++; continue; }
+            if (bridge.has(i)) { s.bridges++; if (Number.isFinite(free[i])) s.bridgesUsed++; } else { s.cells++; if (Number.isFinite(free[i])) s.crossed++; }
+          }
+          for (const [y, x] of state.refPoints) if (state.impassable[y * W + x] && !bridge.has(y * W + x)) s.wet++;
+          return { ...s, on: document.getElementById("imp-enabled").checked };
+        });
+        if (r.asked.join(" ") !== "terrain streets lakes rivers sea census" || r.points !== 200 || !r.compared) throw new Error("not the flow with the sea: " + JSON.stringify(r));
+        if (!sea.cells || sea.crossed || sea.wet || !sea.bridges || sea.bridgesUsed !== sea.bridges || !sea.land || !sea.on) throw new Error("the sea is not kept: " + JSON.stringify(sea));
+        const stops = async (broken, says) => {
+          await page.evaluate((broken) => { window.__flow.asked = []; window.__flow.broken = broken; }, broken);
+          await clickId(page, "flow-standard");
+          await page.waitForFunction((says) => new RegExp(says).test(document.getElementById("status").textContent), says, { timeout: STEP_TIMEOUT });
+          await page.waitForTimeout(300);
+          await waitIdle(page);
+          const r = await result(), said = await page.evaluate(() => document.getElementById("status").textContent);
+          if (r.points || r.compared || !new RegExp(says).test(said)) throw new Error(`went on without the ${broken}: ` + JSON.stringify({ r, said }));
+          return said;
+        };
+        const noSea = await stops("sea", "Mar não carregado");
+        // The loader logs the cause of this one as an error. It is ours: this step
+        // takes that very line, once, and lets any other through to the report.
+        await page.evaluate(() => {
+          const real = console.error;
+          window.__flow.logged = 0;
+          window.__flow.unhook = () => { console.error = real; };
+          console.error = (...a) => { if (a[0] === "[fgb-water]" && a[1]?.message === "stand-in: broken") window.__flow.logged++; else real.apply(console, a); };
+        });
+        const noLakes = await stops("lakes", "rios e lagos. Tente de novo");
+        const logged = await page.evaluate(() => { window.__flow.unhook(); window.__flow.broken = null; window.__flow.coast = false; return window.__flow.logged; });
+        if (logged !== 1) throw new Error("the cause was logged " + logged + " times");
+        await water(true);
+        return { ...r, ...sea, noSea, noLakes };
+      });
       // Outside Brazil: the streets of that part of the world, the people from
       // Kontur, and the page says so. Tokyo reads no South American file.
       await step("u.flow-elsewhere-in-the-world", async () => {
@@ -3620,7 +3678,7 @@ async function groupFirst(browser, port, F) {
           const { state } = await import("./app/state.js");
           return { files: window.__flow.files.join(" "), from: state.refPopFrom, label: document.getElementById("kpi-pop-label").textContent };
         });
-        if (r.asked.join(" ") !== "terrain streets kontur" || more.files !== "world-viario-asia-4.fgb world-population.fgb") throw new Error("wrong files: " + JSON.stringify({ r, more }));
+        if (r.asked.join(" ") !== "terrain streets lakes rivers kontur" || more.files !== "world-viario-asia-4.fgb world-water-areas-asia-4.fgb world-water-rivers-asia-4.fgb world-population.fgb") throw new Error("wrong files: " + JSON.stringify({ r, more }));
         if (r.points !== 200 || r.people !== 9610 || !r.compared || more.from !== "kontur" || !/Kontur/.test(more.label)) throw new Error("not the flow by Kontur: " + JSON.stringify({ r, more }));
         return { ...r, ...more };
       });
@@ -3671,7 +3729,7 @@ async function groupFirst(browser, port, F) {
         await clickId(page, "flow-standard");
         await done();
         const r = await result();
-        if (r.asked.join(" ") !== "terrain streets kontur" || !(r.points >= 190) || r.people || !r.compared) throw new Error("not the flow without people: " + JSON.stringify(r));
+        if (r.asked.join(" ") !== "terrain streets lakes rivers kontur" || !(r.points >= 190) || r.people || !r.compared) throw new Error("not the flow without people: " + JSON.stringify(r));
         if ((await settings()).split(" ")[2] !== "sobol") throw new Error("2B does not say how the points were placed");
         await page.evaluate(() => { window.__flow.desert = false; });
         return r;
