@@ -1075,6 +1075,47 @@
        room for them (app/points.js syncRefDensity). */
     .refs-compact .ref-marker > div { transform: scale(0.55); color: transparent !important; }
     .map-legend-tip { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--text); }
+    .map-legend-edit {
+      pointer-events: auto; width: 100%; margin: 7px 0 0; padding: 4px 6px; min-height: 28px; position: relative;
+      background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+      font-family: var(--font-text); font-size: var(--fs-s); font-weight: 500; line-height: 1.15;
+    }
+    @media (hover: hover) { .map-legend-edit:hover { color: var(--accent-2); border-color: var(--accent-2); } }
+    /* The colours, adjusted over the map: takes the key's place while open. */
+    body.colors-open .map-legend { display: none; }
+    body.colors-open { --key-col: 312px; }
+    .map-colors {
+      position: fixed; z-index: 904; right: calc(12px + var(--sar)); bottom: calc(26px + var(--sab)); width: 300px;
+      max-height: calc(100vh - 40px - var(--sab)); max-height: calc(100dvh - 40px - var(--sab)); overflow-y: auto;
+      padding: 10px 12px; border-radius: 8px; outline: none;
+      background: rgba(26, 29, 35, 0.96); border: 1px solid var(--border);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45); font-size: var(--fs-s); color: var(--text);
+    }
+    .map-colors[hidden], .map-colors [hidden] { display: none; }
+    .mc-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .mc-head .map-legend-src { flex: 1 1 auto; margin: 0; }
+    .mc-close {
+      flex: none; position: relative; width: 28px; height: 28px; min-height: 0; margin: 0; padding: 0;
+      background: transparent; color: var(--muted); border: none; font-size: 18px; line-height: 1;
+    }
+    .map-colors label, .mc-label { display: block; margin: 0 0 4px; color: var(--muted); }
+    .mc-chips { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+    .mc-chips button { width: auto; height: 26px; min-height: 0; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 4px; }
+    .mc-chips button[aria-pressed="true"] { outline: 2px solid var(--accent-2); outline-offset: 1px; }
+    .mc-chips #mc-more { background: transparent; color: var(--text); font-size: var(--fs-m); line-height: 1; }
+    #mc-palette { margin: 6px 0 0; }
+    .mc-row { display: grid; grid-template-columns: 1fr 1fr 0.6fr; gap: 0 8px; margin-top: 8px; align-items: end; }
+    #mc-passes { grid-template-columns: 0.6fr 0.6fr 1.4fr; }
+    .mc-row input, .mc-row select, .mc-row button { width: 100%; min-width: 0; margin: 0; }
+    /* The same panel, one tap from each layer's row in the layers dialog. */
+    .layer-colors {
+      display: flex; align-items: center; gap: 6px; position: relative; width: auto; min-height: 24px; margin: 3px 0 0; padding: 2px 8px;
+      background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+      font-family: var(--font-text); font-size: var(--fs-s); font-weight: 500; line-height: 1.15;
+    }
+    .layer-colors[hidden] { display: none; }
+    .layer-colors .swatch { width: 36px; }
+    .layer-colors .swatch-passes { display: block; width: 36px; height: 9px; border-radius: 2px; background: linear-gradient(to right, #000, #fff); }
     .legend-cap { margin-top: 3px; }
     /* Help: the short version first, the reference folded by topic. */
     .help-intro { margin: 0 0 14px; }
@@ -1118,15 +1159,15 @@
          status, and higher while the pill is taller than that
          (--credits-status-h: the pill's height while it shows, kept by
          app/credits.js) — centred on the part of the MAP that the key
-         (.map-legend: the right-hand 232 px) does not use, and never wider
+         (.map-legend: the right-hand 232 px; --key-col) does not use, and never wider
          than it: it covers neither the sidebar's Calcular nor the key. The
          text takes the room the buttons leave and wraps inside it; where even
          that is too narrow, the buttons go under the text. */
       body .creditos-bar {
         --credits-map-left: var(--sidebar-w);
         --creditos-bottom: calc(max(100px, var(--credits-status-h, 0px) + 24px) + env(safe-area-inset-bottom, 0px));
-        left: calc((var(--credits-map-left) + 100vw - 232px) / 2);
-        max-width: max(260px, calc(100vw - var(--credits-map-left) - 256px));
+        left: calc((var(--credits-map-left) + 100vw - var(--key-col, 232px)) / 2);
+        max-width: max(260px, calc(100vw - var(--credits-map-left) - var(--key-col, 232px) - 24px));
         flex-wrap: wrap; justify-content: flex-end;
       }
       body .creditos-bar .creditos-text { flex: 1 1 0%; min-width: 196px; }
@@ -1248,7 +1289,11 @@
         overflow-y: auto;
       }
       .map-legend { right: 8px; bottom: calc(var(--sheet-h, 52vh) + 8px); width: 172px; }
-      body.sheet-full .map-legend, body.sheet-full .welcome-card { display: none; }
+      .map-colors {
+        left: 8px; right: 8px; width: auto; bottom: calc(var(--sheet-h, 52vh) + 8px);
+        max-height: calc(100vh - var(--sheet-h, 52vh) - 16px - var(--sat)); max-height: calc(100dvh - var(--sheet-h, 52vh) - 16px - var(--sat));
+      }
+      body.sheet-full .map-legend, body.sheet-full .welcome-card, body.sheet-full .map-colors { display: none; }
       body:has(#panel.sheet-half) .map-legend-tip { display: none; } /* half the map is left: the key alone fits */
 
       /* ---- Public credits on the phone -------------------------------------
@@ -1263,6 +1308,7 @@
       body.sheet-full .creditos-bar { display: none; }
       body.credits-bar-on .map-legend-tip { display: none; } /* the bar takes that room: with it the key would reach the map's buttons */
       body.credits-bar-on .map-legend { bottom: calc(var(--sheet-h, 52vh) + 16px + var(--credits-bar-h, 0px)); }
+      body.colors-open .creditos-bar { visibility: hidden; } /* the colours take its place: with both, a fifth of the map was left */
       body.credits-bar-on .welcome-card {
         max-height: calc(100vh - var(--sheet-h, 52vh) - 28px - var(--sat) - var(--credits-bar-h, 0px));
         max-height: calc(100dvh - var(--sheet-h, 52vh) - 28px - var(--sat) - var(--credits-bar-h, 0px));
@@ -1332,6 +1378,11 @@
       .leaflet-touch .leaflet-control-zoom a { width: 44px; height: 44px; line-height: 44px; }
       .map-legend-src button { min-height: 36px; padding: 4px 5px; font-size: var(--fs-s); }
       .map-legend-src button::after { content: ""; position: absolute; inset: -4px 0; } /* 36 + 8 = a 44 px target */
+      .map-legend-edit, .layer-colors { min-height: 36px; font-size: var(--fs-s); }
+      .map-legend-edit::after, .layer-colors::after { content: ""; position: absolute; inset: -4px 0; }
+      .mc-close { width: 36px; height: 36px; font-size: 22px; }
+      .mc-close::after { content: ""; position: absolute; inset: -4px; }
+      .mc-chips button { height: 44px; }
       .welcome-card button .ex-tag { font-size: var(--fs-s); }
     }
     /* A phone held sideways: the sidebar layout on a very short screen. */
@@ -1348,6 +1399,7 @@
       body #status-float { left: calc((var(--sidebar-w) + 100vw - var(--sar)) / 2); top: calc(8px + var(--sat)); bottom: auto; max-width: calc(100vw - var(--sidebar-w) - var(--sar) - 128px); }
       body #app.panel-collapsed #status-float { left: 50%; max-width: calc(100vw - var(--sal) - var(--sar) - 128px); }
       .map-legend { bottom: calc(8px + var(--sab)); width: 172px; }
+      .map-colors { bottom: calc(8px + var(--sab)); right: calc(64px + var(--sar)); max-height: calc(100dvh - 16px - var(--sab)); } /* beside the map's buttons */
       .map-legend-tip { display: none; }
       .welcome-card { padding: 12px 16px 10px; width: min(460px, calc(100vw - var(--sidebar-w) - 24px)); }
       .welcome-card h2 { font-size: 17px; margin-bottom: 4px; }
@@ -2295,8 +2347,44 @@
       <div class="map-legend-cap" id="map-legend-cap"></div>
       <div class="map-legend-bar swatch"></div>
       <div class="map-legend-ticks"><span id="map-legend-lo"></span><span id="map-legend-hi"></span></div>
+      <button type="button" class="map-legend-edit" id="map-legend-edit" data-i18n="colors.open">Ajustar cores</button>
       <div class="map-legend-read" id="map-legend-read" aria-live="off"></div>
     </div>
+    <!-- The colours of what is on the map (app/palette.js), in the key's place
+         while open. Every field stands for a control of 3C / 3D. -->
+    <section id="map-colors" class="map-colors" data-i18n-aria="colors.title" aria-label="Cores do resultado" tabindex="-1" hidden>
+      <div class="mc-head">
+        <div class="map-legend-src" id="mc-tabs" role="group" data-i18n-aria="colors.title" aria-label="Cores do resultado">
+          <button type="button" data-layer="energy" aria-pressed="true" data-i18n="colors.energy">Energia</button>
+          <button type="button" data-layer="reach" aria-pressed="false" data-i18n="colors.reach">Alcance</button>
+          <button type="button" data-layer="passes" aria-pressed="false" data-i18n="colors.passes">Passagens</button>
+        </div>
+        <button type="button" class="mc-close" id="mc-close" data-i18n-aria="colors.close" data-i18n-title="colors.close" aria-label="Fechar as cores" title="Fechar as cores">×</button>
+      </div>
+      <div id="mc-palettes">
+        <div class="mc-label" id="mc-palette-label" data-i18n="colors.palette">Paleta (energia e alcance)</div>
+        <div class="mc-chips" id="mc-chips" role="group" aria-labelledby="mc-palette-label">
+          <button type="button" id="mc-more" aria-controls="mc-palette" aria-expanded="false" data-i18n-aria="colors.all" data-i18n-title="colors.all" aria-label="Todas as paletas" title="Todas as paletas">…</button>
+        </div>
+        <select id="mc-palette" hidden data-i18n-aria="colors.all" data-i18n-title="colors.all" aria-label="Todas as paletas" title="Todas as paletas"></select>
+      </div>
+      <div class="mc-row">
+        <label for="mc-min"><span data-i18n="colors.min">mín.</span><span class="mc-unit"></span></label>
+        <label for="mc-max"><span data-i18n="colors.max">máx.</span><span class="mc-unit"></span></label>
+        <span></span>
+        <input type="number" id="mc-min" min="0" step="any" />
+        <input type="number" id="mc-max" min="0" step="any" />
+        <button type="button" class="secondary" id="mc-auto" data-i18n="colors.auto" data-i18n-title="colors.auto.title" data-i18n-aria="colors.auto.title" title="Faixa automática" aria-label="Faixa automática">auto</button>
+      </div>
+      <div class="mc-row" id="mc-passes" hidden>
+        <label for="mc-gamma" data-i18n="colors.gamma" data-i18n-title="passes.gamma" title="γ gama (1 = sem mudança)">gama γ</label>
+        <label for="mc-window" data-i18n="colors.window" data-i18n-title="passes.mean_window" title="filtro média N">média N</label>
+        <label for="mc-blend" data-i18n="colors.blend">mistura</label>
+        <input type="number" id="mc-gamma" min="0.01" step="0.05" />
+        <input type="number" id="mc-window" min="1" max="200" step="1" />
+        <select id="mc-blend"></select>
+      </div>
+    </section>
     <div id="status-float" aria-hidden="true">
       <div class="sf-body">
         <div class="progress" id="progress"><div class="bar"></div></div>

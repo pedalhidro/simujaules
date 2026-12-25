@@ -35,6 +35,8 @@ import {
   loadOsmWater, markImpassableDirty, rebuildOsmWaterMask, updateImpassableMeta,
 } from "./water.js";
 import { applyNetworkLinesOverlay, updateNetworkLineStyle } from "./network-view.js";
+import { closeMapColors, openMapColors, syncMapColors } from "./palette.js";
+import { syncMapLegend } from "./legend.js";
 import { syncGraphModeUI } from "./graph-mode.js";
 import {
   clearRefPoints, exportRefPoints, loadRefPointsFromFile, placeRandomRefPoints, refHistoryPush,
@@ -243,6 +245,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (sel) rebuildColormapOptions(sel);
     if (routesSel) rebuildColormapOptions(routesSel);
     if (maxsegSel) rebuildColormapOptions(maxsegSel);
+    syncMapLegend(); // the key and the colours panel are written in the page's language too
   });
   // Top-N toggle reveals N + penalty + repulsion inputs
   const topnCheck = document.getElementById("want-topn");
@@ -696,10 +699,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const LAYER_VIS = {
     relief:     { vis: "relief-visible",  op: "relief-opacity"  },
     impassable: { vis: "imp-show",        op: "imp-opacity"     },
-    energy:     { vis: "energy-visible",  op: "energy-opacity"  },
-    reach:      { vis: "reach-visible",   op: "reach-opacity"   },
+    energy:     { vis: "energy-visible",  op: "energy-opacity", colors: "energy" },
+    reach:      { vis: "reach-visible",   op: "reach-opacity", colors: "reach" },
     network:    { vis: "vec-render",      op: "vec-render-opacity" },
-    passes:     { vis: "passes-visible",  op: "passes-opacity"  },
+    passes:     { vis: "passes-visible",  op: "passes-opacity", colors: "passes" },
     refgeom:    { vis: "refgeom-visible", op: null, upload: true },
     routes:     { vis: null,              op: null              },
   };
@@ -713,7 +716,7 @@ document.addEventListener("DOMContentLoaded", () => {
     el.dispatchEvent(new Event("input",  { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const buildLayerRow = ({ labelKey, reorder, vis, op, upload }) => {
+  const buildLayerRow = ({ labelKey, reorder, vis, op, upload, colors }) => {
     const row = document.createElement("div");
     row.style.cssText =
       "display:flex;align-items:center;gap:6px;padding:4px 6px;" +
@@ -758,6 +761,18 @@ document.addEventListener("DOMContentLoaded", () => {
     // Name.
     const name = document.createElement("span");
     name.style.cssText = "flex:1;font-size:12px;"; name.textContent = t(labelKey);
+    if (colors) {
+      // Its palette and range, adjusted over the map (palette.js); there only
+      // while the layer has something drawn.
+      const c = document.createElement("button");
+      c.type = "button"; c.className = "layer-colors"; c.dataset.colors = colors; c.hidden = true;
+      const bar = document.createElement("span");
+      bar.className = colors === "passes" ? "swatch-passes" : "swatch";
+      c.append(bar, t("colors.short"));
+      c.setAttribute("aria-label", t("colors.open") + " — " + t(labelKey));
+      c.addEventListener("click", () => { closeOrder(); openMapColors(colors); });
+      name.appendChild(c);
+    }
     row.appendChild(name);
     // Opacity slider (proxies the real input).
     const realOp = op ? document.getElementById(op) : null;
@@ -790,12 +805,14 @@ document.addEventListener("DOMContentLoaded", () => {
       orderList.appendChild(buildLayerRow({
         labelKey: `order.${key}`,
         reorder: { key, di, last: topToBottom.length - 1 },
-        vis: v.vis, op: v.op, upload: v.upload,
+        vis: v.vis, op: v.op, upload: v.upload, colors: v.colors,
       }));
     });
     FIXED_ROWS.forEach((f) => orderList.appendChild(buildLayerRow({
       labelKey: f.labelKey, reorder: null, vis: f.vis, op: f.op,
     })));
+    applyColormapToLegend();
+    syncMapColors();
   };
   // Expose to the module scope so setLang() can rebuild the panel in place
   // when it's left open across a language toggle.
@@ -803,7 +820,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const layerCtrlBtns = ["layer-ctrl-open", "layer-ctrl-btn"]
     .map((id) => document.getElementById(id)).filter(Boolean);
   const markLayerBtns = (on) => layerCtrlBtns.forEach((b) => b.classList.toggle("active", on));
-  const openOrder = () => { renderOrderList(); orderModal?.classList.add("active"); markLayerBtns(true); };
+  const openOrder = () => { closeMapColors(); renderOrderList(); orderModal?.classList.add("active"); markLayerBtns(true); };
   const closeOrder = () => { orderModal?.classList.remove("active"); markLayerBtns(false); };
   // Non-blocking corner panel: the buttons TOGGLE it (re-click to dismiss).
   const toggleOrder = () => orderModal?.classList.contains("active") ? closeOrder() : openOrder();
