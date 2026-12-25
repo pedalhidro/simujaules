@@ -5,7 +5,9 @@
 // 3D): this only writes to them, and redraws at once instead of waiting for
 // "Aplicar". Display only — nothing here starts a computation.
 import "./legend.js"; // evaluation order — see ../app.js
+import { STREETS_RGB, TERRAIN_RGB } from "../lib/dual-scale.js";
 import { t } from "./i18n.js";
+import { state } from "./state.js";
 import { clearStyleDirty } from "./boot.js";
 import { COLORMAPS, SUGGESTED_COLORMAPS, activeColormap, colormapToCss, rebuildColormapOptions } from "./colormaps.js";
 import { colourLayersShown } from "./legend.js";
@@ -20,6 +22,16 @@ const RANGE = {
   passes: ["passes-vmin", "passes-vmax", ""],
 };
 const PASSES = { "mc-gamma": "passes-gamma", "mc-window": "passes-mean-window", "mc-blend": "passes-blend" };
+// In the difference view the passes are two colours, each with its own range,
+// gamma and filter: 3C.a's controls (the streets) and 3C.b's, the same ids with
+// "-b" (the terrain). The blend is one for both.
+const twoColours = () => el("passes-dual-row").style.display !== "none" &&
+  (!!state.lastGraphResult || el("passes-blend").value !== "sum-data"); // the sum of the data is one field, one scale
+function controlOf(id) {
+  const box = el("map-colors");
+  return box.dataset.layer === "passes" && box.dataset.side === "terrain" && id !== "passes-blend" ? id + "-b" : id;
+}
+const rangeOf = (layer) => RANGE[layer].slice(0, 2).map(controlOf);
 
 function put(id, value) {
   const real = el(id);
@@ -70,7 +82,16 @@ export function syncMapColors() {
     f.placeholder = real.placeholder || "";
     if (f !== document.activeElement) f.value = real.value;
   };
-  const [lo, hi, unit] = RANGE[layer];
+  const two = layer === "passes" && twoColours();
+  if (!two || !box.dataset.side) box.dataset.side = "streets";
+  el("mc-side").hidden = !two;
+  for (const b of el("mc-side").children) {
+    b.setAttribute("aria-pressed", String(b.dataset.side === box.dataset.side));
+    b.firstElementChild.style.background = `rgb(${(b.dataset.side === "terrain" ? TERRAIN_RGB : STREETS_RGB).join(",")})`;
+  }
+  const [lo, hi] = rangeOf(layer), unit = RANGE[layer][2];
+  // The passes' ends are typed as 1e-7: the decimal keypad has no "e".
+  for (const id of ["mc-min", "mc-max"]) el(id).inputMode = layer === "passes" ? "text" : "decimal";
   mirror("mc-min", el(lo));
   mirror("mc-max", el(hi));
   for (const u of box.querySelectorAll(".mc-unit")) u.textContent = unit && ` (${unit})`;
@@ -80,7 +101,7 @@ export function syncMapColors() {
   el("mc-passes").hidden = layer !== "passes";
   if (layer === "passes") {
     el("mc-blend").innerHTML = el("passes-blend").innerHTML; // in the page's language
-    for (const [id, real] of Object.entries(PASSES)) mirror(id, el(real));
+    for (const [id, real] of Object.entries(PASSES)) mirror(id, el(controlOf(real)));
     el("mc-blend").value = el("passes-blend").value;
     return;
   }
@@ -131,10 +152,24 @@ el("mc-close").addEventListener("click", closeMapColors);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !el("map-colors").hidden) closeMapColors();
 });
+// A tap on a button does not take the focus from a field in iOS Safari: what is
+// being typed goes to the control in view before the view changes.
+function commitTyping() {
+  const f = document.activeElement;
+  if (f?.matches?.("#map-colors input")) f.blur();
+}
 el("mc-tabs").addEventListener("click", (e) => {
   const layer = e.target.closest("button")?.dataset.layer;
   if (!layer) return;
+  commitTyping();
   el("map-colors").dataset.layer = layer;
+  syncMapColors();
+});
+el("mc-side").addEventListener("click", (e) => {
+  const side = e.target.closest("button")?.dataset.side;
+  if (!side) return;
+  commitTyping();
+  el("map-colors").dataset.side = side;
   syncMapColors();
 });
 el("mc-chips").addEventListener("click", (e) => choosePalette(e.target.closest("button")?.dataset.palette));
@@ -142,14 +177,14 @@ el("mc-more").addEventListener("click", () => { el("mc-palette").hidden = !el("m
 el("mc-palette").addEventListener("change", (e) => choosePalette(e.target.value));
 for (const [i, id] of ["mc-min", "mc-max"].entries()) {
   el(id).addEventListener("change", (e) => {
-    if (put(RANGE[el("map-colors").dataset.layer][i], e.target.value)) redraw();
+    if (put(rangeOf(el("map-colors").dataset.layer)[i], e.target.value)) redraw();
   });
 }
 for (const [id, real] of Object.entries(PASSES)) {
-  el(id).addEventListener("change", (e) => { if (put(real, e.target.value)) redraw(); });
+  el(id).addEventListener("change", (e) => { if (put(controlOf(real), e.target.value)) redraw(); });
 }
 el("mc-auto").addEventListener("click", () => {
-  const [lo, hi] = RANGE[el("map-colors").dataset.layer];
+  const [lo, hi] = rangeOf(el("map-colors").dataset.layer);
   const a = put(lo, ""), b = put(hi, "");
   if (a || b) redraw();
 });

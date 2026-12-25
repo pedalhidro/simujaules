@@ -35,8 +35,8 @@ hashes.
   the value under the pointer, the result's arrival) and `share` (share
   image + share link); then `attention` (usage counting, v98), `touch`
   (phones and tablets, v100) and, last, `credits` (the public credits widget,
-  v99). `examples` (the ready-made examples, v100) sits between `bundle` and
-  `guide`. `app.js`'s header lists
+  v99). `examples` (group 0, the ready-made flows, v100/v110) sits between
+  `bundle` and `guide`. `app.js`'s header lists
   them with one line each. Older comments, the changelog and many rules
   below still say "`app.js`" for code that now sits in one of these files
   — read it as "the app's UI code" and grep `app/` for the function.
@@ -725,6 +725,15 @@ hashes.
     proportion. Raster and street-graph painters both go through
     `dualPassesFields()`; the balance assumes the painter's own ramp (colour ×
     intensity, opacity = the sum of the two): change one, change the other.
+  - **The passes' ends are TEXT fields** (`input[data-number]`, v110: 3C.a, 3C.b
+    and `#mc-min` / `#mc-max`): some browsers rewrite 1e-7 as 0.0000001 in a
+    `type="number"` field. One capture-phase `change` listener in `render.js`
+    keeps them numbers (decimal comma → point, anything else → empty); do not
+    turn them back into number fields, and give a new one the attribute.
+  - **Two colours, two sets of fields** (v110). In the difference view the colours
+    panel shows `#mc-side` (streets / free terrain) and its passes fields stand
+    for 3C.a or 3C.b (`controlOf()`: the same id with `-b`). The blend is common,
+    and "sum of the data" is one field, so the choice goes away there.
   - **The eye** (`app/immersive.js`, `#eye-btn`, v108; as in cameratopo):
     `body.immersive` leaves only the map's panes and the eye in sight. The
     rule hides every child of `body` and `#app` but those, so a new floating
@@ -744,9 +753,11 @@ hashes.
     (`dataset.auto`). Editing them re-evaluates the cache only, as before.
   - **First visit.** `#welcome-card` shows while `localStorage
     ["simu-welcomed"]` is unset and no terrain is loaded; on a phone the
-    sheet peeks so the whole card fits. Its two example buttons, the two
-    first rows of 1A and the help window's button all call `runExample()`
-    (`app/examples.js`), which ends by clicking the ordinary run button.
+    sheet peeks so the whole card fits. Its two example buttons, group 0
+    (**0. Fluxos prontos**, v110) and the help window's button all call
+    `runExample()` (`app/examples.js`), which ends by clicking the ordinary
+    run button. Group 0 holds what runs a whole computation; 1A holds terrains
+    only — never put one in the other's list.
     - `sampa` reads `examples/sampa-30m.tif` and
       `examples/sampa-30m-setup.zip` from the site itself (committed, staged
       by `deploy.sh`, built by the scripts in `examples/`): streets, water,
@@ -757,6 +768,14 @@ hashes.
     - `ariquemes` is a live FABDEM read (`loadFabdemForView(area)`): a PAID
       path, so it has the credits gate, its two buttons are in `OFF_IDS`, and
       `#ex-fabdem-view`'s `finally` covers the loader.
+    - `standard` (FABDEM of the view, its streets, 200 census points, 200 kJ,
+      compared) and `segments` (the same, then 3C.c with 10 × 5 km, by its own
+      button) run where the map is: `FLOW_MAX_DEG2` refuses larger views. Both
+      are PAID paths. The streets are asked for the whole terrain
+      (`loadFgbNetwork(area)`), not for the view, which may have moved. Every
+      step checks that its terrain and its flow (`flowGen`) are still the
+      current ones. `placeCensusRefPoints()` answers "no_census" where nobody
+      was counted; the flow then spreads the points by Sobol and 2B says so.
     - An example's settings are LENT (`lendControls`/`giveBackControls`,
       `app/panel.js`): never written to `simu-params`, and put back when
       another terrain is loaded, except the ones the person changed. A new

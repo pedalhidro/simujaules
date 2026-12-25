@@ -698,6 +698,11 @@
       font-family: var(--font-mono);
     }
     @media (hover: hover) { .ex-link:hover .ex-tag { color: var(--accent-2); } }
+    /* Group 0: a name, and under it what the flow does. */
+    .flows { margin: 0 0 4px 8px; }
+    .flows .ex-link { flex-direction: column; align-items: flex-start; gap: 1px; }
+    .flows .ex-link > :first-child { font-weight: 600; }
+    .examples.flows .ex-tag { flex: none; text-align: left; font-family: var(--font-text); line-height: 1.3; }
     .layer-block {
       border-top: 1px solid var(--border);
       padding-top: 5px;
@@ -1115,6 +1120,8 @@
     .mc-chips button[aria-pressed="true"] { outline: 2px solid var(--accent-2); outline-offset: 1px; }
     .mc-chips #mc-more { background: transparent; color: var(--text); font-size: var(--fs-m); line-height: 1; }
     #mc-palette { margin: 6px 0 0; }
+    .mc-side { margin: 0; }
+    .mc-side i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 50%; border: 1px solid #fff; }
     .mc-row { display: grid; grid-template-columns: 1fr 1fr 0.6fr; gap: 0 8px; margin-top: 8px; align-items: end; }
     #mc-passes { grid-template-columns: 0.6fr 0.6fr 1.4fr; }
     .mc-row input, .mc-row select, .mc-row button { width: 100%; min-width: 0; margin: 0; }
@@ -1563,19 +1570,34 @@
         <li><button type="button" class="step" data-step="run" data-open=""><span class="step-n" aria-hidden="true">3</span><span data-i18n="step.run">Calcular</span></button></li>
       </ol>
 
+      <!-- Whole computations at one tap (app/examples.js): each one replaces the
+           terrain, sets the controls it needs and presses Calcular. 1A below
+           holds terrains only. -->
+      <details class="group-parent" id="group-0" open>
+        <summary><span data-i18n="group.flows">0. Fluxos prontos</span></summary>
+        <div class="examples flows">
+          <button type="button" class="ex-link" id="ex-sampa30">
+            <span data-i18n="ex.sampa30">Exemplo 1: Sítio Urbano de São Paulo</span> <span class="ex-tag" data-i18n="ex.tag.sampa30">100 pontos onde as pessoas moram, 150 kJ, com e sem as ruas · ~5 MB</span>
+          </button>
+          <button type="button" class="ex-link" id="ex-ariquemes">
+            <span data-i18n="ex.ariquemes">Exemplo 2: Ariquemes, Rondônia</span> <span class="ex-tag" data-i18n="ex.tag.ariquemes">do centro para todo lado · ~7 MB</span>
+          </button>
+          <button type="button" class="ex-link" id="flow-standard">
+            <span data-i18n="flow.standard">Fluxo padrão, nesta parte do mapa</span> <span class="ex-tag" data-i18n="flow.tag.standard">relevo FABDEM, ruas e 200 pontos onde as pessoas moram, 200 kJ, com e sem as ruas</span>
+          </button>
+          <button type="button" class="ex-link" id="flow-segments">
+            <span data-i18n="flow.segments">Fluxo padrão + 10 trechos de 5 km</span> <span class="ex-tag" data-i18n="flow.tag.segments">o mesmo, e os trechos que mais rotas compartilham</span>
+          </button>
+        </div>
+      </details>
+
       <details class="group-parent" id="group-1" open>
         <summary><span data-i18n="group.inputs">1. Terreno e mapa</span></summary>
 
       <details class="group" id="load-dem-group" open>
         <summary><span data-i18n="group.load_dem">1A. Terreno</span><span class="group-sum" id="sum-terrain"></span></summary>
         <div class="examples">
-          <div class="hint" data-i18n="examples.heading" style="margin-bottom: 4px;">Comece por um exemplo pronto:</div>
-          <button type="button" class="ex-link" id="ex-sampa30">
-            <span data-i18n="ex.sampa30">Sampa Sítio Urbano, com ruas e 100 pontos</span> <span class="ex-tag" data-i18n="ex.tag.sampa30">~5 MB</span>
-          </button>
-          <button type="button" class="ex-link" id="ex-ariquemes">
-            <span data-i18n="ex.ariquemes">Arredores de Ariquemes, Rondônia</span> <span class="ex-tag" data-i18n="ex.tag.ariquemes">~7 MB</span>
-          </button>
+          <div class="hint" data-i18n="examples.heading" style="margin-bottom: 4px;">Escolha um terreno:</div>
           <button type="button" class="ex-link" id="ex-aguapreta">
             <span data-i18n="ex.aguapreta">Entorno da Água Preta</span> <span class="ex-tag" data-i18n="ex.tag.aguapreta">~2 MB · na hora</span>
           </button>
@@ -2080,11 +2102,13 @@
                 <div class="row">
                   <div>
                     <label data-i18n="vmin.passes">min (auto = p10)</label>
-                    <input type="number" id="passes-vmin" placeholder="p10" step="any" />
+                    <!-- Text, not type="number": a browser may rewrite 1e-7 as
+                         0.0000001 there. render.js keeps them numbers. -->
+                    <input type="text" data-number autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="passes-vmin" placeholder="p10" />
                   </div>
                   <div>
                     <label data-i18n="vmax.passes">max (auto = p90)</label>
-                    <input type="number" id="passes-vmax" placeholder="p90" step="any" />
+                    <input type="text" data-number autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="passes-vmax" placeholder="p90" />
                   </div>
                 </div>
                 <div class="row">
@@ -2109,8 +2133,8 @@
             <div id="density-terrain-body">
               <div id="passes-dual-row" style="display: none;">
                 <div class="row">
-                  <div><label>min</label><input type="number" id="passes-vmin-b" placeholder="=" step="any" /></div>
-                  <div><label>max</label><input type="number" id="passes-vmax-b" placeholder="=" step="any" /></div>
+                  <div><label>min</label><input type="text" data-number autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="passes-vmin-b" placeholder="=" /></div>
+                  <div><label>max</label><input type="text" data-number autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="passes-vmax-b" placeholder="=" /></div>
                 </div>
                 <div class="row">
                   <div><label>γ</label><input type="number" id="passes-gamma-b" placeholder="=" min="0.01" step="0.05" /></div>
@@ -2396,12 +2420,18 @@
         </div>
         <select id="mc-palette" hidden data-i18n-aria="colors.all" data-i18n-title="colors.all" aria-label="Todas as paletas" title="Todas as paletas"></select>
       </div>
+      <!-- The passes' difference view: each colour has its own range, gamma and
+           filter (3C.a and 3C.b); the fields below are those of the one chosen. -->
+      <div class="map-legend-src mc-side" id="mc-side" role="group" data-i18n-aria="colors.side" aria-label="Qual das duas cores ajustar" hidden>
+        <button type="button" data-side="streets" aria-pressed="true"><i aria-hidden="true"></i><span data-i18n="colors.side.streets">ruas</span></button>
+        <button type="button" data-side="terrain" aria-pressed="false"><i aria-hidden="true"></i><span data-i18n="colors.side.terrain">terreno livre</span></button>
+      </div>
       <div class="mc-row">
         <label for="mc-min"><span data-i18n="colors.min">mín.</span><span class="mc-unit"></span></label>
         <label for="mc-max"><span data-i18n="colors.max">máx.</span><span class="mc-unit"></span></label>
         <span></span>
-        <input type="number" id="mc-min" min="0" step="any" />
-        <input type="number" id="mc-max" min="0" step="any" />
+        <input type="text" data-number autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="mc-min" />
+        <input type="text" data-number autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="mc-max" />
         <button type="button" class="secondary" id="mc-auto" data-i18n="colors.auto" data-i18n-title="colors.auto.title" data-i18n-aria="colors.auto.title" title="Faixa automática" aria-label="Faixa automática">auto</button>
       </div>
       <div class="mc-row" id="mc-passes" hidden>
@@ -2856,6 +2886,11 @@
       <div class="modal-pages">
         <div class="modal-page">
           <h3 data-i18n="help.usage_heading">Passo a passo</h3>
+
+          <details class="help-topic">
+            <summary data-i18n="help.h.flows">Fluxos prontos</summary>
+          <p data-i18n-html="help.p.flows"></p>
+          </details>
 
           <details class="help-topic">
             <summary data-i18n="help.h.load_dem">Carregar um terreno</summary>

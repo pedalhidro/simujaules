@@ -192,7 +192,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const reset = document.getElementById("range-reset");
   if (reset) {
     reset.addEventListener("click", () => {
-      for (const id of ["vmin", "vmax", "passes-vmin", "passes-vmax", "reach-min", "reach-max"]) {
+      for (const id of ["vmin", "vmax", "passes-vmin", "passes-vmax", "passes-vmin-b", "passes-vmax-b", "reach-min", "reach-max"]) {
         const el = document.getElementById(id);
         if (el) el.value = "";
       }
@@ -487,7 +487,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const vecClearBtn = document.getElementById("vec-clear");
   if (vecClearBtn) vecClearBtn.addEventListener("click", clearVectorNetwork);
   document.getElementById("vec-osm")?.addEventListener("click", loadOsmNetwork);
-  document.getElementById("vec-fgb")?.addEventListener("click", loadFgbNetwork);
+  document.getElementById("vec-fgb")?.addEventListener("click", () => loadFgbNetwork());
   document.getElementById("ex-viario")?.addEventListener("click", () =>
     loadVectorFromUrl("https://simujaules.pedalhidrografi.co/vector/sampa-viario.gpkg", t("net.example_viario")));
 

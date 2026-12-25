@@ -842,7 +842,9 @@ export async function fgbStream(url, rect, onFeature) {
   ]);
 }
 
-export async function loadFgbNetwork() {
+// `area` ({south, north, west, east}): pull there instead of in the map view
+// (the ready-made flows ask for the whole terrain, wherever the map has moved).
+export async function loadFgbNetwork(area = null) {
   if (creditsRefuse()) return; // public credits empty
   if (!state.dem) {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.load_dem_first")}</span>`;
@@ -861,10 +863,11 @@ export async function loadFgbNetwork() {
   const demRef = state.dem;              // epoch token, same as loadOsmNetwork
   const { originX, originY, H, W, dx, dy } = state.dem;
   const b = map.getBounds();
-  const south = Math.max(b.getSouth(), originY - H * dy);
-  const north = Math.min(b.getNorth(), originY);
-  const west  = Math.max(b.getWest(),  originX);
-  const east  = Math.min(b.getEast(),  originX + W * dx);
+  const view = area || { south: b.getSouth(), north: b.getNorth(), west: b.getWest(), east: b.getEast() };
+  const south = Math.max(view.south, originY - H * dy);
+  const north = Math.min(view.north, originY);
+  const west  = Math.max(view.west,  originX);
+  const east  = Math.min(view.east,  originX + W * dx);
   if (!(south < north && west < east)) {
     status.innerHTML = `<span style="color:#ff6b6b">${t("status.osm_no_intersect")}</span>`;
     return;

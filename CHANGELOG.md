@@ -12,6 +12,42 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v110 — 2026-12-25
+
+> **Fluxos prontos.** O painel começa por um grupo novo, *0. Fluxos prontos*: os
+> dois exemplos (São Paulo e Ariquemes) saíram da lista de terrenos e ganharam
+> companhia. O *Fluxo padrão* faz tudo na parte do mapa que está à vista: relevo
+> FABDEM, ruas, 200 pontos onde as pessoas moram, 200 kJ, com e sem as ruas. O
+> outro faz o mesmo e ainda acha os 10 trechos de 5 km que mais rotas
+> compartilham. Nas cores, a vista *diferença* agora deixa ajustar ruas e
+> terreno em separado, e um valor como 1e-7 fica escrito como você digitou.
+
+- Group 0 (`#group-0`): `#ex-sampa30` and `#ex-ariquemes` moved there from 1A,
+  which now lists terrains only; new `#flow-standard` and `#flow-segments`
+  (`app/examples.js`, `standard()` and `segments()`). The flows press the
+  ordinary buttons with the ordinary controls set, and lend their settings like
+  the examples do.
+- The streets are pulled for the whole terrain (`loadFgbNetwork(area)`). Views
+  over 0.5 square degrees (about 80 × 70 km) are refused before anything is
+  read. Outside the census the points are placed by Sobol along the streets. A
+  flow stops when another terrain, or another flow, is chosen meanwhile.
+- São Paulo at the default view, measured on 4 cores: 68 MB read, 54 s from the
+  tap to the ten stretches.
+- `placeCensusRefPoints()` reports how it went, and drops its answer when the
+  terrain changed during the query (it used to place the points on the new one).
+- Public credits: both flows go off with the balance at zero; group 0 has one
+  note for its three buttons.
+- Colours over the map: in the difference view of the passes, *ruas* / *terreno
+  livre* choose whose min, max, gamma and mean filter the fields show (3C.a or
+  3C.b). *Voltar ao automático* also clears 3C.b's ends.
+- The passes' min and max are text fields that take numbers: some browsers
+  rewrote 1e-7 as 0.0000001. A decimal comma is accepted. On phones they open the
+  keyboard that has "e" and "-".
+- A minimum typed above the automatic maximum no longer empties the layer: the
+  maximum becomes the largest value there is, instead of the minimum + 1.
+- Tests: `u.flow-*` (five steps), `m.net-difference-colours-apart`, two checks in
+  `test-dual-scale.mjs`.
+
 ## v109 — 2026-12-25
 
 > **Ruas e terreno com a mesma força.** Na vista *diferença*, o azul do terreno

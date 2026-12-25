@@ -563,7 +563,9 @@ const BRAZIL_BBOX = { xmin: -74.5, ymin: -34.5, xmax: -28.5, ymax: 6.0 };
 // clipRingToBbox/clippedPolyArea come from lib/census-sampler.js.
 // Place `want` references sampled from census population over the DEM bbox.
 // Async + detached from placeRandomRefPoints (the sync QMC paths are unchanged).
-async function placeCensusRefPoints(want) {
+// Resolves to "placed", "no_census" (nobody counted there: another country, or
+// no populated sector) or undefined (anything else; the status line says what).
+export async function placeCensusRefPoints(want) {
   const fail = (key, ...a) =>
     void (status.innerHTML = `<span style="color:#ff6b6b">${escapeHtml(t(key, ...a))}</span>`);
   if (!state.dem) return fail("census.no_dem");
@@ -571,9 +573,12 @@ async function placeCensusRefPoints(want) {
   if (typeof flatgeobuf === "undefined") return fail("census.lib_missing");
   const bb = state.dem.bbox;     // {xmin,ymin,xmax,ymax} lon/lat
   if (bb.xmax < BRAZIL_BBOX.xmin || bb.xmin > BRAZIL_BBOX.xmax ||
-      bb.ymax < BRAZIL_BBOX.ymin || bb.ymin > BRAZIL_BBOX.ymax)
-    return fail("census.outside_brazil");
+      bb.ymax < BRAZIL_BBOX.ymin || bb.ymin > BRAZIL_BBOX.ymax) {
+    fail("census.outside_brazil");
+    return "no_census";
+  }
   if (state.censusInFlight) return;
+  const demRef = state.dem;
   state.censusInFlight = true;
   const btn = document.getElementById("ref-place-random");
   if (btn) btn.disabled = true;
@@ -606,7 +611,9 @@ async function placeCensusRefPoints(want) {
       setores.push({ parts, box: { minx, miny, maxx, maxy }, w });
       totalW += w;
     }
-    if (!setores.length || totalW <= 0) return fail("census.no_setores");
+    // Another terrain arrived meanwhile: these sectors are not its own.
+    if (state.dem !== demRef) return;
+    if (!setores.length || totalW <= 0) { fail("census.no_setores"); return "no_census"; }
 
     // 2. Population-weighted setor selection: 1-D Sobol → inverse CDF.
     const cdf = new Float64Array(setores.length);
@@ -663,8 +670,9 @@ async function placeCensusRefPoints(want) {
     status.textContent = skipped
       ? t("census.placed.skipped", placed, skipped)
       : t("census.placed", placed);
+    return "placed";
   } catch (err) {
-    fail("census.fetch_failed", err?.message || String(err));
+    if (state.dem === demRef) fail("census.fetch_failed", err?.message || String(err));
   } finally {
     state.censusInFlight = false;
     if (btn) btn.disabled = false;
