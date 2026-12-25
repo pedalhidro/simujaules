@@ -61,6 +61,9 @@ hashes.
   or cycleway column (amora's `build-viario.py` `VIARIO_COLUMNS`, published
   since 12/2026) — and a .gpkg is loaded whole with a note in 1B. Never put
   Overpass behind that refusal.
+  **Streets cover the whole terrain** (v113, asked for by the maintainer):
+  `streetsArea()` answers for both searches; never the map's window, except for
+  a terrain over `FGB_PULL_MAX_DEG2`, and then 1B says it is a part.
   **The cloud .fgb files are replaced under the same address** (v112), and the
   browser keeps their pieces for a day: `fgbStream` puts the file's ETag in the
   address (`fgbVersionedUrl`), or one read mixes two files. Read them through
@@ -713,7 +716,10 @@ hashes.
     `updateRunButtonState()` write what is missing (or the time estimate)
     under it. On the phone the button lives in the sheet head.
   - **Legend on the map** (`app/legend.js`, `#map-legend`): caption by result
-    kind, kJ at both ends of the bar, value of the last tap. Its kind comes
+    kind, kJ at both ends of the bar, value of the last tap.
+    With the passes alone it has words and no scale (`.no-scale`), and it stays
+    while there is a scenario to choose (`canSwitchScenario()`, v113): the
+    buttons must not vanish with the layer they switch. Its kind comes
     from `state.lastResultKind`, which `run.js` sets AFTER the field is
     drawn — so `syncMapLegend()` is called again right after setting it
     (raster and graph paths). A new result kind needs a caption there.
@@ -786,7 +792,7 @@ hashes.
       compared) and `segments` (the same, then 3C.c with 10 × 5 km, by its own
       button) run where the map is: `FLOW_MAX_DEG2` refuses larger views. Both
       are PAID paths. The streets are asked for the whole terrain
-      (`loadFgbNetwork(area)`), not for the view, which may have moved. Every
+      (`streetsArea()`), not for the view, which may have moved. Every
       step checks that its terrain and its flow (`flowGen`) are still the
       current ones. `placeCensusRefPoints()` answers "no_census" where nobody
       was counted; the flow then spreads the points by Sobol and 2B says so.

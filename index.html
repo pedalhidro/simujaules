@@ -1073,6 +1073,8 @@
     }
     .map-legend[hidden] { display: none; }
     .map-legend-cap { margin-bottom: 5px; }
+    /* The passes alone (or a scenario to choose and nothing drawn): words, no scale. */
+    .map-legend.no-scale :is(.map-legend-bar, .map-legend-ticks), .map-legend-cap:empty, .map-legend-edit[hidden] { display: none; }
     .map-legend-bar { height: 10px; border-radius: 3px; }
     .map-legend-ticks { display: flex; justify-content: space-between; margin-top: 3px; font-family: var(--font-mono); }
     .map-legend-read { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--border); font-family: var(--font-mono); }
@@ -1644,7 +1646,7 @@
              bytes da janela via HTTP Range — sem depender do servidor do OSM,
              e com bridge/tunnel/layer já em colunas. Usa o flatgeobuf 3.36.0
              que a amostragem censitária já carrega. -->
-        <button type="button" id="vec-fgb" data-i18n="net.fgb">Buscar as ruas desta área</button>
+        <button type="button" id="vec-fgb" data-i18n="net.fgb">Buscar as ruas deste terreno</button>
         <label class="check-row" data-i18n-title="net.skip_main_tip">
           <input type="checkbox" id="net-skip-main" />
           <span data-i18n="net.skip_main">Deixar de fora vias expressas e avenidas principais sem cicloinfra</span>

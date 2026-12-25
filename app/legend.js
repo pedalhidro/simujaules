@@ -9,9 +9,10 @@ import { fmtKJ, fmtNum, fmtPct, t } from "./i18n.js";
 import { layerOrder, map } from "./map.js";
 import { state } from "./state.js";
 import { latLngToPixel } from "./network-view.js";
-import { displayedEnergyField, displayedReach, readRangeInput } from "./render.js";
+import { graphModeActive } from "./graph-mode.js";
+import { displayedEnergyField, displayedPairChannel, displayedReach, readRangeInput } from "./render.js";
 import { reachPercent } from "../lib/reach.js";
-import { syncMapColors } from "./palette.js";
+import { syncMapColors, twoColours } from "./palette.js";
 
 const FIRST_RESULT_KEY = "simu-first-result";
 
@@ -36,11 +37,15 @@ function reachShown() {
   return !!state.reachOverlay && map.hasLayer(state.reachOverlay);
 }
 
+function passesShown() {
+  return (document.getElementById("passes-visible")?.checked ?? true) &&
+    ((state.passesOverlay && map.hasLayer(state.passesOverlay)) || (state.graphPassesLayer && map.hasLayer(state.graphPassesLayer)));
+}
+
 // The layers on the map that take their colours from 3C / 3D, the one the key
 // describes first: what palette.js offers to adjust.
 export function colourLayersShown() {
-  const passes = (document.getElementById("passes-visible")?.checked ?? true) &&
-    ((state.passesOverlay && map.hasLayer(state.passesOverlay)) || (state.graphPassesLayer && map.hasLayer(state.graphPassesLayer)));
+  const passes = passesShown();
   const out = [energyShown() && "energy", reachShown() && "reach"].filter(Boolean);
   if (keyField() === "reach") out.reverse();
   return passes ? [...out, "passes"] : out;
@@ -90,6 +95,13 @@ export function mapKey() {
   };
 }
 
+// With the passes alone on the map: they have no unit to put on a scale, so the
+// key says in words what the picture shows.
+function passesCaption() {
+  const pair = displayedPairChannel();
+  return t(pair ? "psrc." + pair.kind : twoColours() ? "legend.cap_passes_diff" : "legend.cap_passes");
+}
+
 // Called at the end of render.js's applyLayerControls() and
 // updateLegendTicks(): whenever a field is drawn, restyled, hidden or dropped.
 // Reads only the DOM and `state` (it can run before this module's own
@@ -107,27 +119,43 @@ export function syncMapLegend() {
     if (panelCap.dataset.i18n !== "legend.cap_" + kind) panelCap.dataset.i18n = "legend.cap_" + kind;
     if (panelCap.textContent !== cap) panelCap.textContent = cap;
   }
-  syncScenarioButtons();
+  const canSwitch = syncScenarioButtons();
   const key = mapKey();
   if (key?.field !== "energy") box.querySelector(".map-legend-tip")?.remove();
-  if (box.hidden !== !key) box.hidden = !key;
-  if (!key) return;
+  // The key stays while there is a scenario to choose, whatever is drawn: the
+  // choice must not vanish with the layer it switched off.
+  const show = !!key || passesShown() || canSwitch;
+  if (box.hidden !== !show) box.hidden = !show;
+  if (!show) return;
   const set = (id, txt) => { const el = document.getElementById(id); if (el && el.textContent !== txt) el.textContent = txt; };
-  set("map-legend-cap", key.cap);
-  set("map-legend-lo", key.lo);
-  set("map-legend-hi", key.hi);
+  box.classList.toggle("no-scale", !key);
+  document.getElementById("map-legend-edit").hidden = !colourLayersShown().length;
+  set("map-legend-cap", key ? key.cap : passesShown() ? passesCaption() : "");
+  set("map-legend-lo", key ? key.lo : "");
+  set("map-legend-hi", key ? key.hi : "");
   box.setAttribute("aria-label", t("legend.aria"));
 }
 
 // ---- Which scenario (after a comparison) --------------------------------------
 // The same choice as 3D's #energy-source, on the map: the buttons only set
-// that control, and are shown exactly when its row is.
+// that control. They are there after a comparison (on the grid or along the
+// exact street lines) while they change something: a layer that is switched on,
+// or the route. A trips channel of 3C is one field, whatever the scenario.
+function canSwitchScenario() {
+  const r = state.lastGraphResult && graphModeActive() ? state.lastGraphResult : state.lastResult;
+  if (!r || !(r.energyAlt || r.passesAlt)) return false;
+  const on = (id) => document.getElementById(id)?.checked ?? false;
+  return on("energy-visible") || on("reach-visible") || !!r.pathAlt?.length ||
+    (on("passes-visible") && !displayedPairChannel());
+}
 function syncScenarioButtons() {
   const row = document.getElementById("map-legend-src");
   const sel = document.getElementById("energy-source");
-  if (!row || !sel) return;
-  row.hidden = !(state.lastResult && (state.lastResult.energyAlt || state.lastResult.passesAlt));
+  if (!row || !sel) return false;
+  const can = canSwitchScenario();
+  row.hidden = !can;
   for (const b of row.children) b.setAttribute("aria-pressed", String(b.dataset.src === sel.value));
+  return can;
 }
 document.getElementById("map-legend-src")?.addEventListener("click", (e) => {
   const src = e.target.closest("button")?.dataset.src;

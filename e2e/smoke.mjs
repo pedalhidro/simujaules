@@ -1707,6 +1707,42 @@ async function openGroup(browser, port, F, label, opts = {}) {
 
 // Graph-mode computes write no #result-meta; they finish on the
 // "status.graph_done" line, "(grafo: N nós, M arestas)" / "(graph: …)".
+// With only the passes on the map after a comparison, the key keeps the choice
+// of scenario, with words in the place of the scale: each choice is another
+// picture, and none a computation. With nothing drawn there is no key.
+async function scenariosOfThePassesAlone(page) {
+  const c0 = await page.evaluate(() => window.__smoke.created);
+  await setChecked(page, "energy-visible", false);
+  await waitIdle(page);
+  const caps = {}, pictures = new Set();
+  for (const src of ["unconstrained", "difference", "constrained"]) {
+    if (!(await page.isVisible(`#map-legend-src [data-src="${src}"]`))) throw new Error("no streets / terrain switch on the map with only the passes on");
+    await page.click(`#map-legend-src [data-src="${src}"]`);
+    await waitIdle(page);
+    const s = await page.evaluate(() => {
+      const pane = window.__smokeMap.getPane("passesPane"), sees = (q) => !!document.querySelector(q)?.offsetParent || getComputedStyle(document.querySelector(q)).display !== "none";
+      return {
+        select: document.getElementById("energy-source").value, cap: document.getElementById("map-legend-cap").textContent,
+        scale: sees("#map-legend .map-legend-bar") || sees("#map-legend .map-legend-ticks"), edit: sees("#map-legend-edit"),
+        picture: [...pane.querySelectorAll("img")].map((i) => i.src).join() + [...pane.querySelectorAll("canvas")].map((c) => c.toDataURL()).join(),
+      };
+    });
+    if (s.select !== src || s.scale || !s.edit) throw new Error("the key with the passes alone: " + JSON.stringify({ src, ...s, picture: 0 }));
+    caps[src] = s.cap;
+    pictures.add(sha(s.picture));
+  }
+  if (pictures.size !== 3) throw new Error(`three scenarios, ${pictures.size} picture(s)`);
+  if (!/Laranja.*Azul/.test(caps.difference) || caps.constrained !== caps.unconstrained || !caps.constrained) throw new Error("captions: " + JSON.stringify(caps));
+  await setChecked(page, "passes-visible", false);
+  await waitIdle(page);
+  if (await page.isVisible("#map-legend")) throw new Error("a key with nothing on the map");
+  await setChecked(page, "passes-visible", true);
+  await setChecked(page, "energy-visible", true);
+  await waitIdle(page);
+  if ((await page.evaluate(() => window.__smoke.created)) !== c0) throw new Error("switching the scenario started a computation");
+  return caps;
+}
+
 async function runGraphCompute(page) {
   await waitIdle(page);
   const w0 = await page.evaluate(() => {
@@ -1979,8 +2015,12 @@ async function groupNet(browser, port, F) {
       if (JSON.stringify(back) !== JSON.stringify(auto)) throw new Error("the automatic ranges did not come back: " + JSON.stringify({ auto, back }));
       if ((await page.evaluate(() => window.__smoke.created)) !== c0) throw new Error("a colour range started a computation");
       await setValue(page, "energy-source", "constrained");
-      await setChecked(page, "vec-compare", false);
       return { ...run, auto, dimmer, oneScale };
+    });
+    await step("m.net-scenarios-of-the-passes-alone", async () => {
+      const caps = await scenariosOfThePassesAlone(page);
+      await setChecked(page, "vec-compare", false);
+      return caps;
     });
     // The same view through the colours panel on the map: one set of fields per
     // colour, and an end typed as 1e-7 stays written that way.
@@ -2117,6 +2157,16 @@ async function groupNet(browser, port, F) {
         await waitIdle(page);
         views[v] = (await mapDigest(page, { compact: true })).images;
       }
+      // A trips channel alone on the map is one field, whatever the scenario:
+      // the key names it and offers no choice that would change nothing.
+      await setChecked(page, "energy-visible", false);
+      await setValue(page, "passes-source", "latent");
+      await waitIdle(page);
+      const alone = [await page.isVisible("#map-legend-src"), (await uiText(page, ["map-legend-cap"]))["map-legend-cap"]];
+      if (alone[0] || !/demanda latente/.test(alone[1])) throw new Error("the key of a trips channel: " + JSON.stringify(alone));
+      await setChecked(page, "energy-visible", true);
+      await setValue(page, "passes-source", "all");
+      await waitIdle(page);
       const c1 = await page.evaluate(() => window.__smoke.created);
       if (c1 !== c0) throw new Error(`channel picker spawned ${c1 - c0} worker(s)`);
       const j = (v) => JSON.stringify(views[v]);
@@ -2374,9 +2424,14 @@ async function groupGraph(browser, port, F) {
       }
       await setValue(page, "passes-mean-window", "5");
       await setValue(page, "energy-source", "constrained");
+      return { ...run, image, lines, terrain };
+    });
+    await step("n.graph-scenarios-of-the-passes-alone", async () => {
+      const caps = await scenariosOfThePassesAlone(page);
       await setChecked(page, "vec-compare", false);
       await runGraphCompute(page);
-      return { ...run, image, lines, terrain };
+      if (await page.isVisible("#map-legend-src")) throw new Error("a choice of scenario without a comparison");
+      return caps;
     });
     // The colours panel serves the street-graph result too: it takes the
     // same palette, range and blend.
@@ -2735,8 +2790,8 @@ async function groupMask(browser, port, F) {
 
 // ---------------------------------------------------------------- s. Overpass street pull (canned response)
 async function groupOsm(browser, port, F) {
-  let answer = fx.overpassResponse();
-  const { ctx, page } = await openGroup(browser, port, F, "s.osm", { overpass: () => answer });
+  let answer = fx.overpassResponse(), asked = "";
+  const { ctx, page } = await openGroup(browser, port, F, "s.osm", { overpass: (q) => { asked = q; return answer; } });
   try {
     await step("s.osm-pull", async () => {
       const w0 = await page.evaluate(() => document.getElementById("vec-meta").textContent);
@@ -2811,7 +2866,7 @@ async function groupOsm(browser, port, F) {
       await page.evaluate((ways) => {
         window.__fgb = { columns: ["bridge", "tunnel", "layer"], read: 0 };
         window.flatgeobuf.deserialize = async function* (url, rect, onHeader) {
-          window.__fgb.url = url;
+          Object.assign(window.__fgb, { url, rect });
           onHeader?.({ columns: window.__fgb.columns.map((name) => ({ name })) });
           for (const w of ways) {
             window.__fgb.read++;
@@ -2856,6 +2911,49 @@ async function groupOsm(browser, port, F) {
       if (!plain.endsWith("/south-america-viario.fgb") || one !== `${plain}?v=0a1b17` || two !== `${plain}?v=2c3d18` || whole !== plain) throw new Error("addresses: " + JSON.stringify([plain, one, two, whole]));
       if (asked.length !== 3 || !asked.every((a) => a.url === plain && a.range === "bytes=0-0" && a.cache === "no-store")) throw new Error("the version must be asked for with one byte, never from the cache: " + JSON.stringify(asked));
       return { one, two };
+    });
+    // Both searches cover the whole terrain, wherever the map is. A terrain over
+    // the reader's limit gets the part in view, and 1B says so.
+    await step("s.streets-of-the-whole-terrain", async () => {
+      await setChecked(page, "net-skip-main", false);
+      answer = fx.overpassResponse();
+      const box = [DEM.lon0, DEM.lat0 - DEM.H * DEM.d, DEM.lon0 + DEM.W * DEM.d, DEM.lat0]; // west, south, east, north
+      const same = (got, wanted, what) => { if (got.length !== 4 || !got.every((v, i) => Math.abs(v - wanted[i]) < 2e-6)) throw new Error(`${what}: ${got}, not ${wanted}`); };
+      const look = (lat, lng, zoom) => page.evaluate((v) => window.__smokeMap.setView([v[0], v[1]], v[2], { animate: false }), [lat, lng, zoom]);
+      const back = await page.evaluate(() => { const m = window.__smokeMap, c = m.getCenter(); return [c.lat, c.lng, m.getZoom()]; });
+      const searched = async () => {
+        want(await get("vec-osm"), 6, 1, null);
+        const [s, w, n, e] = /\(([-\d.,]+)\);out geom/.exec(asked)[1].split(",").map(Number);
+        const r = want(await get("vec-fgb"), 6, 1, null);
+        return { osm: [w, s, e, n], fgb: await page.evaluate(() => { const r = window.__fgb.rect; return [r.minX, r.minY, r.maxX, r.maxY]; }), meta: r.meta };
+      };
+      for (const [what, lat, lng] of [["a corner in view", box[3], box[0]], ["the terrain out of view", box[3] + 5, box[0] + 5]]) {
+        await look(lat, lng, 17);
+        const r = await searched();
+        same(r.osm, box, what + ", Overpass");
+        same(r.fgb, box, what + ", cloud file");
+        if (/grande demais/.test(r.meta)) throw new Error("the whole terrain is said to be a part: " + r.meta);
+      }
+      // The same grid, 2,000 times as wide: 100 degrees or more.
+      const stretch = (k) => page.evaluate(async (k) => { const { state } = await import("./app/state.js"); state.dem.dx *= k; state.dem.dy *= k; }, k);
+      await look(box[3] - 0.01, box[0] + 0.01, 12);
+      await stretch(2000);
+      let part, none;
+      try {
+        const view = await page.evaluate(() => { const b = window.__smokeMap.getBounds(); return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]; });
+        part = await searched();
+        const inView = [Math.max(view[0], box[0]), view[1], view[2], Math.min(view[3], box[3])];
+        same(part.osm, inView, "part of a huge terrain, Overpass");
+        same(part.fgb, inView, "part of a huge terrain, cloud file");
+        if (!/só entraram as da parte que estava à vista/.test(part.meta)) throw new Error("a part passes for the whole: " + part.meta);
+        await look(box[3] + 5, box[0] - 5, 12);
+        none = (await get("vec-fgb")).error;
+        if (!/não está mostrando o terreno/.test(none || "")) throw new Error("nothing of a huge terrain in view: " + none);
+      } finally { await stretch(1 / 2000); }
+      await look(...back);
+      want(await get("vec-fgb"), 6, 1, null); // and the streets of the terrain as it is
+      await setChecked(page, "net-skip-main", true); // as the step before left it
+      return { box, meta: part.meta, none };
     });
     await step("s.file-main-roads-out", async () => {
       await loadNetwork(page, F.gpkgRoads);

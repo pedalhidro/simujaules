@@ -25,7 +25,7 @@ const PASSES = { "mc-gamma": "passes-gamma", "mc-window": "passes-mean-window", 
 // In the difference view the passes are two colours, each with its own range,
 // gamma and filter: 3C.a's controls (the streets) and 3C.b's, the same ids with
 // "-b" (the terrain). The blend is one for both.
-const twoColours = () => el("passes-dual-row").style.display !== "none" &&
+export const twoColours = () => el("passes-dual-row").style.display !== "none" &&
   (!!state.lastGraphResult || el("passes-blend").value !== "sum-data"); // the sum of the data is one field, one scale
 function controlOf(id) {
   const box = el("map-colors");
