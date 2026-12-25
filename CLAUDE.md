@@ -97,7 +97,8 @@ hashes.
   `dem-smoothing.js` (`smoothHeightsInPlace`), `water-raster.js` (the OSM
   water-mask rasterisers), `census-sampler.js` (Sobol/Halton + polygon
   helpers), `maxseg-coarsen.js`, `pool-merge.js` (the density pool's
-  slot-order merge), `pair-flow.js` (the pair-flow analysis: exclusion mask,
+  slot-order merge), `dual-scale.js` (the two ranges of the passes' difference
+  view), `pair-flow.js` (the pair-flow analysis: exclusion mask,
   shares, reach counts, network-vs-terrain gap — see PAIR FLOW below),
   `run-message.js` (the engine's run
   message — one builder for the app, MCP and census), `changelog.js` (the
@@ -714,6 +715,16 @@ hashes.
     inputs' placeholders at the END of a render. It replaces the key while
     open (`body.colors-open`); keep it short enough on a phone that the
     terrain stays in sight (e2e `v.phone-colours-over-the-map`).
+  - **Orange and blue weigh the same** (`lib/dual-scale.js`, v109, asked for by
+    the maintainer). In the difference view of the passes each colour has its
+    OWN automatic range: p10 … p90 of its scenario, then the maximum of the one
+    that would stand out goes up (to its p99 at the most) until the orange and
+    the blue left on the map weigh the same to the eye. So equal brightness is
+    not equal numbers: the help says so, and typing the same ends in 3C.a and
+    3C.b gives one scale. An end typed in 3C.a moves the terrain's in the same
+    proportion. Raster and street-graph painters both go through
+    `dualPassesFields()`; the balance assumes the painter's own ramp (colour ×
+    intensity, opacity = the sum of the two): change one, change the other.
   - **The eye** (`app/immersive.js`, `#eye-btn`, v108; as in cameratopo):
     `body.immersive` leaves only the map's panes and the eye in sight. The
     rule hides every child of `body` and `#app` but those, so a new floating
@@ -1001,6 +1012,7 @@ node test-app-shell.mjs                    # imports ≡ sw.js precache ≡ depl
 node test-changelog.mjs                    # CHANGELOG.md parser + newest entry ≡ sw.js VERSION
 node test-run-message.mjs                  # run-message builder ≡ keys the worker reads; every sender uses it
 node test-pool-merge.mjs                   # density-pool merge: every arrival order gives the same bits; reach count (lib/reach.js)
+node test-dual-scale.mjs                   # the passes' difference view: as much orange as blue on automatic
 node test-pair-flow.mjs                    # pair flow: lib/pair-flow.js + fields ≡ matrices on a compare run
 node census/test-census-sampler.mjs        # in-browser census sampler helpers (lib/census-sampler.js)
 node census/test-census-density.mjs        # census density harness end-to-end (needs npm install in census/)

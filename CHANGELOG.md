@@ -12,6 +12,33 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v109 — 2026-12-25
+
+> **Ruas e terreno com a mesma força.** Na vista *diferença*, o azul do terreno
+> livre encobria o laranja das ruas nas passagens. No automático, cada cor agora
+> tem a sua escala, ajustada para que as duas apareçam igualmente no mapa. Para
+> comparar os números numa escala só, digite o mesmo mín. e máx. na 3C.a e na
+> 3C.b.
+
+- Until v108 both colours shared one automatic range (p10 … p90 of the two
+  fields together). Over free terrain the routes gather in stronger corridors
+  and cover more cells, and the mean filter spreads a one-cell street thin, so
+  the blue won: in the São Paulo example, 9.7 times the orange (3.3 without the
+  mean filter, 94 with N = 15), weighed as the eye does. Now 1.0 in all three.
+- `lib/dual-scale.js`: each scenario starts from its own p10 … p90; the one that
+  would stand out has its maximum raised, to its p99 at the most, until the
+  orange and the blue left on the map (what both share is white) weigh the same.
+  The specks the mean filter's running sums leave no longer count as cells.
+- A min or max typed in 3C.a changes the terrain's in the same proportion; one
+  typed in 3C.b is used as it is. The empty fields of 3C.b show the terrain's
+  values in every mode (before, only on street-graph results).
+- Street-graph results drawn as lines (mean filter off) use the same ranges, and
+  the terrain under them no longer has a floor of 30 % opacity, which turned the
+  whole map blue.
+- The "sum of the data" blend and the single-scenario views are as before.
+- Tests: `test-dual-scale.mjs`, `m.net-difference-commensurate`,
+  `n.graph-difference-commensurate`.
+
 ## v108 — 2026-12-25
 
 > **O olho: só o mapa.** Um botão com um olho, no canto do mapa, esconde todos
