@@ -3,7 +3,7 @@
 // terrains — a link that reopens the same computation.
 // Display only: the image is composed from what is already drawn, and a link
 // re-runs the engine on open; no second "estimated" number exists anywhere.
-import "./legend.js"; // evaluation order — see ../app.js
+import "./palette.js"; // evaluation order — see ../app.js
 import { t } from "./i18n.js";
 import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";

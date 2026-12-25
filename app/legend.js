@@ -11,6 +11,7 @@ import { state } from "./state.js";
 import { latLngToPixel } from "./network-view.js";
 import { displayedEnergyField, displayedReach, readRangeInput } from "./render.js";
 import { reachPercent } from "../lib/reach.js";
+import { syncMapColors } from "./palette.js";
 
 const FIRST_RESULT_KEY = "simu-first-result";
 
@@ -33,6 +34,16 @@ function energyShown() {
 // something to show (render.js applyReachOverlay).
 function reachShown() {
   return !!state.reachOverlay && map.hasLayer(state.reachOverlay);
+}
+
+// The layers on the map that take their colours from 3C / 3D, the one the key
+// describes first: what palette.js offers to adjust.
+export function colourLayersShown() {
+  const passes = (document.getElementById("passes-visible")?.checked ?? true) &&
+    ((state.passesOverlay && map.hasLayer(state.passesOverlay)) || (state.graphPassesLayer && map.hasLayer(state.graphPassesLayer)));
+  const out = [energyShown() && "energy", reachShown() && "reach"].filter(Boolean);
+  if (keyField() === "reach") out.reverse();
+  return passes ? [...out, "passes"] : out;
 }
 
 // Which colour field the key and the readout describe: with both on the map,
@@ -86,6 +97,7 @@ export function mapKey() {
 export function syncMapLegend() {
   const box = document.getElementById("map-legend");
   if (!box) return;
+  queueMicrotask(syncMapColors); // once the drawing that called this is done
   // The legend in the panel (3D) is where the ENERGY range is set: its
   // caption always follows the energy field.
   const kind = legendKind();

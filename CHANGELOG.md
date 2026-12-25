@@ -12,6 +12,25 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v107 — 2026-12-25
+
+> **As cores, à mão no mapa.** A legenda ganhou o botão *Ajustar cores*, e a
+> lista de camadas, um botão *cores* em cada camada do resultado. Os dois abrem
+> um painel sobre o mapa com o que muda cada uma: paleta e faixa da energia e
+> do alcance; faixa, gama, média e mistura das passagens. A mudança aparece na
+> hora, sem *Aplicar*.
+
+- New module `app/palette.js` (`#map-colors`), between `legend` and `share`.
+  Its fields are stand-ins for the controls of 3C and 3D, which stay where they
+  were and keep persisting, exporting and importing as before.
+- One tab per layer drawn on the map; "auto" clears the range of the tab in
+  view only. Works on street-graph results too.
+- Energy and reach still share one palette, and the panel says so; the passes
+  have none of their own.
+- While open it takes the key's place; on a phone the public credits bar steps
+  aside too, so the result stays in sight.
+- The key on the map now follows a language switch at once.
+
 ## v106 — 2026-12-25
 
 > **O alcance preenche o mapa e usa todas as cores.** Num cálculo pelas ruas,

@@ -18,7 +18,7 @@ hashes.
 
 - `app.js` + `app/` — all UI. Until v82 `app.js` was ONE 13,000-line module;
   it is now only the entry (a module map + imports) and the code lives in
-  34 modules under `app/`, one per concern, in the original order: `i18n`
+  35 modules under `app/`, one per concern, in the original order: `i18n`
   (PT/EN `STRINGS` table + `t()`), `panel` (parameter persistence,
   `readCost`, config I/O), `boot` (worker URLs + the DOMContentLoaded
   wiring), `map`, `state`, `compute-source`, `dom` (shared DOM handles),
@@ -702,6 +702,18 @@ hashes.
     from `state.lastResultKind`, which `run.js` sets AFTER the field is
     drawn — so `syncMapLegend()` is called again right after setting it
     (raster and graph paths). A new result kind needs a caption there.
+  - **Colours over the map** (`app/palette.js`, `#map-colors`, v107): opened
+    by the key's "Ajustar cores" and by "cores" on the rows of the layers
+    dialog (`[data-colors]`, shown only while that layer is drawn —
+    `colourLayersShown()` in `legend.js`). It holds NO setting: each field
+    writes to the real control of 3C / 3D (`put()` fires its events, so
+    persistence, bundle and config see it) and redraws at once
+    (`rerenderCachedResult` + `clearStyleDirty`), where 3C / 3D wait for
+    Aplicar. `syncMapColors()` runs in a microtask after every
+    `syncMapLegend()`, because the automatic ends are written to the real
+    inputs' placeholders at the END of a render. It replaces the key while
+    open (`body.colors-open`); keep it short enough on a phone that the
+    terrain stays in sight (e2e `v.phone-colours-over-the-map`).
   - **Palette.** Default `DEFAULT_COLORMAP = "CET_L8"` (dark → light; the
     old `cmo_phase` is cyclic, the same hue at both ends). A stored choice
     wins. Tests that need "a non-default palette" must not use `CET_L8`.

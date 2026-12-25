@@ -142,7 +142,7 @@ export function rebuildColormapOptions(sel) {
 // ends are the same ochre — and stays the RELIEF's palette (render.js) and one
 // pick away here. A returning visitor who chose a palette keeps it (panel.js).
 export const DEFAULT_COLORMAP = "CET_L8";
-const SUGGESTED_COLORMAPS = ["CET_L8", "CET_L20", "CET_L4", "CET_L17", "CET_CBL2", "CET_R2", "cmo_phase"];
+export const SUGGESTED_COLORMAPS = ["CET_L8", "CET_L20", "CET_L4", "CET_L17", "CET_CBL2", "CET_R2", "cmo_phase"];
 export let activeColormap = DEFAULT_COLORMAP;
 export function setActiveColormap(name) { activeColormap = name; }
 
@@ -193,7 +193,7 @@ export function colormap(t) {
 }
 
 // Build a CSS linear-gradient string for the swatch.
-function colormapToCss(name) {
+export function colormapToCss(name) {
   const anchors = COLORMAPS[name];
   const stops = anchors.map((rgb, i) => {
     const pct = ((i / (anchors.length - 1)) * 100).toFixed(1);

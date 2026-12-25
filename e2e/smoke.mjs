@@ -1078,6 +1078,110 @@ async function groupCore(browser, port, F) {
         await waitIdle(page);
         return { hist: counted.wasm.hist, enginesAgree: true, reachSha: counted.wasm.sha, keyEnergy, keyReach, read, rowName, overlay: img, range, bundleRoundTrip: true };
       });
+      // The colours panel over the map (app/palette.js): one tab per layer
+      // shown, every change drawn at once and written to the control of 3C / 3D
+      // it stands for, never a compute.
+      await step("g.colours-over-the-map", async () => {
+        const image = async (pane) => (await mapDigest(page, { compact: true })).images.find((i) => i.pane === pane)?.srcSha || null;
+        const ui = () => page.evaluate(() => ({
+          open: !document.getElementById("map-colors").hidden, keyShown: document.getElementById("map-legend").offsetParent !== null || getComputedStyle(document.getElementById("map-legend")).display !== "none",
+          tabs: [...document.querySelectorAll("#mc-tabs button:not([hidden])")].map((b) => b.dataset.layer + (b.getAttribute("aria-pressed") === "true" ? "*" : "")).join(" "),
+          chip: document.querySelector('#mc-chips [aria-pressed="true"]')?.dataset.palette || null,
+          palette: document.getElementById("mc-palettes").offsetParent !== null, passes: document.getElementById("mc-passes").offsetParent !== null,
+          min: document.getElementById("mc-min").value, max: document.getElementById("mc-max").value,
+          dirty: document.getElementById("refresh-style").dataset.dirty || "",
+        }));
+        const real = (id) => page.evaluate((id) => document.getElementById(id).value, id);
+        const expect = (got, want, what) => { if (got !== want) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`); };
+        // What a change does: the new picture, without "Aplicar".
+        const redrawn = async (pane, change, what) => {
+          const was = await image(pane);
+          await change();
+          await page.waitForTimeout(100);
+          await waitIdle(page);
+          const now = await image(pane);
+          if (!now || now === was) throw new Error(what + " did not redraw the layer");
+          return now;
+        };
+        const created = await page.evaluate(() => window.__smoke.created);
+        const auto = { energy: await image("energyPane"), passes: await image("passesPane"), palette: await real("colormap") };
+
+        await page.click("#map-legend-edit");
+        let s = await ui();
+        expect(s.open && !s.keyShown, true, "the panel in the key's place");
+        expect(s.tabs, "energy* passes", "tabs");
+        expect(s.chip, auto.palette, "marked palette");
+
+        await redrawn("energyPane", () => page.click('#mc-chips [data-palette="CET_L20"]'), "a palette");
+        expect(await real("colormap"), "CET_L20", "3D's palette");
+        expect((await ui()).chip, "CET_L20", "marked palette");
+        expect(await page.evaluate(() => localStorage.getItem("simu-colormap-chosen")), "1", "the choice remembered");
+        // One the short list does not have: from the full one, behind "…".
+        expect(await page.isVisible("#mc-palette"), false, "the full list at first");
+        await page.click("#mc-more");
+        await redrawn("energyPane", () => page.selectOption("#mc-palette", "CET_L1"), "a palette of the full list");
+        s = await ui();
+        expect(s.chip, null, "marked palette outside the short list");
+        await redrawn("energyPane", () => page.click(`#mc-chips [data-palette="${auto.palette}"]`), "the default palette");
+        expect(await image("energyPane"), auto.energy, "the picture, back to the default palette");
+
+        await redrawn("energyPane", async () => { await page.fill("#mc-max", "3"); await page.press("#mc-max", "Enter"); }, "a typed maximum");
+        expect(await real("vmax"), "3", "3D's maximum");
+        s = await ui();
+        expect(s.dirty, "", "nothing left for Aplicar");
+
+        // Each layer's own fields; "auto" clears the range of the tab in view only.
+        await page.click('#mc-tabs [data-layer="passes"]');
+        s = await ui();
+        expect(s.tabs, "energy passes*", "tabs");
+        expect(s.palette || !s.passes, false, "the passes' own fields");
+        expect(s.max, "", "the passes' maximum");
+        await redrawn("passesPane", async () => { await page.fill("#mc-gamma", "0.5"); await page.press("#mc-gamma", "Enter"); }, "gamma");
+        expect(await real("passes-gamma"), "0.5", "3C's gamma");
+        await page.fill("#mc-gamma", "1"); await page.press("#mc-gamma", "Enter");
+        await page.waitForTimeout(100);
+        await waitIdle(page);
+        expect(await image("passesPane"), auto.passes, "the passes, back to gamma 1");
+        await page.selectOption("#mc-blend", "normal");
+        await page.waitForTimeout(100);
+        await waitIdle(page);
+        expect(await real("passes-blend"), "normal", "3C's blend");
+        await page.selectOption("#mc-blend", "plus-lighter");
+        await page.waitForTimeout(100);
+        await waitIdle(page);
+        expect(await page.isDisabled("#mc-auto"), true, "auto with nothing to clear");
+        await page.click('#mc-tabs [data-layer="energy"]');
+        await redrawn("energyPane", () => page.click("#mc-auto"), "auto");
+        expect(await image("energyPane"), auto.energy, "the picture, back to the automatic range");
+
+        // The layers dialog has the same panel, on each layer that is drawn.
+        await clickId(page, "layer-ctrl-btn");
+        expect((await ui()).open, false, "the panel with the layers dialog open");
+        const inDialog = () => page.evaluate(() => [...document.querySelectorAll("#layer-order-list [data-colors]:not([hidden])")].map((b) => b.dataset.colors).join(" "));
+        expect(await inDialog(), "passes energy", "layers with colours to adjust");
+        await setChecked(page, "reach-visible", true);
+        await waitIdle(page);
+        expect(await inDialog(), "passes reach energy", "layers with colours to adjust");
+        await page.click('#layer-order-list [data-colors="reach"]');
+        s = await ui();
+        expect(s.tabs, "energy reach* passes", "tabs with the reach on");
+        await redrawn("reachPane", async () => { await page.fill("#mc-max", "40"); await page.press("#mc-max", "Enter"); }, "the reach maximum");
+        expect(await real("reach-max"), "40", "3D's reach maximum");
+        await clickId(page, "lang-tag");
+        const en = await page.evaluate(() => [document.querySelector('#mc-tabs [data-layer="reach"]').textContent, document.querySelector("#mc-chips button").title, document.getElementById("map-legend-cap").textContent]);
+        await clickId(page, "lang-tag");
+        if (en[0] !== "Reach" || !/Blue/.test(en[1]) || /pontos/.test(en[2])) throw new Error("not in English after the language switch: " + JSON.stringify(en));
+        await page.click("#mc-auto");
+        await setChecked(page, "reach-visible", false); // its tab goes with it
+        await waitIdle(page);
+        expect((await ui()).tabs, "energy* passes", "tabs without the reach");
+        await page.keyboard.press("Escape");
+        s = await ui();
+        expect(!s.open && s.keyShown, true, "Escape brings the key back");
+        expect(await page.evaluate(() => window.__smoke.created), created, "workers started by the colours");
+        expect(await image("energyPane"), auto.energy, "the picture in the end");
+        return { ok: true, en };
+      });
       for (const [nDirs, wasm] of [["16", true], ["16", false], ["8", true], ["8", false]]) {
         await step(`g.density-ndirs${nDirs}-wasm-${wasm ? "on" : "off"}`, async () => {
           await setValue(page, "n-dirs", nDirs);
@@ -2043,6 +2147,31 @@ async function groupGraph(browser, port, F) {
       for (const rc of NET_REFS) await clickCell(page, rc);
       return { refs: (await uiText(page, ["ref-display"]))["ref-display"], ...(await g("n-density")) };
     });
+    // The colours panel serves the street-graph result too: it takes the
+    // same palette, range and blend.
+    await step("n.graph-colours-over-the-map", async () => {
+      await clickId(page, "layer-ctrl-btn");
+      const offered = await page.evaluate(() => [...document.querySelectorAll("#layer-order-list [data-colors]:not([hidden])")].map((b) => b.dataset.colors).join(" "));
+      if (!/passes/.test(offered)) throw new Error("no colours to adjust on a street-graph result: " + offered);
+      const before = JSON.stringify((await mapDigest(page)).images);
+      await page.click('#layer-order-list [data-colors="passes"]');
+      const pane = () => page.evaluate(() => {
+        const pane = window.__smokeMap.getPane("passesPane"), img = pane.querySelector("img"); // an image while the mean filter is on, else vectors
+        return getComputedStyle(img || pane).mixBlendMode;
+      });
+      const was = await pane();
+      await page.selectOption("#mc-blend", "screen");
+      await page.waitForTimeout(100);
+      await waitIdle(page);
+      const now = await pane();
+      if (now !== "screen" || was === "screen") throw new Error(`the blend did not reach the passes of the street graph: ${was} -> ${now}`);
+      await page.selectOption("#mc-blend", "plus-lighter");
+      await page.waitForTimeout(100);
+      await waitIdle(page);
+      await page.keyboard.press("Escape");
+      if (JSON.stringify((await mapDigest(page)).images) !== before) throw new Error("the picture did not come back");
+      return { offered };
+    });
     // Pair flow and the segment search are raster-engine features. In graph
     // mode the app must say so (v88) — a note under the pair-flow option, and
     // a segment-search message that names graph mode — never run a search on
@@ -2858,6 +2987,39 @@ async function groupPhone(browser, port, F) {
         if (r.covered.length) throw new Error("scenario buttons under something else: " + r.covered.join(", "));
         if (!r.above) throw new Error("the terrain runs under the credits bar");
         return { ariquemesOff: r.ariquemesOff };
+      });
+      // The colours panel on the phone: whole, reachable by a finger, with most
+      // of the result in sight above it.
+      await step("v.phone-colours-over-the-map", async () => {
+        const out = {};
+        for (const bar of [true, false]) {
+          if (!bar) {
+            await page.evaluate(() => { document.querySelector(".creditos-bar").style.display = "none"; document.body.classList.remove("credits-bar-on"); });
+          }
+          await page.tap("#map-legend-edit");
+          for (const layer of ["energy", "passes"]) {
+            await page.tap(`#mc-tabs [data-layer="${layer}"]`);
+            const r = await page.evaluate(async () => {
+              const { state } = await import("./app/state.js");
+              const box = document.getElementById("map-colors"), q = box.getBoundingClientRect(), b = state.demRect.getBounds();
+              const at = (lat, lng) => window.__smokeMap.latLngToContainerPoint([lat, lng]);
+              const top = at(b.getNorth(), b.getWest()).y, bottom = at(b.getSouth(), b.getWest()).y;
+              return {
+                seen: Math.min(1, (q.top - top) / (bottom - top)), scrolls: box.scrollHeight > box.clientHeight + 1,
+                blocked: [...box.querySelectorAll("button, input, select")].filter((e) => e.offsetParent && !e.disabled).filter((e) => {
+                  const p = e.getBoundingClientRect(), hit = document.elementFromPoint(p.left + p.width / 2, p.top + p.height / 2);
+                  return !(hit === e || e.contains(hit));
+                }).map((e) => e.id || e.textContent.trim()),
+              };
+            });
+            if (r.blocked.length || r.scrolls) throw new Error(`${layer}, credits bar ${bar}: ` + JSON.stringify(r));
+            if (r.seen < 0.9) throw new Error(`${layer}, credits bar ${bar}: only ${Math.round(100 * r.seen)}% of the terrain in sight`);
+            out[`${layer}${bar ? "-bar" : ""}`] = Math.round(100 * r.seen);
+          }
+          await page.tap("#mc-close");
+          if (!(await page.isVisible("#map-legend"))) throw new Error("the key did not come back");
+        }
+        return out;
       });
     } finally {
       await ctx.close();
