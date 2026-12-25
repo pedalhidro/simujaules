@@ -30,7 +30,7 @@
 // lingering until manual reload.
 // The per-version history lives in CHANGELOG.md only (its newest heading
 // must equal VERSION — test-changelog.mjs checks it).
-const VERSION  = "v107";
+const VERSION  = "v108";
 const PRECACHE = `simu-precache-${VERSION}`;
 const RUNTIME  = `simu-runtime-${VERSION}`;
 
@@ -142,6 +142,7 @@ const PRECACHE_URLS = [
   "./app/guide.js",
   "./app/legend.js",
   "./app/palette.js",
+  "./app/immersive.js",
   "./app/share.js",
   "./app/attention.js",
   "./app/touch.js",

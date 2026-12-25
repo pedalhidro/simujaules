@@ -18,7 +18,7 @@ hashes.
 
 - `app.js` + `app/` — all UI. Until v82 `app.js` was ONE 13,000-line module;
   it is now only the entry (a module map + imports) and the code lives in
-  35 modules under `app/`, one per concern, in the original order: `i18n`
+  36 modules under `app/`, one per concern, in the original order: `i18n`
   (PT/EN `STRINGS` table + `t()`), `panel` (parameter persistence,
   `readCost`, config I/O), `boot` (worker URLs + the DOMContentLoaded
   wiring), `map`, `state`, `compute-source`, `dom` (shared DOM handles),
@@ -714,6 +714,14 @@ hashes.
     inputs' placeholders at the END of a render. It replaces the key while
     open (`body.colors-open`); keep it short enough on a phone that the
     terrain stays in sight (e2e `v.phone-colours-over-the-map`).
+  - **The eye** (`app/immersive.js`, `#eye-btn`, v108; as in cameratopo):
+    `body.immersive` leaves only the map's panes and the eye in sight. The
+    rule hides every child of `body` and `#app` but those, so a new floating
+    element needs nothing. Hidden, not closed: all of it comes back as it was.
+    The eye must not move when pressed. Taps on the map change nothing while
+    it is on — a new map-tap handler that changes anything starts with
+    `if (isImmersive()) return;`. The key and the layers dialog must not cover
+    the map's four buttons (the dialog may, on an upright phone).
   - **Palette.** Default `DEFAULT_COLORMAP = "CET_L8"` (dark → light; the
     old `cmo_phase` is cyclic, the same hue at both ends). A stored choice
     wins. Tests that need "a non-default palette" must not use `CET_L8`.

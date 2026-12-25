@@ -12,6 +12,27 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v108 — 2026-12-25
+
+> **O olho: só o mapa.** Um botão com um olho, no canto do mapa, esconde todos
+> os controles, como na cameratopo. Toque de novo (ou *Esc*) e tudo volta como
+> estava. Enquanto os controles estão escondidos, tocar no mapa não muda os
+> pontos.
+
+- New module `app/immersive.js` (`#eye-btn`, `body.immersive`), between
+  `palette` and `share`. The stylesheet hides everything but the map's own
+  panes and the eye, so whatever was open comes back as it was; the eye does
+  not move and turns into the inverse of what is under it
+  (`mix-blend-mode: difference`), as in cameratopo.
+- Beside the sidebar the map takes its column too.
+- With it on, points cannot be added, moved or dragged, popups do not open,
+  and an armed drawing is cancelled (`cancelDraw()`, taken out of the Esc
+  listener in `app/draw.js`). A computation under way goes on.
+- Room for the fourth button: the layers dialog opens lower; on a phone held
+  sideways it and the key sit beside the buttons, and so does the key on an
+  upright phone with the sheet half open or a short screen.
+- Browser tests: `g.eye-only-the-map`, `v.phone-eye-only-the-map`.
+
 ## v107 — 2026-12-25
 
 > **As cores, à mão no mapa.** A legenda ganhou o botão *Ajustar cores*, e a

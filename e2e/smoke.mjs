@@ -401,6 +401,37 @@ async function clickCell(page, [r, c]) {
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
 }
 
+// The eye: what is on the screen, seen by asking what is under a fine grid of
+// points: with it on, nothing but the map's own panes and the eye.
+async function eyeState(page) {
+  return page.evaluate(async () => {
+    const map = document.getElementById("map"), eye = document.getElementById("eye-btn"), others = new Set();
+    for (let y = 4; y < innerHeight; y += 12) for (let x = 4; x < innerWidth; x += 12) {
+      const e = document.elementFromPoint(x, y);
+      if (e !== eye && !(map.contains(e) && !e.closest(".leaflet-control-container"))) others.add(e?.id || e?.getAttribute("class") || String(e?.tagName));
+    }
+    const { state } = await import("./app/state.js");
+    const box = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round).join(","); };
+    const at = window.__smokeMap.latLngToContainerPoint(state.demRect.getBounds().getCenter());
+    return {
+      on: document.body.classList.contains("immersive"), pressed: eye.getAttribute("aria-pressed"), others: [...others].sort(),
+      eye: box(eye), map: box(map), panel: box(document.getElementById("panel")), terrainAt: [at.x, at.y],
+      points: JSON.stringify([state.src, state.dst, state.refPoints.map((p) => [p.row, p.col])]), window: `0,0,${innerWidth},${innerHeight}`,
+    };
+  });
+}
+function checkEye(before, on, after) {
+  if (!before.others.length) throw new Error("no controls to hide: the check sees nothing");
+  if (!on.on || on.pressed !== "true" || on.others.length) throw new Error("still in sight: " + on.others.join(", "));
+  if (on.map !== on.window) throw new Error(`the map is ${on.map}, the window ${on.window}`);
+  if (on.eye !== before.eye) throw new Error(`the eye moved: ${before.eye} -> ${on.eye}`);
+  if (on.points !== before.points) throw new Error("a tap changed the points");
+  const same = (k) => k === "terrainAt" // Leaflet rounds the view it puts back to a whole pixel
+    ? before[k].every((v, i) => Math.abs(v - after[k][i]) <= 1) : JSON.stringify(after[k]) === JSON.stringify(before[k]);
+  const changed = Object.keys(before).filter((k) => !same(k));
+  if (changed.length) throw new Error("not back as it was: " + changed.map((k) => `${k} ${JSON.stringify(before[k])} -> ${JSON.stringify(after[k])}`).join("; "));
+}
+
 // Digest of everything on the Leaflet map (overlay images + vectors + markers),
 // hashed in the page. Sorted so creation order of unrelated layers can't matter.
 // compact: vectors collapsed to {count, sha} (graph mode draws one polyline
@@ -1181,6 +1212,29 @@ async function groupCore(browser, port, F) {
         expect(await page.evaluate(() => window.__smoke.created), created, "workers started by the colours");
         expect(await image("energyPane"), auto.energy, "the picture in the end");
         return { ok: true, en };
+      });
+      // The eye: only the map in sight, and back as it was — the colours panel
+      // open and the picture included.
+      await step("g.eye-only-the-map", async () => {
+        const picture = async () => (await mapDigest(page, { compact: true })).images.map((i) => i.pane + i.srcSha).join();
+        await clickId(page, "map-legend-edit");
+        const created = await page.evaluate(() => window.__smoke.created), before = await eyeState(page), drawn = await picture();
+        await clickId(page, "draw-barrier"); // an armed drawing does not survive it: the next tap would draw
+        await page.click("#eye-btn");
+        await page.waitForTimeout(400);
+        await page.mouse.click(300, 420);
+        await page.waitForTimeout(200);
+        const on = await eyeState(page);
+        const armed = await page.evaluate(async () => (await import("./app/draw.js")).drawMode);
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(400);
+        checkEye(before, on, await eyeState(page));
+        if (armed) throw new Error("the drawing is still armed: " + armed);
+        if (await page.evaluate(() => document.getElementById("map-colors").hidden)) throw new Error("Escape closed the colours too");
+        if ((await picture()) !== drawn) throw new Error("the picture changed");
+        if ((await page.evaluate(() => window.__smoke.created)) !== created) throw new Error("the eye started a worker");
+        await page.click("#mc-close");
+        return { hidden: before.others.length };
       });
       for (const [nDirs, wasm] of [["16", true], ["16", false], ["8", true], ["8", false]]) {
         await step(`g.density-ndirs${nDirs}-wasm-${wasm ? "on" : "off"}`, async () => {
@@ -3020,6 +3074,33 @@ async function groupPhone(browser, port, F) {
           if (!(await page.isVisible("#map-legend"))) throw new Error("the key did not come back");
         }
         return out;
+      });
+      await step("v.phone-eye-only-the-map", async () => {
+        const before = await eyeState(page);
+        await page.tap("#eye-btn");
+        await page.waitForTimeout(400);
+        await page.touchscreen.tap(150, 200);
+        await page.waitForTimeout(200);
+        const on = await eyeState(page);
+        await page.tap("#eye-btn");
+        await page.waitForTimeout(400);
+        checkEye(before, on, await eyeState(page));
+        // The key and the map's buttons: side by side, whatever the sheet does.
+        const met = [];
+        for (const [stop, size] of [["close", [393, 659]], ["open", [393, 659]], ["close", [375, 548]], ["open", [375, 548]]]) {
+          await page.setViewportSize({ width: size[0], height: size[1] });
+          met.push(...await page.evaluate(async (stop) => {
+            window.__simuDrawer[stop]();
+            await new Promise((r) => setTimeout(r, 400));
+            const k = document.getElementById("map-legend").getBoundingClientRect();
+            return ["locate-btn", "layer-ctrl-btn", "eye-btn", "geo-search-btn", "ref-history-bar"].filter((id) => {
+              const b = document.getElementById(id).getBoundingClientRect();
+              return k.width && b.width && k.left < b.right && b.left < k.right && k.top < b.bottom && b.top < k.bottom;
+            }).map((id) => `${id} (${innerHeight} px, ${stop})`);
+          }, stop));
+        }
+        if (met.length) throw new Error("the key covers " + met.join(", "));
+        return { hidden: before.others.length };
       });
     } finally {
       await ctx.close();

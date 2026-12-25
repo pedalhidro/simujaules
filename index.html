@@ -349,10 +349,21 @@
     #layer-ctrl-open.active { color: var(--accent-2); border-color: var(--accent-2); box-shadow: inset 0 0 0 1px var(--accent-2); }
     /* Hamburger highlighted while the sidebar is visible (desktop: not collapsed). */
     .drawer-toggle.active { color: #0d0f12; background: var(--accent-2); border-color: var(--accent-2); }
+    /* The eye (app/immersive.js), under them: only the map in sight. It must not
+       move when pressed, and turns into the inverse of what is under it. */
+    .layer-ctrl-button.eye-button { top: calc(152px + var(--sat)); }
+    body.immersive > :not(#app):not(#eye-btn), body.immersive #app > :not(#map),
+    body.immersive .leaflet-control-container, body.immersive .leaflet-tooltip-pane { visibility: hidden !important; }
+    body.immersive .eye-button { background: transparent; border-color: transparent; box-shadow: none; color: #fff; mix-blend-mode: difference; }
+    body.immersive .leaflet-pane canvas, body.immersive .leaflet-pane .leaflet-interactive { pointer-events: none !important; } /* nothing to open or drag */
+    /* The sidebar's column goes to the map; the panel stays laid out, unseen, so
+       it comes back as it was. (:where — the phone's sheet rule wins.) */
+    body.immersive #app { grid-template-columns: 1fr; }
+    :where(body.immersive) #panel { position: fixed; top: 0; bottom: 0; left: 0; width: var(--sidebar-w); }
     /* SVG and its children must not intercept clicks — without this,
        Safari/iOS sometimes routes the click to the inner <circle> or
        <line> instead of bubbling up to the <button>. */
-    .locate-button svg, .locate-button svg * { display: block; pointer-events: none; }
+    .locate-button svg, .locate-button svg *, .eye-button svg, .eye-button svg * { display: block; pointer-events: none; }
 
     /* Busca de endereços (🔍, mesma implementação da amora, reduzida a
        "voar até o lugar"). O botão nasce escondido no <body> e é estacionado
@@ -792,16 +803,16 @@
        interactive while it's open. pointer-events:none on the container (auto
        on the panel) lets clicks pass through everywhere except the panel. */
     #layer-order-modal {
-      /* Opens BELOW the layer-control button (top-right stack ends at ~144px),
-         so it doesn't cover the button that opens it. */
-      inset: auto; top: 152px; right: 8px; left: auto; bottom: auto;
+      /* Opens BELOW the buttons (the top-right stack ends at ~196px), so it
+         covers none of them. */
+      inset: auto; top: 204px; right: 8px; left: auto; bottom: auto;
       background: transparent; padding: 0; display: none; pointer-events: none;
     }
     #layer-order-modal.active { display: block; }
     #layer-order-modal > .modal {
       pointer-events: auto;
       width: min(calc(var(--layer-modal-cols, 1) * 320px), calc(100vw - 16px));
-      max-height: calc(100vh - 164px); padding: 14px 16px; margin: 0;
+      max-height: calc(100vh - 216px); padding: 14px 16px; margin: 0;
       overflow-x: hidden; /* scroll VERTICALLY only — never sideways */
     }
     /* Same idea as the sidebar: widen via the left-edge resizer to flow content
@@ -1250,6 +1261,7 @@
       /* Top-right stack without the hamburger: locate (8) / layers (56). */
       .locate-button { bottom: auto; }
       .layer-ctrl-button { top: calc(58px + var(--sat)); bottom: auto; }
+      .layer-ctrl-button.eye-button { top: calc(108px + var(--sat)); }
       #layer-order-modal { top: calc(108px + var(--sat)); }
       #layer-order-modal > .modal { max-height: calc(100vh - 120px - var(--sat)); max-height: calc(100dvh - 120px - var(--sat)); }
       /* Compute feedback pill: TOP centre (the sheet owns the bottom edge),
@@ -1295,6 +1307,8 @@
       }
       body.sheet-full .map-legend, body.sheet-full .welcome-card, body.sheet-full .map-colors { display: none; }
       body:has(#panel.sheet-half) .map-legend-tip { display: none; } /* half the map is left: the key alone fits */
+      body:has(#panel.sheet-half) .map-legend { right: 60px; } /* it reaches up to the map's buttons: beside them, not under */
+      @media (max-height: 600px) { .map-legend { right: 60px; } }
 
       /* ---- Public credits on the phone -------------------------------------
          The alert bar sits just above the sheet (--sheet-h is the sheet's
@@ -1395,10 +1409,14 @@
       .leaflet-touch .leaflet-control-zoom { display: none; }
       .drawer-toggle { top: calc(58px + var(--sat)); }
       .layer-ctrl-button { top: calc(108px + var(--sat)); }
+      .layer-ctrl-button.eye-button { top: calc(158px + var(--sat)); }
       /* Between the map's own two columns of buttons. */
       body #status-float { left: calc((var(--sidebar-w) + 100vw - var(--sar)) / 2); top: calc(8px + var(--sat)); bottom: auto; max-width: calc(100vw - var(--sidebar-w) - var(--sar) - 128px); }
       body #app.panel-collapsed #status-float { left: 50%; max-width: calc(100vw - var(--sal) - var(--sar) - 128px); }
-      .map-legend { bottom: calc(8px + var(--sab)); width: 172px; }
+      .map-legend { bottom: calc(8px + var(--sab)); right: calc(64px + var(--sar)); width: 172px; } /* beside the map's buttons */
+      :root { --key-col: 240px; }
+      #layer-order-modal { top: calc(8px + var(--sat)); right: calc(64px + var(--sar)); }
+      #layer-order-modal > .modal { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px - var(--sat) - var(--sab)); }
       .map-colors { bottom: calc(8px + var(--sab)); right: calc(64px + var(--sar)); max-height: calc(100dvh - 16px - var(--sab)); } /* beside the map's buttons */
       .map-legend-tip { display: none; }
       .welcome-card { padding: 12px 16px 10px; width: min(460px, calc(100vw - var(--sidebar-w) - 24px)); }
@@ -1456,6 +1474,14 @@
       <path d="M10 2 18 6 10 10 2 6 Z"/>
       <path d="M2 10 10 14 18 10"/>
       <path d="M2 14 10 18 18 14"/>
+    </svg>
+  </button>
+
+  <!-- The eye: hides everything but the map and itself (app/immersive.js). -->
+  <button type="button" class="layer-ctrl-button eye-button" id="eye-btn" aria-pressed="false"
+          data-i18n-title="eye.title" title="Esconder os controles (só o mapa)" data-i18n-aria="eye.title">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>
     </svg>
   </button>
 
