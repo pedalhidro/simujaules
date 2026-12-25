@@ -39,12 +39,15 @@ export function creditsRefuse(hintKey) {
 // 2C. Each gets a note right under it: the reason, and a button that opens
 // the recharge dialog. The notes carry data-i18n, so applyTranslations()
 // keeps them in the page's language.
-const OFF_IDS = ["ex-fabdem-view", "ex-ariquemes", "welcome-ariquemes", "vec-fgb", "impassable-fgb", "bridge-fgb", "cs-cloud"];
+const OFF_IDS = ["ex-ariquemes", "flow-standard", "flow-segments", "welcome-ariquemes",
+  "ex-fabdem-view", "vec-fgb", "impassable-fgb", "bridge-fgb", "cs-cloud"];
+// Group 0 lists three of them in a row: one note, after the last, is enough.
+const NOTE_BELOW = new Set(["ex-ariquemes", "flow-standard"]);
 let pool = null;
 const notes = [];
 for (const id of OFF_IDS) {
   const el = document.getElementById(id);
-  if (!el) continue;
+  if (!el || NOTE_BELOW.has(id)) continue;
   const note = document.createElement("div");
   note.className = "credits-note";
   note.hidden = true;

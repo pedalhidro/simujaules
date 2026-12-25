@@ -12,7 +12,7 @@ import { scheduleStatusClear } from "./points.js";
 import { COLORMAPS } from "./colormaps.js";
 import { buildComputeGrid } from "./grid.js";
 import { displayedPassesField } from "./render.js";
-import { sheetAsideForMapTap } from "./guide.js";
+import { fitAboveSheet, sheetAsideForMapTap } from "./guide.js";
 
 // ---- Max-density segment (3C.c) --------------------------------------------
 // Post-hoc analysis over the LAST computed passes/density field: the search
@@ -540,7 +540,7 @@ function renderMaxseg(m, { f, Wc, fieldMean, minCellM, channel, anchored = false
   for (const e of entries) { line.addLayer(e.casing); line.addLayer(e.stroke); }
   // Bring the result into view — the best segment is often far from the
   // current viewport, and "found but off-screen" reads as "nothing happened".
-  if (bounds) map.fitBounds(bounds, { padding: [40, 40] });
+  if (bounds) fitAboveSheet(bounds, { padding: [40, 40] });
   state.maxseg = { worker: null, line, strokes };
   const metaEl = document.getElementById("maxseg-meta");
   for (const note of notes) if (note) metaLines.push(note);

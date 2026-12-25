@@ -1982,6 +1982,74 @@ async function groupNet(browser, port, F) {
       await setChecked(page, "vec-compare", false);
       return { ...run, auto, dimmer, oneScale };
     });
+    // The same view through the colours panel on the map: one set of fields per
+    // colour, and an end typed as 1e-7 stays written that way.
+    await step("m.net-difference-colours-apart", async () => {
+      await setChecked(page, "vec-compare", true);
+      const run = await runCompute(page);
+      const c0 = await page.evaluate(() => window.__smoke.created);
+      await page.click("#map-legend-edit");
+      await page.click('#mc-tabs [data-layer="passes"]');
+      if (await page.isVisible("#mc-side")) throw new Error("two colours to adjust with one on the map");
+      await setValue(page, "energy-source", "difference");
+      await waitIdle(page);
+      if (!(await page.isVisible("#mc-side"))) throw new Error("no choice between streets and terrain in the difference view");
+      const REAL = ["passes-vmin", "passes-vmax", "passes-gamma", "passes-vmin-b", "passes-vmax-b", "passes-gamma-b"];
+      const real = () => page.evaluate((ids) => ids.map((id) => document.getElementById(id).value).join("|"), REAL);
+      const image = () => page.evaluate(() => window.__smokeMap.getPane("passesPane").querySelector("img").src);
+      const type = async (id, text, key = "Enter") => {
+        const was = await image();
+        await page.click("#" + id, { clickCount: 3 });
+        await page.keyboard.type(text);
+        await page.keyboard.press(key);
+        await page.waitForTimeout(100);
+        await waitIdle(page);
+        return { real: await real(), shown: await page.inputValue("#" + id), redrawn: (await image()) !== was };
+      };
+      const expect = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`); };
+      const auto = await image();
+      expect(await real(), "||1|||", "at first");
+      const hint = await page.getAttribute("#mc-max", "placeholder");
+      await page.click('#mc-side [data-side="terrain"]');
+      if ((await page.getAttribute("#mc-max", "placeholder")) === hint) throw new Error("the terrain's fields show the streets' range");
+      expect(await type("mc-min", "1e-7"), { real: "||1|1e-7||", shown: "1e-7", redrawn: true }, "the terrain's minimum");
+      expect(await type("mc-gamma", "0.5"), { real: "||1|1e-7||0.5", shown: "0.5", redrawn: true }, "the terrain's gamma");
+      // The other colour: nothing of the terrain's in its fields. A decimal
+      // comma is a number; what is not a number is automatic.
+      await page.click('#mc-side [data-side="streets"]');
+      expect([await page.inputValue("#mc-min"), await page.inputValue("#mc-gamma")], ["", "1"], "the streets' fields");
+      expect(await type("mc-min", "2,5e-7"), { real: "2.5e-7||1|1e-7||0.5", shown: "2.5e-7", redrawn: true }, "the streets' minimum");
+      expect((await type("mc-min", "abc")).real, "||1|1e-7||0.5", "text that is not a number");
+      // Left without Enter, by a tap on the other colour: it goes where it was typed.
+      await page.click("#mc-max", { clickCount: 3 });
+      await page.keyboard.type("1e-2");
+      await page.click('#mc-side [data-side="terrain"]');
+      await page.waitForTimeout(100);
+      await waitIdle(page);
+      expect([await real(), await page.inputValue("#mc-min")], ["|1e-2|1|1e-7||0.5", "1e-7"], "a value left half-way");
+      // "auto" clears the colour in view only.
+      await page.click("#mc-auto");
+      expect(await real(), "|1e-2|1|||0.5", "auto, on the terrain");
+      await setValue(page, "passes-gamma-b", "");
+      await page.click('#mc-side [data-side="streets"]');
+      await page.click("#mc-auto");
+      await page.waitForTimeout(100);
+      await waitIdle(page);
+      expect([await real(), (await image()) === auto], ["||1|||", true], "back to automatic");
+      // The sum of the data is one field in one palette: one set of ends.
+      await page.selectOption("#mc-blend", "sum-data");
+      await page.waitForTimeout(100);
+      await waitIdle(page);
+      if (await page.isVisible("#mc-side")) throw new Error("two colours to adjust in the sum of the data");
+      await page.selectOption("#mc-blend", "plus-lighter");
+      await page.waitForTimeout(100);
+      await waitIdle(page);
+      await page.click("#mc-close");
+      if ((await page.evaluate(() => window.__smoke.created)) !== c0) throw new Error("the colours started a computation");
+      await setValue(page, "energy-source", "constrained");
+      await setChecked(page, "vec-compare", false);
+      return { ...run, sidesApart: true };
+    });
     // Pair flow (v86) on a density COMPARE run: the trips between references
     // that fit a budget, summed along their routes (importance), the same
     // count over free terrain (v90), and the trips only the terrain allows
@@ -2667,7 +2735,8 @@ async function groupMask(browser, port, F) {
 
 // ---------------------------------------------------------------- s. Overpass street pull (canned response)
 async function groupOsm(browser, port, F) {
-  const { ctx, page } = await openGroup(browser, port, F, "s.osm", { overpass: fx.overpassResponse() });
+  let answer = fx.overpassResponse();
+  const { ctx, page } = await openGroup(browser, port, F, "s.osm", { overpass: () => answer });
   try {
     await step("s.osm-pull", async () => {
       const w0 = await page.evaluate(() => document.getElementById("vec-meta").textContent);
@@ -2697,6 +2766,78 @@ async function groupOsm(browser, port, F) {
       await setChecked(page, "net-interp", false);
       const run = await runCompute(page);
       return { ...run, ...drop(await singleDigest(page, "s-raster", { compact: true }), "_buf") };
+    });
+
+    // Main roads without cycling infrastructure stay out (#net-skip-main): the
+    // two ramps and the viaduct of the canned answer are highway=primary.
+    const streets = () => page.evaluate(async () => {
+      const { state } = await import("./app/state.js");
+      return {
+        streets: state.networkLines?.length ?? 0, cells: state.networkMask?.reduce((n, v) => n + v, 0) ?? 0, bridges: state.networkBridgeCandidates?.length ?? 0,
+        meta: document.getElementById("vec-meta").textContent, status: document.getElementById("status").textContent,
+        error: document.getElementById("status").querySelector('span[style*="ff6b6b"]')?.textContent || null,
+      };
+    });
+    const get = async (id) => {
+      const w0 = await page.evaluate(() => window.__smoke.statusWrites);
+      await clickId(page, id);
+      await page.waitForFunction(([w0, id]) => window.__smoke.statusWrites > w0 && !document.getElementById(id).disabled &&
+        !document.getElementById("progress").classList.contains("active"), [w0, id], { timeout: STEP_TIMEOUT, polling: 50 });
+      return streets();
+    };
+    const want = (r, n, bridges, out) => {
+      const said = /([\d.]+) trechos de vias principais sem cicloinfra/.exec(r.meta)?.[1] ?? null;
+      if (r.error || r.streets !== n || r.bridges !== bridges || said !== out) throw new Error(`wanted ${n} streets, ${bridges} bridges, ${out} left out: ${JSON.stringify(r)}`);
+      return r;
+    };
+    await step("s.osm-main-roads-out", async () => {
+      const all = await streets();
+      await setChecked(page, "net-skip-main", true);
+      const ticked = await streets();
+      if (!/próxima busca/.test(ticked.status) || ticked.cells !== all.cells) throw new Error("ticking it said nothing, or changed the loaded streets: " + JSON.stringify(ticked));
+      const out = want(await get("vec-osm"), 3, 0, "3");
+      answer = fx.overpassResponse();
+      Object.assign(answer.elements.find((w) => w.id === 1005).tags, { "cycleway:right": "lane" });
+      const lane = want(await get("vec-osm"), 4, 0, "2");
+      if (!(out.cells < lane.cells && lane.cells < all.cells)) throw new Error("the grid does not follow: " + JSON.stringify([out.cells, lane.cells, all.cells]));
+      answer.elements = answer.elements.filter((w) => w.id === 1006);
+      const none = await get("vec-osm");
+      if (!/Aqui só há vias principais/.test(none.error || "") || none.cells !== lane.cells) throw new Error("nothing left must be said, and must not replace the streets: " + JSON.stringify(none));
+      return { out: out.meta, lane: lane.meta, none: none.error };
+    });
+    // The cloud streets file: without the columns the pull is refused before a
+    // street is read; with them it answers like Overpass.
+    await step("s.fgb-main-roads-out", async () => {
+      await page.evaluate((ways) => {
+        window.__fgb = { columns: ["bridge", "tunnel", "layer"], read: 0 };
+        window.flatgeobuf.deserialize = async function* (url, rect, onHeader) {
+          onHeader?.({ columns: window.__fgb.columns.map((name) => ({ name })) });
+          for (const w of ways) {
+            window.__fgb.read++;
+            const properties = {};
+            for (const c of window.__fgb.columns) { const v = w.tags[c.replace("_", ":")]; if (v != null) properties[c] = v; }
+            yield { geometry: { type: "LineString", coordinates: w.geometry.map((g) => [g.lon, g.lat]) }, properties };
+          }
+        };
+      }, fx.overpassResponse().elements.map((w) => (w.id === 1005 ? { ...w, tags: { ...w.tags, "cycleway:right": "lane" } } : w)));
+      const before = await streets();
+      const refused = await get("vec-fgb");
+      if (!/Overpass/.test(refused.error || "") || refused.cells !== before.cells || (await page.evaluate(() => window.__fgb.read))) throw new Error("not refused in time: " + JSON.stringify(refused));
+      await setChecked(page, "net-skip-main", false);
+      const all = want(await get("vec-fgb"), 6, 1, null);
+      await setChecked(page, "net-skip-main", true);
+      await page.evaluate(() => { window.__fgb.columns.push("highway", "bicycle", "cycleway", "cycleway_left", "cycleway_right", "cycleway_both"); });
+      const lane = want(await get("vec-fgb"), 4, 0, "2");
+      if (!(lane.cells < all.cells)) throw new Error("the grid does not follow");
+      return { refused: refused.error, lane: lane.meta };
+    });
+    await step("s.file-main-roads-out", async () => {
+      await loadNetwork(page, F.gpkgRoads);
+      const r = want(await streets(), 10, 0, "3"); // rua-h0, rua-v0 and the viaduct; rua-h1 has a lane
+      await loadNetwork(page, F.gpkg);
+      const plain = want(await streets(), 13, 1, null);
+      if (!/Este arquivo não diz o tipo das vias/.test(plain.meta)) throw new Error("a file that cannot tell did not say so: " + plain.meta);
+      return { tagged: r.meta, plain: plain.meta };
     });
   } finally {
     await ctx.close();
@@ -2823,6 +2964,10 @@ async function writeFixtures() {
   F.dem = put("synthetic-sp.tif", demBuf);
   F.coastDem = put("synthetic-coast.tif", fx.makeCoastDemTiff());
   F.gpkg = put("streets.gpkg", await fx.makeNetworkGpkg());
+  F.gpkgRoads = put("streets-osm.gpkg", await fx.makeNetworkGpkg({
+    "rua-h0": { highway: "primary" }, "rua-h1": { highway: "trunk", tags: { surface: "asphalt", "cycleway:right": "lane" } },
+    "rua-v0": { highway: "motorway_link", tags: { bicycle: "yes" } }, "viaduto": { highway: "primary" },
+  }));
   F.mask = put("river-mask.tif", fx.makeMaskTiff());
   F.gpxEle = put("track-ele.gpx", fx.makeGpx({ withEle: true }));
   F.gpxNoEle = put("track-noele.gpx", fx.makeGpx({ withEle: false }));
@@ -3007,6 +3152,146 @@ async function groupFirst(browser, port, F) {
       await ctx.close();
     }
   }
+  // The standard flows read the terrain and the streets from the collective's
+  // cloud and the people from the census file: stand-ins for the three, over a
+  // view of 5 × 4 km.
+  {
+    const { ctx, page } = await freshPage(browser, port, "u.flows");
+    const LENT = ["e-max", "n-refs", "ref-sampling", "want-density", "vec-compare", "maxseg-len", "maxseg-nseg"];
+    const settings = () => page.evaluate((ids) => ids.map((id) => {
+      const el = document.getElementById(id);
+      return el.type === "checkbox" ? el.checked : el.value;
+    }).join(" "), LENT);
+    const look = (lat, lng, zoom) => page.evaluate(([lat, lng, zoom]) => window.__smokeMap.setView([lat, lng], zoom, { animate: false }), [lat, lng, zoom]);
+    const errorText = () => page.evaluate(() => document.getElementById("status").querySelector('span[style*="ff6b6b"]')?.textContent || null);
+    const result = () => page.evaluate(async () => {
+      const { state } = await import("./app/state.js");
+      return {
+        grid: [state.dem?.W, state.dem?.H], streets: state.networkLines?.length ?? 0, points: state.refPoints.length, people: Math.round(state.refPopM ?? 0),
+        compared: !!state.lastResult?.energyAlt, stretches: state.maxseg?.strokes?.length ?? 0, asked: window.__flow.asked,
+      };
+    });
+    const done = async (what) => {
+      await page.waitForFunction((what) => {
+        if (document.getElementById("status").querySelector('span[style*="ff6b6b"]')) return true;
+        if (document.getElementById("map-legend-src").hidden || document.getElementById("progress").classList.contains("active")) return false;
+        return what !== "stretches" || /^S\d+:/m.test(document.getElementById("maxseg-meta").innerText);
+      }, what, { timeout: 180_000, polling: 100 });
+      await waitIdle(page);
+      const err = await errorText();
+      if (err) throw new Error("the flow failed: " + err);
+    };
+    let before = null;
+    try {
+      await step("u.flow-too-large-a-view", async () => {
+        await loadApp(page, port);
+        before = await settings();
+        await page.evaluate(() => {
+          window.__flow = { asked: [], hold: null };
+          // One FABDEM tile a degree wide: hills, 1 arc-second cells.
+          window.GeoTIFF.fromUrl = async (url) => {
+            const m = /([NS])(\d+)([EW])(\d+)/.exec(url);
+            const south = (m[1] === "S" ? -1 : 1) * +m[2], west = (m[3] === "W" ? -1 : 1) * +m[4], d = 1 / 3600;
+            window.__flow.asked.push("terrain");
+            return { getImage: async () => ({
+              fileDirectory: { getValue: () => null }, getOrigin: () => [west, south + 1], getResolution: () => [d, -d],
+              readRasters: async ({ window: [x0, y0, x1, y1] }) => {
+                const out = new Float32Array((x1 - x0) * (y1 - y0));
+                for (let y = y0, i = 0; y < y1; y++) for (let x = x0; x < x1; x++) out[i++] = 700 + 40 * Math.sin(x / 23) * Math.cos(y / 31);
+                return out;
+              },
+            }) };
+          };
+          window.flatgeobuf.deserialize = async function* (url, r) {
+            const what = /setores/.test(url) ? "people" : /viario/.test(url) ? "streets" : url;
+            window.__flow.asked.push(what);
+            if (window.__flow.hold) await window.__flow.hold;
+            const w = r.maxX - r.minX, h = r.maxY - r.minY, N = 12;
+            if (what === "streets") {
+              for (let i = 0; i <= N; i++) {
+                const x = r.minX + w * (0.02 + 0.96 * i / N), y = r.minY + h * (0.02 + 0.96 * i / N);
+                yield { geometry: { type: "LineString", coordinates: [[x, r.minY], [x, r.maxY]] }, properties: {} };
+                yield { geometry: { type: "LineString", coordinates: [[r.minX, y], [r.maxX, y]] }, properties: {} };
+              }
+            } else for (let i = 0; i < 4; i++) {
+              const x = r.minX + w * (i % 2) / 2, y = r.minY + h * (i >> 1) / 2;
+              yield { geometry: { type: "Polygon", coordinates: [[[x, y], [x + w / 2, y], [x + w / 2, y + h / 2], [x, y + h / 2], [x, y]]] }, properties: { pop: 1000 * (i + 1) } };
+            }
+          };
+        });
+        await look(-23.55, -46.63, 9);
+        await clickId(page, "flow-standard");
+        await page.waitForTimeout(200);
+        const err = await errorText();
+        if (!/grande demais/.test(err || "")) throw new Error("a view of hundreds of km was not refused: " + err);
+        const r = await result();
+        if (r.asked.length || (await settings()) !== before) throw new Error("something moved: " + JSON.stringify(r));
+        return { err };
+      });
+      await step("u.flow-standard", async () => {
+        await look(-23.55, -46.63, 15);
+        await clickId(page, "flow-standard");
+        await done();
+        const r = await result();
+        if (r.asked.join(" ") !== "terrain streets people" || r.points !== 200 || r.people !== 10000 || !r.compared || r.stretches) throw new Error("not the standard flow: " + JSON.stringify(r));
+        const now = await settings();
+        if (!now.startsWith("200 200 census true true")) throw new Error("wrong settings: " + now);
+        const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("simu-params") || "{}"));
+        if (saved["e-max"] === "200" || saved["n-refs"] === "200") throw new Error("the flow saved its own settings");
+        return { ...r, now };
+      });
+      await step("u.flow-stretches", async () => {
+        await page.evaluate(() => { window.__flow.asked = []; });
+        await look(-23.55, -46.63, 15);
+        await clickId(page, "flow-segments");
+        await done("stretches");
+        const r = await result();
+        if (r.points !== 200 || !r.compared || !(r.stretches >= 2)) throw new Error("no stretches at the end of the flow: " + JSON.stringify(r));
+        const km = await page.evaluate(() => [...document.getElementById("maxseg-meta").innerText.matchAll(/L = ([\d,]+) km/g)].map((m) => +m[1].replace(",", ".")));
+        if (km.length !== r.stretches || km[0] < 4.9 || km[0] > 5.2) throw new Error("not stretches of 5 km: " + km);
+        if (!(await page.isVisible("#maxseg-meta"))) throw new Error("their figures are folded away");
+        const status = await page.evaluate(() => document.getElementById("status").textContent);
+        if (!status.startsWith(r.stretches + " trechos de 5 km")) throw new Error("the status line does not say it: " + status);
+        return { ...r, km };
+      });
+      // Nobody counted there: the same points, spread along the streets.
+      await step("u.flow-outside-the-census", async () => {
+        await page.evaluate(() => { window.__flow.asked = []; });
+        await look(-34.88, -56.15, 15);
+        await clickId(page, "flow-standard");
+        await done();
+        const r = await result();
+        if (r.asked.join(" ") !== "terrain streets" || !(r.points >= 190) || r.people || !r.compared) throw new Error("not the flow without a census: " + JSON.stringify(r));
+        if ((await settings()).split(" ")[2] !== "sobol") throw new Error("2B does not say how the points were placed");
+        return r;
+      });
+      // Another terrain, chosen while the streets are on their way: the flow
+      // stops there, and leaves the person's own settings.
+      await step("u.flow-replaced-by-a-terrain", async () => {
+        await page.evaluate(() => { window.__flow.asked = []; window.__flow.hold = new Promise((ok) => { window.__flow.go = ok; }); });
+        await look(-23.55, -46.63, 15);
+        await clickId(page, "flow-segments");
+        await page.waitForFunction(() => window.__flow.asked.includes("streets"), null, { timeout: STEP_TIMEOUT });
+        // (Not loadDem(): it waits for an idle page, and the streets are held.)
+        const was = await page.evaluate(async () => (await import("./app/state.js")).state.demLoadGen);
+        await page.setInputFiles("#dem-file", F.dem);
+        await page.waitForFunction(async (was) => {
+          const { state } = await import("./app/state.js");
+          return state.demLoadGen !== was && state.demLabel && !/FABDEM/.test(state.demLabel);
+        }, was, { timeout: STEP_TIMEOUT });
+        await page.evaluate(() => window.__flow.go());
+        await page.waitForTimeout(500);
+        await waitIdle(page);
+        const r = await result();
+        if (r.streets || r.points || r.compared || r.asked.includes("people")) throw new Error("the flow went on over another terrain: " + JSON.stringify(r));
+        const now = await settings();
+        if (now !== before) throw new Error(`settings left behind: ${now}, not ${before}`);
+        return { now };
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
   // Ariquemes is read from the collective's cloud, which this harness aborts:
   // it must say so, and leave the page usable with the person's own settings.
   {
@@ -3137,7 +3422,8 @@ async function groupPhone(browser, port, F) {
           const b = state.demRect.getBounds();
           return {
             error: document.getElementById("status").querySelector('span[style*="ff6b6b"]')?.textContent || null,
-            ariquemesOff: document.getElementById("ex-ariquemes").disabled, bar: Math.round(bar.height),
+            ariquemesOff: document.getElementById("ex-ariquemes").disabled,
+            flows: [["ex-sampa30", "ex-ariquemes", "flow-standard", "flow-segments"].map((id) => document.getElementById(id).disabled).join(), document.querySelectorAll("#group-0 .credits-note:not([hidden])").length].join(" "), bar: Math.round(bar.height),
             covered: [...document.querySelectorAll("#map-legend-src button")].filter((x) => {
               const q = x.getBoundingClientRect();
               return document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2) !== x;
@@ -3146,6 +3432,7 @@ async function groupPhone(browser, port, F) {
           };
         });
         if (r.error) throw new Error("the example failed: " + r.error);
+        if (r.flows !== "false,true,true,true 1") throw new Error("group 0 with the credits empty: " + r.flows);
         if (!r.ariquemesOff || !(r.bar > 0)) throw new Error("the credits did not count as empty: " + JSON.stringify(r));
         if (r.covered.length) throw new Error("scenario buttons under something else: " + r.covered.join(", "));
         if (!r.above) throw new Error("the terrain runs under the credits bar");

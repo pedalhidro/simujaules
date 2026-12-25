@@ -77,7 +77,9 @@ export const NETWORK = [
 // GeoPackage with the same schema the app's own writer (app/network.js
 // buildGeoPackage) produces, so the app's reader takes its normal path (no
 // rtree -> full scan). gpkg_contents.last_change is a fixed string.
-export async function makeNetworkGpkg() {
+// `roads` ({name: {highway, tags}}): with GDAL's `highway` and `other_tags`
+// columns, filled in for those streets.
+export async function makeNetworkGpkg(roads = null) {
   const initSqlJs = require("sql.js");
   const SQL = await initSqlJs();
   const db = new SQL.Database();
@@ -88,17 +90,19 @@ export async function makeNetworkGpkg() {
   db.run("CREATE TABLE gpkg_contents (table_name TEXT PRIMARY KEY, data_type TEXT NOT NULL, identifier TEXT UNIQUE, description TEXT DEFAULT '', last_change TEXT NOT NULL, min_x DOUBLE, min_y DOUBLE, max_x DOUBLE, max_y DOUBLE, srs_id INTEGER);");
   db.run("CREATE TABLE gpkg_geometry_columns (table_name TEXT NOT NULL, column_name TEXT NOT NULL, geometry_type_name TEXT NOT NULL, srs_id INTEGER NOT NULL, z TINYINT NOT NULL, m TINYINT NOT NULL, PRIMARY KEY (table_name, column_name));");
   db.run("INSERT INTO gpkg_spatial_ref_sys VALUES ('Undefined cartesian SRS',-1,'NONE',-1,'undefined',''),('Undefined geographic SRS',0,'NONE',0,'undefined',''),('WGS 84 geodetic',4326,'EPSG',4326,?,'');", [WKT]);
-  db.run('CREATE TABLE "streets" (fid INTEGER PRIMARY KEY AUTOINCREMENT, geom BLOB, "name" TEXT, "bridge" TEXT, "layer" INTEGER);');
+  db.run(`CREATE TABLE "streets" (fid INTEGER PRIMARY KEY AUTOINCREMENT, geom BLOB, "name" TEXT, "bridge" TEXT, "layer" INTEGER${roads ? ', "highway" TEXT, "other_tags" TEXT' : ""});`);
   db.run("INSERT INTO gpkg_geometry_columns VALUES ('streets', 'geom', 'LINESTRING', 4326, 0, 0);");
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  const stmt = db.prepare('INSERT INTO "streets" (geom, "name", "bridge", "layer") VALUES (?, ?, ?, ?);');
+  const stmt = db.prepare(`INSERT INTO "streets" (geom, "name", "bridge", "layer"${roads ? ', "highway", "other_tags"' : ""}) VALUES (?, ?, ?, ?${roads ? ", ?, ?" : ""});`);
   for (const f of NETWORK) {
     const ll = f.cells.map(([r, c]) => cellLL(r, c));
     for (const [lat, lng] of ll) {
       minX = Math.min(minX, lng); maxX = Math.max(maxX, lng);
       minY = Math.min(minY, lat); maxY = Math.max(maxY, lat);
     }
-    stmt.run([encodeGpkgLineString(ll), f.name, f.bridge ?? null, f.layer ?? null]);
+    const road = roads && (roads[f.name] || { highway: "residential" });
+    stmt.run([encodeGpkgLineString(ll), f.name, f.bridge ?? null, f.layer ?? null,
+      ...(road ? [road.highway, road.tags ? Object.entries(road.tags).map(([k, v]) => `"${k}"=>"${v}"`).join(",") : null] : [])]);
   }
   stmt.free();
   db.run("INSERT INTO gpkg_contents (table_name, data_type, identifier, last_change, min_x, min_y, max_x, max_y, srs_id) VALUES ('streets', 'features', 'streets', '2026-01-01T00:00:00.000Z', ?, ?, ?, ?, 4326);",

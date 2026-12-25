@@ -44,7 +44,7 @@
 //   25  app/geotiff.js         GeoTIFF read/write helpers
 //   26  app/grid.js            the compute grid: mask resample, corridors, buildPortals()
 //   27  app/bundle.js          bundle export/import: metadata.jsonld, GeoJSON, images
-//   28  app/examples.js        the ready-made examples: São Paulo complete, FABDEM around Ariquemes
+//   28  app/examples.js        the ready-made flows: two examples, and the standard flow where the map is
 //   29  app/guide.js           first-run path: steps, group summaries, "?" tips, welcome card
 //   30  app/legend.js          the key on the map, the readout under the pointer, the reveal
 //   31  app/palette.js         the colours adjusted over the map: palette and range of each layer shown

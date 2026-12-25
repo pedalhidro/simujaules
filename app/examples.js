@@ -1,5 +1,6 @@
-// The ready-made examples of the welcome card, the help window and 1A: one tap
-// loads a terrain, everything the picture needs, and presses Calcular.
+// The ready-made flows of group 0 (two of them also on the welcome card, one in
+// the help window): one tap loads a terrain and everything the picture needs,
+// and presses Calcular.
 //
 //   sampa      São Paulo's urban site at 30 m, WITH its streets, water and
 //              bridges and 100 reference points placed by the census, compared
@@ -11,17 +12,26 @@
 //              device. How both files are made: examples/README.md.
 //   ariquemes  FABDEM around Ariquemes (Rondônia), read live from the
 //              collective's cloud, and the energy field from the centre.
+//   standard   the same comparison for the part of the map in view: FABDEM, its
+//              streets, 200 points by the census, 200 kJ.
+//   segments   the standard flow, then 3C.c's search: the 10 stretches of 5 km
+//              that most routes share.
 //
 // Display and orchestration only: every computation goes through the ordinary
-// Calcular button, with the ordinary controls set.
+// Calcular (and "Buscar trecho") buttons, with the ordinary controls set.
 import "./bundle.js"; // evaluation order — see ../app.js
-import { t } from "./i18n.js";
-import { lendControls } from "./panel.js";
+import { fmtNum, t } from "./i18n.js";
+import { lendControls, setGroupOpen } from "./panel.js";
+import { map } from "./map.js";
 import { state } from "./state.js";
 import { runBtn, status } from "./dom.js";
 import { loadDemFromUrl, loadFabdemForView } from "./dem.js";
 import { latLngToPixel } from "./network-view.js";
-import { setEndpoint, syncPointDisplays, updateRunButtonState } from "./points.js";
+import { loadFgbNetwork } from "./network.js";
+import {
+  placeCensusRefPoints, placeRandomRefPoints, scheduleStatusClear, setEndpoint, syncPointDisplays,
+  updateRunButtonState,
+} from "./points.js";
 import { applyMetadataToUI, readBundleArchive } from "./bundle.js";
 import { hideWelcome } from "./guide.js";
 import { creditsRefuse } from "./credits.js";
@@ -43,12 +53,26 @@ const SAMPA_CONTROLS = {
   "n-refs": "100", "ref-sampling": "census", "want-density": true,
   "vec-graph-mode": false, "vec-constrain": true, "vec-compare": true,
   "net-interp": true, "energy-source": "constrained",
+  "net-skip-main": false, // its streets come in the setup file, all of them
   "imp-enabled": true, "bridge-enabled": true,
 };
 const ARIQUEMES_CONTROLS = {
   "mode": "from", "e-max": "0", "want-topn": false, "want-density": false,
   "vec-graph-mode": false,
 };
+// The standard flow. Reference points: people of the census; where nobody was
+// counted (outside Brazil), spread evenly along the streets instead.
+const STANDARD_CONTROLS = {
+  "mode": "from", "e-max": "200", "e-max-mode": "leg",
+  "want-topn": false, "want-pairflow": false,
+  "n-refs": "200", "ref-sampling": "census", "want-density": true,
+  "vec-graph-mode": false, "vec-constrain": true, "vec-compare": true,
+  "net-interp": true, "energy-source": "constrained",
+};
+const SEGMENT_CONTROLS = { "maxseg-len": "5", "maxseg-nseg": "10" };
+// The largest view the standard flow takes, in square degrees: the loaders alone
+// accept far more than anyone wants to wait for.
+const FLOW_MAX_DEG2 = 0.5;
 // Controls the setup file's own restore writes besides the ones above.
 const RESTORE_TOUCHES = ["imp-offset", "imp-opacity", "bridge-opacity"];
 
@@ -69,9 +93,14 @@ function setControls(values) {
 }
 
 const hasError = () => !!status.querySelector('span[style*="ff6b6b"]');
+const sayError = (txt) => { status.innerHTML = `<span style="color:#ff6b6b">${txt}</span>`; };
 function failed() {
-  if (!hasError()) status.innerHTML = `<span style="color:#ff6b6b">${t("welcome.failed")}</span>`;
+  if (!hasError()) sayError(t("welcome.failed"));
 }
+const until = (cond) => new Promise((ok) => {
+  const look = () => { if (cond()) ok(); else setTimeout(look, 100); };
+  look();
+});
 
 // Waits for a loader that installs a terrain. True when ITS terrain is the one
 // on screen; false when it failed (the loader said why) — and null when the
@@ -128,18 +157,78 @@ async function ariquemes() {
   compute();
 }
 
+// FABDEM of the part of the map in view, its streets, 200 points, 200 kJ, with
+// and without the streets. Each step stops the flow with its loader's own
+// message; so does another terrain, or another flow, chosen meanwhile. True
+// when the comparison was started.
+async function standard() {
+  const b = map.getBounds();
+  const w = b.getEast() - b.getWest(), h = b.getNorth() - b.getSouth();
+  if (w * h > FLOW_MAX_DEG2) {
+    sayError(t("flow.too_big",
+      fmtNum(w * 111.32 * Math.cos((b.getCenter().lat * Math.PI) / 180), 0), fmtNum(h * 111.32, 0)));
+    return false;
+  }
+  const mine = flowGen;
+  if (!(await terrainOf(() => loadFabdemForView()))) return false;
+  const dem = state.dem;
+  const live = () => mine === flowGen && state.dem === dem;
+  // The whole terrain's streets, wherever the map has moved meanwhile. (A new
+  // terrain has none, so a mask here is this pull's.)
+  await loadFgbNetwork({
+    south: dem.originY - dem.H * dem.dy, north: dem.originY, west: dem.originX, east: dem.originX + dem.W * dem.dx,
+  });
+  if (!live() || !state.networkMask) return false;
+  await lendControls(Object.keys(STANDARD_CONTROLS), () => setControls(STANDARD_CONTROLS));
+  const n = +STANDARD_CONTROLS["n-refs"];
+  await until(() => !state.censusInFlight); // a query for the terrain before this one
+  if (!live()) return false;
+  const placed = await placeCensusRefPoints(n);
+  if (!live()) return false;
+  if (placed === "no_census") {
+    await lendControls(["ref-sampling"], () => setControls({ "ref-sampling": "sobol" }));
+    status.textContent = t("flow.no_census", fmtNum(n));
+    placeRandomRefPoints(n);
+  }
+  if (!state.refPoints.length) return false;
+  state.example = "standard";
+  compute();
+  return true;
+}
+
+// The standard flow, then the search of 3C.c on its result.
+async function segments() {
+  if (!(await standard())) return;
+  const gen = state.computeGen; // moves when this run is cancelled, fails or is replaced
+  await until(() => state.computeGen !== gen || !state.computeStartedAt);
+  if (state.computeGen !== gen || !state.lastResult) return;
+  await lendControls(Object.keys(SEGMENT_CONTROLS), () => setControls(SEGMENT_CONTROLS));
+  setGroupOpen("maxseg-group", true);
+  document.getElementById("maxseg-run").click();
+  status.textContent = t("flow.searching");
+  await until(() => state.computeGen !== gen || !state.maxseg?.worker);
+  if (state.computeGen !== gen) return;
+  const found = state.maxseg?.strokes?.length;
+  status.textContent = found
+    ? t("flow.found", fmtNum(found), fmtNum(+SEGMENT_CONTROLS["maxseg-len"]))
+    : document.getElementById("maxseg-meta").textContent;
+  scheduleStatusClear(status.textContent, 14000);
+}
+
 function compute() {
   updateRunButtonState();
   if (!runBtn.disabled) runBtn.click();
 }
 
-const RUNNERS = { sampa, ariquemes };
+const RUNNERS = { sampa, ariquemes, standard, segments };
+// What reads the collective's cloud: refused before anything moves while the
+// public credits are empty (the welcome card stays, with São Paulo on it).
+const CLOUD = new Set(["ariquemes", "standard", "segments"]);
+let flowGen = 0; // one flow at a time: a new one leaves the last where it is
 
 export async function runExample(id) {
-  // The Ariquemes terrain is read from the collective's cloud: with the public
-  // credits empty it is refused before anything moves (the card stays, with
-  // the other example on it).
-  if (id === "ariquemes" && creditsRefuse()) return;
+  if (CLOUD.has(id) && creditsRefuse()) return;
+  flowGen++;
   hideWelcome();
   document.getElementById("help-modal")?.classList.remove("active");
   window.__simuDrawer?.close(); // the terrain is framed above the sheet: give it the room
@@ -155,6 +244,7 @@ document.addEventListener("DOMContentLoaded", () => {
   for (const [btn, id] of [
     ["welcome-try", "sampa"], ["welcome-ariquemes", "ariquemes"],
     ["ex-sampa30", "sampa"], ["ex-ariquemes", "ariquemes"],
+    ["flow-standard", "standard"], ["flow-segments", "segments"],
     ["help-try-example", "sampa"], // the help window's opening
   ]) document.getElementById(btn)?.addEventListener("click", () => runExample(id));
 });

@@ -290,6 +290,7 @@ function buildMetadata(result, withOutputs = true) {
     constrain:         !!document.getElementById("vec-constrain")?.checked,
     compare:           !!document.getElementById("vec-compare")?.checked,
     graphMode:         !!document.getElementById("vec-graph-mode")?.checked,
+    skipMainRoads:     !!document.getElementById("net-skip-main")?.checked,
     junctionMode:      graphJunctionMode(),
     srsId:             state.networkSrsId || null,
     featureCount:      state.networkFeatureCount || 0,
@@ -942,8 +943,10 @@ export function applyMetadataToUI(md, bin = {}) {
     check("energy-visible", v.energy.visible);
   }
   if (v.passes) {
-    set("passes-vmin", v.passes.vmin);
-    set("passes-vmax", v.passes.vmax);
+    // Tiny shares of trips: 1e-5, not 0.00001, as the person types them.
+    const sci = (x) => (typeof x === "number" && x !== 0 && Math.abs(x) < 1e-3 ? x.toExponential() : x);
+    set("passes-vmin", sci(v.passes.vmin));
+    set("passes-vmax", sci(v.passes.vmax));
     set("passes-opacity", v.passes.opacity);
     check("passes-visible", v.passes.visible);
     set("passes-blend", v.passes.blend);
@@ -973,6 +976,7 @@ export function applyMetadataToUI(md, bin = {}) {
   check("vec-constrain", net.constrain);
   check("vec-compare", net.compare);
   check("vec-graph-mode", net.graphMode);
+  if (net.enabled) check("net-skip-main", !!net.skipMainRoads); // absent before v111: all the streets
   if (net.junctionMode) set("vec-junction-mode", net.junctionMode);
   set("net-interp-max-dist", net.interpMaxDistance);
   set("net-interp-smoothing", net.interpSmoothing);

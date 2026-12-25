@@ -15,7 +15,7 @@ import { formatEnergy, formatSci } from "./estimate.js";
 import { COLORMAPS, colormap, routeColour } from "./colormaps.js";
 import { syncMapLegend } from "./legend.js";
 import { reachBounds, reachFillUnit, reachPercent } from "../lib/reach.js";
-import { STREETS_RGB, TERRAIN_RGB, dualRanges, intensity, reservoirRng } from "../lib/dual-scale.js";
+import { STREETS_RGB, TERRAIN_RGB, dualRanges, intensity, maxAbove, reservoirRng } from "../lib/dual-scale.js";
 
 // ---- Passes channel (v86) ---------------------------------------------------
 // A density run with the pair-flow option carries up to three more fields the
@@ -564,7 +564,7 @@ export function renderFieldToDataURL(field, W, H, opts) {
     : field;
 
   // Resolve bounds.
-  let autoLo = Infinity, autoHi = 0;
+  let autoLo = Infinity, autoHi = 0, top = 0;
   if (opts.usePercentileBounds) {
     const [pLo, pHi] = opts.percentiles || [10, 90];
     // Reservoir-sample valid cells into a fixed-size Float32Array.
@@ -596,6 +596,7 @@ export function renderFieldToDataURL(field, W, H, opts) {
       const at = (p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p / 100))];
       autoLo = at(pLo);
       autoHi = at(pHi);
+      top = sorted[collected - 1];
       // Passes density heuristic: the long low tail (near-zero cells) drags the
       // pHi percentile down, washing the field out. Re-take pHi over only the
       // cells STRICTLY above auto-min so the upper bound tracks the actual ridges.
@@ -617,7 +618,7 @@ export function renderFieldToDataURL(field, W, H, opts) {
   let lo = opts.userMin != null ? opts.userMin : autoLo;
   let hi = opts.userMax != null ? opts.userMax : autoHi;
   if (!Number.isFinite(lo)) lo = 0;
-  if (!Number.isFinite(hi) || hi <= lo) hi = lo + 1;
+  if (!Number.isFinite(hi) || hi <= lo) hi = opts.maxAboveMin ? maxAbove(lo, top) : lo + 1;
   const span = hi - lo;
   const gammaExp = Math.max(0.01, opts.gamma ?? 1);
 
@@ -1176,6 +1177,19 @@ export function updateLegendTicks() {
   hi.textContent = (userMax == null ? "≥ " : "") + fmtKJBare(b);
   syncMapLegend();
 }
+
+// Fields that take a number as TEXT (`data-number`): the passes' ends are tiny,
+// and a browser may show 1e-7 as 0.0000001 in a type="number" field. What is
+// typed stays as typed; a decimal comma becomes a point, and what is not a
+// number becomes empty (automatic). At the capture phase, so that every other
+// listener already reads the clean value.
+document.addEventListener("change", (e) => {
+  const f = e.target;
+  if (!f.matches?.("input[data-number]")) return;
+  const v = f.value.trim().replace(",", ".");
+  const clean = v !== "" && Number.isFinite(Number(v)) ? v : "";
+  if (f.value !== clean) f.value = clean;
+}, true);
 
 export function readRangeInput(id, fallback) {
   const el = document.getElementById(id);

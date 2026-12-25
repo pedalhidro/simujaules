@@ -35,8 +35,8 @@ hashes.
   the value under the pointer, the result's arrival) and `share` (share
   image + share link); then `attention` (usage counting, v98), `touch`
   (phones and tablets, v100) and, last, `credits` (the public credits widget,
-  v99). `examples` (the ready-made examples, v100) sits between `bundle` and
-  `guide`. `app.js`'s header lists
+  v99). `examples` (group 0, the ready-made flows, v100/v110) sits between
+  `bundle` and `guide`. `app.js`'s header lists
   them with one line each. Older comments, the changelog and many rules
   below still say "`app.js`" for code that now sits in one of these files
   — read it as "the app's UI code" and grep `app/` for the function.
@@ -52,6 +52,15 @@ hashes.
   filter on rivers) and `loadFgbBridges` (deck ways from the
   viário FGB → `installBridgesFromWays`; `eleA/eleB` null → DEM fallback,
   highway-only so railway decks are absent). All three share `fgbStream`.
+  **Main roads left out** (`#net-skip-main`, v111): one rule,
+  `isMainRoadWithoutCycling` in `lib/road-filter.js`, applied while each of the
+  three sources is read (Overpass, FlatGeobuf, .gpkg). Its cycling values are
+  those of amora's "Cicloinfra OSM" (`CYCLEWAY_LANE_VALUES`): change both or
+  neither. A source that cannot tell never passes for filtered: the FlatGeobuf
+  pull is refused from the header (`canTellRoads`) — the published viário file
+  has bridge / tunnel / layer only until amora's `build-viario.py` selects
+  `highway`, `bicycle` and the cycleway columns too — and a .gpkg is loaded whole
+  with a note in 1B. Never put Overpass behind that refusal.
 - `energy-worker.js` — the compute engine (Web Worker): Dijkstra with
   passes count, A* top-N routes, multi-ref density, layered-DP max-cost
   path, IDW network fill. Pure JS on typed arrays.
@@ -98,7 +107,8 @@ hashes.
   water-mask rasterisers), `census-sampler.js` (Sobol/Halton + polygon
   helpers), `maxseg-coarsen.js`, `pool-merge.js` (the density pool's
   slot-order merge), `dual-scale.js` (the two ranges of the passes' difference
-  view), `pair-flow.js` (the pair-flow analysis: exclusion mask,
+  view), `road-filter.js` (which main roads 1B leaves out),
+  `pair-flow.js` (the pair-flow analysis: exclusion mask,
   shares, reach counts, network-vs-terrain gap — see PAIR FLOW below),
   `run-message.js` (the engine's run
   message — one builder for the app, MCP and census), `changelog.js` (the
@@ -725,6 +735,15 @@ hashes.
     proportion. Raster and street-graph painters both go through
     `dualPassesFields()`; the balance assumes the painter's own ramp (colour ×
     intensity, opacity = the sum of the two): change one, change the other.
+  - **The passes' ends are TEXT fields** (`input[data-number]`, v110: 3C.a, 3C.b
+    and `#mc-min` / `#mc-max`): some browsers rewrite 1e-7 as 0.0000001 in a
+    `type="number"` field. One capture-phase `change` listener in `render.js`
+    keeps them numbers (decimal comma → point, anything else → empty); do not
+    turn them back into number fields, and give a new one the attribute.
+  - **Two colours, two sets of fields** (v110). In the difference view the colours
+    panel shows `#mc-side` (streets / free terrain) and its passes fields stand
+    for 3C.a or 3C.b (`controlOf()`: the same id with `-b`). The blend is common,
+    and "sum of the data" is one field, so the choice goes away there.
   - **The eye** (`app/immersive.js`, `#eye-btn`, v108; as in cameratopo):
     `body.immersive` leaves only the map's panes and the eye in sight. The
     rule hides every child of `body` and `#app` but those, so a new floating
@@ -744,9 +763,11 @@ hashes.
     (`dataset.auto`). Editing them re-evaluates the cache only, as before.
   - **First visit.** `#welcome-card` shows while `localStorage
     ["simu-welcomed"]` is unset and no terrain is loaded; on a phone the
-    sheet peeks so the whole card fits. Its two example buttons, the two
-    first rows of 1A and the help window's button all call `runExample()`
-    (`app/examples.js`), which ends by clicking the ordinary run button.
+    sheet peeks so the whole card fits. Its two example buttons, group 0
+    (**0. Fluxos prontos**, v110) and the help window's button all call
+    `runExample()` (`app/examples.js`), which ends by clicking the ordinary
+    run button. Group 0 holds what runs a whole computation; 1A holds terrains
+    only — never put one in the other's list.
     - `sampa` reads `examples/sampa-30m.tif` and
       `examples/sampa-30m-setup.zip` from the site itself (committed, staged
       by `deploy.sh`, built by the scripts in `examples/`): streets, water,
@@ -757,6 +778,14 @@ hashes.
     - `ariquemes` is a live FABDEM read (`loadFabdemForView(area)`): a PAID
       path, so it has the credits gate, its two buttons are in `OFF_IDS`, and
       `#ex-fabdem-view`'s `finally` covers the loader.
+    - `standard` (FABDEM of the view, its streets, 200 census points, 200 kJ,
+      compared) and `segments` (the same, then 3C.c with 10 × 5 km, by its own
+      button) run where the map is: `FLOW_MAX_DEG2` refuses larger views. Both
+      are PAID paths. The streets are asked for the whole terrain
+      (`loadFgbNetwork(area)`), not for the view, which may have moved. Every
+      step checks that its terrain and its flow (`flowGen`) are still the
+      current ones. `placeCensusRefPoints()` answers "no_census" where nobody
+      was counted; the flow then spreads the points by Sobol and 2B says so.
     - An example's settings are LENT (`lendControls`/`giveBackControls`,
       `app/panel.js`): never written to `simu-params`, and put back when
       another terrain is loaded, except the ones the person changed. A new
@@ -1013,6 +1042,7 @@ node test-changelog.mjs                    # CHANGELOG.md parser + newest entry 
 node test-run-message.mjs                  # run-message builder ≡ keys the worker reads; every sender uses it
 node test-pool-merge.mjs                   # density-pool merge: every arrival order gives the same bits; reach count (lib/reach.js)
 node test-dual-scale.mjs                   # the passes' difference view: as much orange as blue on automatic
+node test-road-filter.mjs                  # 1B's main-road option: which ways stay out, which sources can tell
 node test-pair-flow.mjs                    # pair flow: lib/pair-flow.js + fields ≡ matrices on a compare run
 node census/test-census-sampler.mjs        # in-browser census sampler helpers (lib/census-sampler.js)
 node census/test-census-density.mjs        # census density harness end-to-end (needs npm install in census/)

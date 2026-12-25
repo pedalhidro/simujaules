@@ -1,7 +1,7 @@
 // The automatic ranges of the passes' difference view (lib/dual-scale.js):
 // streets in orange, free terrain in blue, each with its own range, as much of
 // one as of the other left on the map. Run: node test-dual-scale.mjs
-import { STREETS_RGB, TERRAIN_RGB, dualAutoRanges, dualRanges, intensity, reservoirRng, seenStrength } from "./lib/dual-scale.js";
+import { STREETS_RGB, TERRAIN_RGB, dualAutoRanges, dualRanges, intensity, maxAbove, reservoirRng, seenStrength } from "./lib/dual-scale.js";
 
 let failures = 0;
 const assert = (ok, what) => { console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failures++; };
@@ -88,6 +88,13 @@ console.log("typed ends");
   assert(terr.hiB === 7e-10 && terr.hi === auto.hi && terr.loB === auto.loB, "only the terrain's typed: the streets stay automatic");
   const low = dualRanges(a, b, { userMin: 1 });
   assert(low.hi > low.lo && low.hiB > low.loB, "a minimum above the maximum still gives a range");
+  // A minimum between the automatic maximum and the largest value: what passes
+  // it is painted (before v110 the maximum became the minimum + 1, and the
+  // whole colour went away).
+  const min = auto.hiB * 1.01, top = b.reduce((m, v) => Math.max(m, v), 0);
+  const peaks = dualRanges(a, b, { userMinB: min });
+  assert(top > min && peaks.loB === min && peaks.hiB === top && intensity(top, peaks.loB, peaks.hiB) === 1, "a minimum above the automatic maximum leaves the peaks in sight");
+  assert(maxAbove(1e-7, 1e-9) === 1e-6 && maxAbove(0, 0) === 1, "nothing above the minimum: ten times it");
 }
 
 if (failures) { console.error(`\n${failures} assertion(s) FAILED`); process.exit(1); }

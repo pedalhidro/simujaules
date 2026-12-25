@@ -181,6 +181,7 @@ CI (`.github/workflows/deploy.yml`) runs these on PRs and on pushes to `deploy`;
     node test-changelog.mjs                   # CHANGELOG.md parser, newest entry ≡ sw.js VERSION
     node test-run-message.mjs                 # the engine's run message: one builder, keys ≡ what the worker reads
     node test-pool-merge.mjs                  # density-pool merge is arrival-order independent; reach count
+    node test-road-filter.mjs                 # which main roads 1B leaves out
     node test-pair-flow.mjs                   # pair flow: helpers + fields ≡ matrices on a compare run
     node test-graph-engine.mjs                # graph-mode engine
     node test-dem-smoothing.mjs               # DEM pre-smoothing transform (lib/dem-smoothing.js)
