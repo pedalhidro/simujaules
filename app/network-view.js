@@ -92,12 +92,15 @@ export function networkConstraintActive() {
 // (three fields of this terrain do not fit). One answer for the run, the
 // estimate and the note under the option.
 const THREE_WAY_BYTES_PER_CELL = 64; // what the page holds of a three-way result at its peak
+// Do three fields of N cells fit this device? (A number typed in #max-workers
+// is the person vouching for more memory than the browser reports.)
+export const threeFieldsFit = (N) => THREE_WAY_BYTES_PER_CELL * N <= memBudgetBytes() || !!maxWorkersOverride();
 export function comparePlan() {
   const graph = graphModeActive();
   const on = (graph || networkConstraintActive()) && !!document.getElementById("vec-compare")?.checked;
   const kinds = state.streetKinds, N = state.dem ? state.dem.H * state.dem.W : 0;
   const why = graph ? "graph" : !kinds ? "unknown" : kinds.why ||
-    (THREE_WAY_BYTES_PER_CELL * N > memBudgetBytes() && !maxWorkersOverride() ? "big" : null);
+    (threeFieldsFit(N) ? null : "big");
   return { on, why, three: on && !why };
 }
 

@@ -12,6 +12,24 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v115 — 2026-12-25
+
+> **Fluxos prontos em áreas grandes: você decide.** Quando a parte do mapa é
+> grande, o fluxo padrão agora diz o tamanho e pergunta se é para calcular mesmo
+> assim, em vez de recusar. Se a memória do aparelho talvez não baste, ele avisa.
+
+- `app/examples.js`: `viewAccepted()` runs before anything moves. Up to
+  `FLOW_ASK_DEG2` (0.5 square degree, the old limit) there is no question; up to
+  `FGB_PULL_MAX_DEG2` (10, what the terrain and street loaders take) the person
+  answers; above it the flow is still refused, because the loaders would refuse.
+  `ask()` is a modal `<dialog>`: Escape is "no", and the map cannot move under it.
+- The warning about memory shows when not even one density worker fits the budget
+  (`densityWorkerBytes()`, taken out of `densityPoolSize()`, which never goes under
+  one worker): about 9 million cells on an iPhone, 35 million where the browser
+  reports 8 GB. Measured with stand-in data on a 16 GB machine: 123 million cells
+  ended the page. `threeFieldsFit()` (taken out of `comparePlan()`) says whether
+  the comparison will be of two.
+
 ## v114 — 2026-12-25
 
 > **Terreno, todas as vias e vias cicláveis, lado a lado.** A opção de comparar, em

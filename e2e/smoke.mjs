@@ -3500,6 +3500,7 @@ async function groupFirst(browser, port, F) {
             const m = /([NS])(\d+)([EW])(\d+)/.exec(url);
             const south = (m[1] === "S" ? -1 : 1) * +m[2], west = (m[3] === "W" ? -1 : 1) * +m[4], d = 1 / 3600;
             window.__flow.asked.push("terrain");
+            if (window.__flow.noTerrain) throw new Error("stand-in: no terrain");
             return { getImage: async () => ({
               fileDirectory: { getValue: () => null }, getOrigin: () => [west, south + 1], getResolution: () => [d, -d],
               readRasters: async ({ window: [x0, y0, x1, y1] }) => {
@@ -3526,14 +3527,43 @@ async function groupFirst(browser, port, F) {
             }
           };
         });
-        await look(-23.55, -46.63, 9);
+        await look(-23.55, -46.63, 7);
         await clickId(page, "flow-standard");
         await page.waitForTimeout(200);
         const err = await errorText();
-        if (!/grande demais/.test(err || "")) throw new Error("a view of hundreds of km was not refused: " + err);
+        if (!/grande demais/.test(err || "")) throw new Error("a view the loaders refuse was not refused: " + err);
         const r = await result();
-        if (r.asked.length || (await settings()) !== before) throw new Error("something moved: " + JSON.stringify(r));
+        if (r.asked.length || (await page.$(".ask-card")) || (await settings()) !== before) throw new Error("something moved: " + JSON.stringify(r));
         return { err };
+      });
+      // Large, and still within what the loaders take: the person decides. "No"
+      // (and Escape) leaves everything as it was; "yes" goes on to the terrain.
+      await step("u.flow-asks-before-a-large-view", async () => {
+        const question = () => page.evaluate(() => document.querySelector("dialog.ask-card[open]")?.innerText ?? null);
+        const ask = async (btn, zoom) => {
+          await look(-23.55, -46.63, zoom);
+          await clickId(page, btn);
+          await page.waitForSelector("dialog.ask-card[open]", { timeout: STEP_TIMEOUT });
+          return question();
+        };
+        // The same computer everywhere: 8 GB.
+        await page.evaluate(() => Object.defineProperty(navigator, "deviceMemory", { value: 8, configurable: true }));
+        const said = await ask("flow-standard", 9);
+        if (!/\d+ × \d+ km, \d+ milhões de células/.test(said) || !/memória/.test(said) || !/só entre/.test(said)) throw new Error("the question does not say how large: " + said);
+        await page.click(".ask-card .secondary");
+        const smaller = await ask("flow-segments", 10);
+        if (/memória|só entre/.test(smaller)) throw new Error("a warning about memory over a view that fits: " + smaller);
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(200);
+        const left = await result();
+        if (left.asked.length || (await question()) !== null || (await settings()) !== before) throw new Error("something moved after a no: " + JSON.stringify(left));
+        await page.evaluate(() => { window.__flow.noTerrain = true; });
+        await ask("flow-standard", 10);
+        await page.click(".ask-card .welcome-primary");
+        await page.waitForFunction(() => window.__flow.asked.includes("terrain"), null, { timeout: STEP_TIMEOUT });
+        await page.waitForFunction(() => !!document.getElementById("status").querySelector('span[style*="ff6b6b"]'), null, { timeout: STEP_TIMEOUT });
+        await page.evaluate(() => { window.__flow.noTerrain = false; window.__flow.asked = []; delete navigator.deviceMemory; });
+        return { said, smaller };
       });
       await step("u.flow-standard", async () => {
         await look(-23.55, -46.63, 15);
