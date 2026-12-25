@@ -23,6 +23,8 @@ history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 - `lib/cloud-files.js` (new): the table of the cloud's parts and `cloudFiles(what,
   rect)`. South America stays one file of each kind; the rest of the world is 13
   parts (amora's `scripts/build-mundo.py`, monthly, on R2 only).
+  The boxes follow the extracts' outlines, so a place asks only for the files that
+  hold its streets.
 - `fgbStreamArea()` (`app/network.js`) reads every file that holds an area as if
   they were one, for 1B, 1C and 1D; what crosses a cut is in both files and is
   handed over once (`featureKey`).

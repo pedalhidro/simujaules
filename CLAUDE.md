@@ -75,8 +75,10 @@ hashes.
   **The whole world** (v118): streets, lakes and rivers are one file each for South
   America (amora's `build-viario.py`, weekly) and 13 parts for the rest (amora's
   `build-mundo.py`, monthly, on R2 only). Which files hold an area:
-  `lib/cloud-files.js`, whose boxes are `build-mundo.py`'s `PARTES` — change both or
-  neither (a box too small leaves a place without streets and without an error).
+  `lib/cloud-files.js`, whose boxes follow, in steps, `build-mundo.py`'s `PARTES` AND
+  the extracts' outlines. Too small leaves a place without streets and without an
+  error; too large makes it depend on a file that has nothing for it (Nairobi on
+  Asia's). Change a cut in both; `test-cloud-files.mjs` holds the towns by the edges.
   Read an area with `fgbStreamArea(what, rect, …)`, never one file by name: at a
   cut the same street is in two files, and it hands it over once. A file that
   cannot be read fails the pull; half the streets must not pass for all.
