@@ -12,6 +12,44 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v114 — 2026-12-25
+
+> **Terreno, todas as vias e vias cicláveis, lado a lado.** A opção de comparar, em
+> 1B, agora faz três cálculos: pelo terreno livre, por todas as vias e só pelas
+> vias cicláveis (todas menos as vias expressas e avenidas principais sem
+> cicloinfra). Em *diferença*, no mapa, escolha o que comparar: os três juntos,
+> *terreno × todas*, *terreno × cicláveis* ou *todas × cicláveis*. Cada um tem a
+> sua cor, e a legenda diz o que cada cor é. O exemplo de São Paulo já vem assim.
+
+- `lib/scenarios.js` (new) holds the scenarios, their colours, the four difference
+  views and the mixing rule; the raster and the street-graph painter share it. With
+  two scenarios the picture is as before; with three, each pair has a colour of
+  its own. `lib/dual-scale.js` balances two or three colours.
+- 1B always loads every way and keeps two masks (`state.streetKinds`): all of them,
+  and those left once the main roads without cycling infrastructure are out. The
+  option to leave those out chooses which of the two a run keeps to, and the
+  comparison uses both. `comparePlan()` (`app/network-view.js`) is the one answer
+  to how many scenarios there will be, for the runner, the points, the estimate
+  and the note under the option. It stays at two, and says why, along the exact
+  street lines, with streets that do not tell the type of road, where both kinds
+  are the same, and on terrains too large for three.
+- In a comparison of three the points snap to cycling streets, so that the three
+  start from the same places. A bridge that belongs to a main road left out is no
+  way across for the cycling streets.
+- 3B adds the cycling streets' figures; a run with a destination draws the three
+  routes; the key on the map, the colours panel (one set of fields per colour) and
+  the shared picture name the colours.
+- The bundle holds the third scenario (`network_cycling.tif` or `network_all.tif`,
+  `energy_cycling.tif`, `energy_difference_cycling.tif`,
+  `energy_difference_streets.tif`, `passes_cycling.tif`, `reach_cycling.tif`,
+  their interpolated files, `path_cycling.geojson`). Older bundles open as before.
+- Several fields to interpolate go whole to one worker each instead of in bands:
+  ten fields take about 6 s on the São Paulo example, against 10 s, with the same
+  values.
+- `examples/build-setup.mjs --streets-only` renews the example's streets and keeps
+  its water, bridges and points.
+- Tests: e2e group `w`; `test-dual-scale.mjs` covers three colours and the mixing.
+
 ## v113 — 2026-12-25
 
 > **Ruas do terreno inteiro, e a escolha do cenário sempre no mapa.** As buscas de

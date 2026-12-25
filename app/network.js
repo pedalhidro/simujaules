@@ -10,7 +10,7 @@ import { progress, progressBar, status } from "./dom.js";
 import { FABDEM_ARCSEC, FABDEM_MAX_BYTES } from "./dem.js";
 import { installBridgesFromWays } from "./bridges.js";
 import { onNetworkCorridorsChanged } from "./water.js";
-import { applyNetworkLinesOverlay } from "./network-view.js";
+import { applyNetworkLinesOverlay, streetKindsOf } from "./network-view.js";
 import { kpiInvalidate } from "./points.js";
 import { writeRasterAsGeoTIFF } from "./geotiff.js";
 import { WGS84_WKT } from "./bundle.js";
@@ -427,8 +427,8 @@ export async function loadVectorNetwork(file) {
       const ti = db.exec(`PRAGMA table_info("${tableName}")`);
       if (ti.length) allCols = ti[0].values.map((v) => String(v[1]));
     } catch {}
-    const skipMain = skipMainRoads(), canSkip = skipMain && canTellRoads(allCols);
-    const tagCols = ["bridge", "tunnel", "layer", "name", "other_tags", ...(canSkip ? ROAD_TAG_COLUMNS : [])]
+    const skipMain = skipMainRoads(), told = canTellRoads(allCols);
+    const tagCols = ["bridge", "tunnel", "layer", "name", "other_tags", ...(told ? ROAD_TAG_COLUMNS : [])]
       .filter((c) => allCols.includes(c));
 
     // Resolve source CRS for proj4. WGS84 is built in; everything else
@@ -500,7 +500,7 @@ export async function loadVectorNetwork(file) {
 
     const lineWidth = Math.max(1, parseInt(document.getElementById("vec-width")?.value, 10) || 1);
     const halfWidth = (lineWidth - 1) >> 1;
-    const networkMask = new Uint8Array(W * H);
+    const all = new Uint8Array(W * H), cycling = told ? new Uint8Array(W * H) : null;
 
     const project = isSrcWgs ? (xy) => xy : (xy) => proj4(`EPSG:${srsId}`, "EPSG:4326", xy);
 
@@ -529,20 +529,22 @@ export async function loadVectorNetwork(file) {
       const layerRaw = get("layer") || otv("layer");
       return { isBridge: true, kind, layer: parseInt(layerRaw, 10) || (kind === "tunnel" ? -1 : 1), name: get("name") || otv("name") || null };
     };
-    let skipped = 0;
+    let nMain = 0;
     while (stmt.step()) {
       const row = stmt.get();
       const blob = row[0];
       scanned++;
-      if (canSkip && isMainRoadWithoutCycling((k) => columnOf(row, k) || packedTag(row, k))) { skipped++; continue; }
+      const main = told && isMainRoadWithoutCycling((k) => columnOf(row, k) || packedTag(row, k));
+      if (main) nMain++;
+      const out = main && skipMain; // rasterised for the comparison, not one of the streets in use
       // parseGpkgGeom is bounds-guarded, but wrap defensively so any single
       // malformed geometry is skipped rather than aborting the whole load.
       let lines = null;
       try { lines = parseGpkgGeom(blob); } catch { lines = null; }
       if (!lines) continue;
-      const tg = tagCols.length ? extractWayTags(row) : { isBridge: false };
+      const tg = tagCols.length && !out ? extractWayTags(row) : { isBridge: false };
       for (const coords of lines) {
-        const keepRender = collected !== null && storedVertices < VEC_RENDER_VERTEX_CAP;
+        const keepRender = !out && collected !== null && storedVertices < VEC_RENDER_VERTEX_CAP;
         // Build latlngs when rendering OR when this is a bridge/tunnel (we always
         // want a deck candidate's geometry, even past the render cap).
         const lineLatLngs = (keepRender || tg.isBridge) ? [] : null;
@@ -561,7 +563,8 @@ export async function loadVectorNetwork(file) {
               (prevR < 0 && r < 0) || (prevR >= H && r >= H) ||
               (prevC < 0 && c < 0) || (prevC >= W && c >= W)
             )) {
-              rasterLine(prevR, prevC, r, c, networkMask, W, H, halfWidth);
+              rasterLine(prevR, prevC, r, c, all, W, H, halfWidth);
+              if (cycling && !main) rasterLine(prevR, prevC, r, c, cycling, W, H, halfWidth);
             }
           }
           prevR = r; prevC = c;
@@ -574,7 +577,7 @@ export async function loadVectorNetwork(file) {
           console.warn(`[network] geometry over ${VEC_RENDER_VERTEX_CAP} vertices — vector rendering disabled, raster mask unaffected.`);
           collected = null;
         }
-        rasterised++;
+        if (!out) rasterised++;
       }
       if (scanned % 2000 === 0) {
         const frac = totalFeatures > 0 ? scanned / totalFeatures : 0;
@@ -592,6 +595,8 @@ export async function loadVectorNetwork(file) {
     stmt.free();
     progressBar.style.width = "100%";
 
+    const kinds = streetKindsOf(all, cycling, told);
+    const networkMask = skipMain && kinds.cycling ? kinds.cycling : all;
     let networkCells = 0;
     for (let i = 0; i < networkMask.length; i++) if (networkMask[i]) networkCells++;
 
@@ -600,7 +605,7 @@ export async function loadVectorNetwork(file) {
       return;
     }
 
-    if (networkCells === 0 && skipped && !rasterised) throw new Error(t("net.skip_main_all"));
+    if (skipMain && kinds.why === "none" && networkCells) throw new Error(t("net.skip_main_all"));
     if (networkCells === 0) {
       // Rasterised to nothing — almost always a CRS or geometry-type
       // mismatch with the DEM. DON'T store the mask: an empty mask AND'd
@@ -614,11 +619,12 @@ export async function loadVectorNetwork(file) {
     }
 
     state.networkMask = networkMask;
+    state.streetKinds = kinds;
     state.networkSrsId = srsId;
     state.networkFeatureCount = rasterised;
     document.getElementById("vec-meta").innerHTML =
       `EPSG:${srsId} · ` + t("status.net_meta_drawn", fmtNum(rasterised), fmtNum(networkCells), fmtNum(100 * networkCells / (W * H), 1)) +
-      (skipMain && !canSkip ? `<br/>${t("net.skip_main_file")}` : skippedLine(skipped));
+      (skipMain && !told ? `<br/>${t("net.skip_main_file")}` : kindsLine(kinds, skipMain, nMain));
     document.getElementById("vec-meta").removeAttribute("data-i18n");
     status.textContent = t("status.network_loaded");
     state.lastResult = null; // previous compute used the un-constrained mask
@@ -637,24 +643,31 @@ export async function loadVectorNetwork(file) {
 }
 
 // #net-skip-main: main roads without cycling infrastructure stay out of the
-// streets (the rule: lib/road-filter.js). It is applied while a source is read,
-// so the bridges taken "from the loaded streets" (1D) follow it too.
+// streets in use (the rule: lib/road-filter.js): the mask, the lines drawn and
+// followed, the bridges taken "from the loaded streets" (1D). Every source is
+// still read whole and told apart (state.streetKinds): the comparison runs on
+// all the streets and on the cycling ones, whatever the option says.
 const skipMainRoads = () => !!document.getElementById("net-skip-main")?.checked;
-const skippedLine = (n) => (n ? `<br/>${t("net.skip_main_done", fmtNum(n))}` : "");
+function kindsLine(kinds, skipMain, nMain) {
+  if (!nMain) return "";
+  if (skipMain) return `<br/>${t("net.skip_main_done", fmtNum(nMain))}`;
+  return kinds.cycling ? `<br/>${t("net.cycling_meta", fmtNum(kinds.cells), fmtNum(nMain))}` : "";
+}
 const sayable = (key) => Object.assign(new Error(t(key)), { sayable: true }); // a cause to show as it is
 
 // Rasterise an array of WGS84 polylines ([[lat,lng], …] each) onto the DEM
 // grid and install the result as the active network (mask, meta, rendering,
 // compute invalidation). Shared tail for non-gpkg network sources (OSM).
-// `skipped`: ways the main-road option left out. `part`: only the part of the
-// terrain that was in view was searched (streetsArea).
-function installNetworkFromLines(lines, srsId, sourceLabel, meta = null, skipped = 0, part = false) {
+// `meta[i]`: { deck, layer } of a line. `main[i]`: it is a main road without
+// cycling infrastructure; null when the source does not tell. `part`: only the
+// part of the terrain that was in view was searched (streetsArea).
+function installNetworkFromLines(lines, srsId, sourceLabel, { meta, main, skipMain, part }) {
   const { originX, originY, H, W, dx, dy } = state.dem;
   const lineWidth = Math.max(1, parseInt(document.getElementById("vec-width")?.value, 10) || 1);
   const halfWidth = (lineWidth - 1) >> 1;
-  const networkMask = new Uint8Array(W * H);
-  let rasterised = 0;
-  for (const coords of lines) {
+  const all = new Uint8Array(W * H), cycling = main ? new Uint8Array(W * H) : null;
+  for (let i = 0; i < lines.length; i++) {
+    const coords = lines[i];
     let prevR = null, prevC = null;
     for (const [lat, lng] of coords) {
       const c = Math.floor((lng - originX) / dx);
@@ -663,29 +676,38 @@ function installNetworkFromLines(lines, srsId, sourceLabel, meta = null, skipped
         (prevR < 0 && r < 0) || (prevR >= H && r >= H) ||
         (prevC < 0 && c < 0) || (prevC >= W && c >= W)
       )) {
-        rasterLine(prevR, prevC, r, c, networkMask, W, H, halfWidth);
+        rasterLine(prevR, prevC, r, c, all, W, H, halfWidth);
+        if (cycling && !main[i]) rasterLine(prevR, prevC, r, c, cycling, W, H, halfWidth);
       }
       prevR = r; prevC = c;
     }
-    rasterised++;
   }
+  const nMain = main ? main.reduce((n, m) => n + (m ? 1 : 0), 0) : 0;
+  const kinds = streetKindsOf(all, cycling, !!main);
+  // From here on, the streets in use.
+  const inUse = (_, i) => !(skipMain && main && main[i]);
+  const networkMask = skipMain && kinds.cycling ? kinds.cycling : all;
+  meta = meta.filter(inUse);
+  lines = lines.filter(inUse);
+  const rasterised = lines.length;
 
   let networkCells = 0;
   for (let i = 0; i < networkMask.length; i++) if (networkMask[i]) networkCells++;
-  if (networkCells === 0) {
+  if (networkCells === 0 || (skipMain && kinds.why === "none")) {
     status.innerHTML =
-      `<span style="color:#ff6b6b">${t("status.net_zero_cells_src", escapeHtml(sourceLabel))}</span>`;
+      `<span style="color:#ff6b6b">${networkCells ? t("net.skip_main_all") : t("status.net_zero_cells_src", escapeHtml(sourceLabel))}</span>`;
     return false;
   }
 
   state.networkMask = networkMask;
+  state.streetKinds = kinds;
   state.networkSrsId = srsId;
   state.networkFeatureCount = rasterised;
   document.getElementById("vec-meta").innerHTML =
     // Pulled streets say where they come from in plain words; a file keeps its label.
     `${/^(OSM|FGB)/.test(sourceLabel) ? t("net.src_osm") : escapeHtml(sourceLabel)} · ` +
     t("status.net_meta_drawn", fmtNum(rasterised), fmtNum(networkCells), fmtNum(100 * networkCells / (W * H), 1)) +
-    skippedLine(skipped) + (part ? `<br/>${t("net.part_only")}` : "");
+    kindsLine(kinds, skipMain, nMain) + (part ? `<br/>${t("net.part_only")}` : "");
   document.getElementById("vec-meta").removeAttribute("data-i18n");
   status.textContent = t("status.network_loaded");
   state.lastResult = null;
@@ -696,13 +718,13 @@ function installNetworkFromLines(lines, srsId, sourceLabel, meta = null, skipped
   // graph-mode bridge handling (Phase C).
   let vertices = 0;
   let kept = [];
-  let keptMeta = meta ? [] : null;
+  let keptMeta = [];
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
     vertices += ln.length;
     if (vertices > 2_000_000) { kept = null; keptMeta = null; break; }
     kept.push(ln);
-    if (keptMeta) keptMeta.push(meta[i] || null);
+    keptMeta.push(meta[i] || null);
   }
   state.networkLines = kept;
   state.networkLinesMeta = keptMeta;
@@ -776,12 +798,11 @@ export async function loadOsmNetwork() {
     const lines = [];
     const meta = []; // parallel { deck, layer } for graph-mode bridge handling
     const bridgeCandidates = []; // bridge/tunnel ways for the 1d "from network" feature
-    const skipMain = skipMainRoads();
-    let skipped = 0;
+    const skipMain = skipMainRoads(), main = [];
     for (const el of json.elements || []) {
       if (el.type === "way" && Array.isArray(el.geometry) && el.geometry.length > 1) {
         const tg = el.tags || {};
-        if (skipMain && isMainRoadWithoutCycling((k) => tg[k])) { skipped++; continue; }
+        main.push(isMainRoadWithoutCycling((k) => tg[k]));
         const latlngs = el.geometry.map((g) => [g.lat, g.lon]);
         lines.push(latlngs);
         const deck = (tg.bridge && tg.bridge !== "no") || tg.tunnel === "yes";
@@ -790,10 +811,11 @@ export async function loadOsmNetwork() {
         const layerParsed = parseInt(tg.layer, 10);
         const layer = Number.isFinite(layerParsed) ? layerParsed : (tg.tunnel === "yes" ? -1 : 1);
         meta.push(deck ? { deck: true, layer } : { deck: false, layer: 0 });
-        if (deck) bridgeCandidates.push({ latlngs, kind: tg.tunnel === "yes" ? "tunnel" : "bridge", layer, name: tg["bridge:name"] || tg.name || null });
+        if (deck && !(skipMain && main.at(-1))) bridgeCandidates.push({ latlngs, kind: tg.tunnel === "yes" ? "tunnel" : "bridge", layer, name: tg["bridge:name"] || tg.name || null });
       }
     }
-    if (!lines.length) throw sayable(skipped ? "net.skip_main_all" : "status.osm_no_ways");
+    if (!lines.length) throw sayable("status.osm_no_ways");
+    if (skipMain && main.every(Boolean)) throw sayable("net.skip_main_all");
     if (state.dem !== demRef) {
       status.textContent = t("status.load_superseded");
       return;
@@ -803,7 +825,7 @@ export async function loadOsmNetwork() {
     status.textContent = t("status.osm_rasterising", fmtNum(lines.length));
     // Let the status paint before the synchronous rasterise.
     await new Promise((r) => setTimeout(r, 0));
-    installNetworkFromLines(lines, 4326, "OSM highway=*", meta, skipped, part);
+    installNetworkFromLines(lines, 4326, "OSM highway=*", { meta, main, skipMain, part });
   } catch (err) {
     if (!err.sayable) console.error("[osm]", err);
     status.innerHTML = `<span style="color:#ff6b6b">${err.sayable ? escapeHtml(err.message) : t("status.osm_failed", escapeHtml(err.message))}</span>`;
@@ -940,12 +962,12 @@ export async function loadFgbNetwork() {
     // A streets file without them is refused, before its streets are read: loaded
     // whole, it would answer for a choice nobody made.
     const skipMain = skipMainRoads();
-    let canSkip = false, skipped = 0;
+    let main = null; // parallel to `lines`, once the file is known to tell
     const onHeader = (h) => {
-      canSkip = canTellRoads((h?.columns || []).map((c) => c.name));
-      if (skipMain && !canSkip) throw sayable("net.skip_main_cloud");
+      if (canTellRoads((h?.columns || []).map((c) => c.name))) main = [];
+      else if (skipMain) throw sayable("net.skip_main_cloud");
     };
-    const pushLine = (coords, p) => {
+    const pushLine = (coords, p, isMain) => {
       if (!Array.isArray(coords) || coords.length < 2) return;
       const latlngs = coords.map((c) => [c[1], c[0]]);   // [lng,lat] → [lat,lng]
       lines.push(latlngs);
@@ -954,7 +976,8 @@ export async function loadFgbNetwork() {
       const layerParsed = parseInt(p.layer, 10);
       const layer = Number.isFinite(layerParsed) ? layerParsed : (p.tunnel === "yes" ? -1 : 1);
       meta.push(deck ? { deck: true, layer } : { deck: false, layer: 0 });
-      if (deck) bridgeCandidates.push({ latlngs, kind: p.tunnel === "yes" ? "tunnel" : "bridge", layer, name: null });
+      if (main) main.push(isMain);
+      if (deck && !(skipMain && isMain)) bridgeCandidates.push({ latlngs, kind: p.tunnel === "yes" ? "tunnel" : "bridge", layer, name: null });
     };
     let n = 0;
     await fgbStream(VIARIO_FGB_URL, rect, (f) => {
@@ -964,12 +987,13 @@ export async function loadFgbNetwork() {
         status.textContent = t("status.fgb_progress", fmtNum(n));
         progressBar.style.width = `${Math.min(70, 20 + n / 400)}%`;
       }
-      if (skipMain && isMainRoadWithoutCycling((k) => p[k])) { skipped++; return; }
-      if (g?.type === "LineString") pushLine(g.coordinates, p);
-      else if (g?.type === "MultiLineString") for (const part of g.coordinates) pushLine(part, p);
+      const isMain = !!main && isMainRoadWithoutCycling((k) => p[k]);
+      if (g?.type === "LineString") pushLine(g.coordinates, p, isMain);
+      else if (g?.type === "MultiLineString") for (const part of g.coordinates) pushLine(part, p, isMain);
     }, onHeader);
-    if (skipMain && !canSkip) throw sayable("net.skip_main_cloud"); // no header came
-    if (!lines.length) throw sayable(skipped ? "net.skip_main_all" : "status.fgb_no_ways");
+    if (skipMain && !main) throw sayable("net.skip_main_cloud"); // no header came
+    if (!lines.length) throw sayable("status.fgb_no_ways");
+    if (skipMain && main.every(Boolean)) throw sayable("net.skip_main_all");
     if (state.dem !== demRef) {
       status.textContent = t("status.load_superseded");
       return;
@@ -978,7 +1002,7 @@ export async function loadFgbNetwork() {
     progressBar.style.width = "80%";
     status.textContent = t("status.osm_rasterising", fmtNum(lines.length));
     await new Promise((r) => setTimeout(r, 0));   // let the status paint
-    installNetworkFromLines(lines, 4326, "FGB viário (América do Sul)", meta, skipped, part);
+    installNetworkFromLines(lines, 4326, "FGB viário (América do Sul)", { meta, main, skipMain, part });
   } catch (err) {
     if (!err.sayable) console.error("[fgb-net]", err);
     status.innerHTML = `<span style="color:#ff6b6b">${err.sayable ? escapeHtml(err.message) : t("status.fgb_failed")}</span>`; // the cause is in the console

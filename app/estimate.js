@@ -7,10 +7,10 @@ import { costAlphaEquiv, readCost } from "./panel.js";
 import { WORKER_URL } from "./boot.js";
 import { state } from "./state.js";
 import { backendSpecForEstimate, computeMode } from "./compute-source.js";
-import { networkConstraintActive } from "./network-view.js";
+import { comparePlan, networkConstraintActive, syncCompareNote } from "./network-view.js";
 import { graphModeActive } from "./graph-mode.js";
 import {
-  backendServesNDirs, densityEngine, densityPoolSize, interpPoolSize, readPairFlowOpts, singleEngine,
+  backendServesNDirs, densityEngine, densityPoolSize, interpPoolSize, memBudgetBytes, readPairFlowOpts, singleEngine,
   wasmSpeedup,
 } from "./engines.js";
 import { buildComputeGrid, buildPortals } from "./grid.js";
@@ -208,13 +208,17 @@ function predictInterpMs(opts) {
   if (!opts.interp || !(opts.N > 0)) return 0;
   const poolN = opts.graph ? 1 : interpPoolSize(opts.N, state.dem?.H || 1);
   // A density run computed in the browser fills two fields: the energy and
-  // the reach count (v106). The compute server hands over no count.
-  const fields = opts.wantDensity && !opts.graph && !opts.backend ? 2 : 1;
-  const fill = fields * INTERP_MS_PER_CELL * opts.N * Math.max(1, opts.interpMaxDist || 50);
-  const smooth = fields * INTERP_SMOOTH_MS_PER_CELL * opts.N * (opts.smoothIters || 0);
-  // The IDW fill is banded across the pool; smoothing is a single post-merge
-  // worker pass, so it is NOT divided by poolN (poolN=1 in graph mode → same).
-  return fill / poolN + smooth;
+  // the reach count (v106). The compute server hands over no count. A
+  // comparison also fills the differences, and the cycling streets when they
+  // are a scenario of their own (run.js finishDensityOutputs).
+  const fields = (opts.scenarios === 3 ? 5 : opts.scenarios === 2 || opts.graphCompare ? 2 : 1) *
+    (opts.wantDensity && !opts.graph && !opts.backend ? 2 : 1);
+  const fill = INTERP_MS_PER_CELL * opts.N * Math.max(1, opts.interpMaxDist || 50);
+  const smooth = INTERP_SMOOTH_MS_PER_CELL * opts.N * (opts.smoothIters || 0);
+  // One field: the IDW fill is banded across the pool, and smoothing is a
+  // single post-merge worker pass, NOT divided by poolN. Several (runInterps):
+  // each goes whole to one worker, poolN at a time.
+  return fields > 1 ? Math.ceil(fields / poolN) * (fill + smooth) : fill / poolN + smooth;
 }
 
 function exploredCells(cal, N, eMax, alpha) {
@@ -248,6 +252,13 @@ export function predictComputeMs(cal, opts, applyCorr) {
     // density pool) — add its cost via the raster model (graph off, browser).
     if (opts.graphCompare) ms += predictComputeMs(cal, { ...opts, graph: false, backend: false }, false);
     return applyCorr ? ms * (cal.corrGraph || 1) : ms;
+  }
+
+  // A comparison runs the same computation once per scenario; from one point
+  // they run side by side when they fit (startCompareSingles).
+  if (opts.scenarios > 1) {
+    const slots = wantDensity ? 1 : Math.max(1, Math.floor(memBudgetBytes() / ((mode === "round" ? 55 : 38) * N)));
+    return Math.ceil(opts.scenarios / slots) * predictComputeMs(cal, { ...opts, scenarios: 1 }, applyCorr);
   }
 
   const explored = exploredCells(cal, N, eMax, alpha);
@@ -353,7 +364,7 @@ export function currentRunOpts(cal, N) {
     pair: readPairFlowOpts().on,
     graph,
     // Graph-mode compare also runs a full-DEM unconstrained raster scenario.
-    graphCompare: graph && !!document.getElementById("vec-compare")?.checked,
+    graphCompare: graph && comparePlan().on,
     netEdges: graph ? networkEdgeCount() : 0,
     interp,
     interpMaxDist: Math.max(1, parseInt(document.getElementById("net-interp-max-dist")?.value, 10) || 50),
@@ -364,7 +375,8 @@ export function currentRunOpts(cal, N) {
   // with what actually ran (noteRunEngine). Backend and graph runs: no wasm.
   opts.hasNet = networkConstraintActive();
   if (opts.pair) opts.backend = false;
-  const compare = opts.hasNet && !!document.getElementById("vec-compare")?.checked;
+  const plan = comparePlan(), compare = opts.hasNet && plan.on;
+  opts.scenarios = graph || !compare ? 1 : plan.three ? 3 : 2;
   opts.wasm = (opts.backend || graph) ? null
     : opts.wantDensity
       ? densityEngine({ N, K: opts.refs, round: mode === "round", nDirs: opts.nDirs, hasNet: opts.hasNet, pair: opts.pair })
@@ -374,6 +386,7 @@ export function currentRunOpts(cal, N) {
 }
 
 export function estimateRunTime() {
+  syncCompareNote(); // it depends on the same controls
   // Cloud transfer-size estimate (always reconciled — even before a DEM/probe).
   updateCloudTransferEstimate();
 

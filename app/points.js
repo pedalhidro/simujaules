@@ -11,7 +11,7 @@ import { escapeHtml, state } from "./state.js";
 import { runBtn, status } from "./dom.js";
 import { drawMode } from "./draw.js";
 import {
-  latLngToPixel, networkConstraintActive, pixelToLatLng, snapToNetwork,
+  latLngToPixel, networkConstraintActive, pixelToLatLng, pointStreets, snapToNetwork,
 } from "./network-view.js";
 import { estimateRunTime } from "./estimate.js";
 import { maxsegAnchorArmed, maxsegAnchorTap } from "./maxseg.js";
@@ -49,7 +49,7 @@ function resolveCell(latlng) {
   if (!effectivePassableAt(idx)) return { error: t("imp.cell_blocked") };
   // Snap searches the whole grid, so this only fires when the network
   // rasterised to zero usable cells (CRS/geometry mismatch with the DEM).
-  if (networkConstraintActive() && !state.networkMask[idx]) return { error: t("status.net_no_snap_click"), red: true };
+  if (networkConstraintActive() && !pointStreets()[idx]) return { error: t("status.net_no_snap_click"), red: true };
   return { px, snapped: px[0] !== rawPx[0] || px[1] !== rawPx[1] };
 }
 function showCellError(res) {
@@ -531,7 +531,7 @@ export function placeRandomRefPoints(n) {
     if (!mask[r * W + c]) continue;
     if (constrained) {
       [r, c] = snapToNetwork([r, c]);
-      if (!state.networkMask[r * W + c]) continue; // empty network
+      if (!pointStreets()[r * W + c]) continue; // empty network
     }
     const key = r * W + c;
     if (seen.has(key)) continue;
@@ -652,7 +652,7 @@ export async function placeCensusRefPoints(want) {
       let rc = latLngToPixel(L.latLng(lat, lng));
       if (rc && constrained) {
         rc = snapToNetwork(rc);
-        if (!state.networkMask[rc[0] * state.dem.W + rc[1]]) rc = null;
+        if (!pointStreets()[rc[0] * state.dem.W + rc[1]]) rc = null;
       }
       if (rc && effectivePassableAt(rc[0] * state.dem.W + rc[1])) valid.push(rc);
       else skipped++;

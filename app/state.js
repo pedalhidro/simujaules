@@ -90,6 +90,12 @@ export const state = {
   // DEM mask before every compute so analysis is constrained to network
   // cells. networkSrsId stamps the source CRS so we can warn on DEM swap.
   networkMask: null,
+  // The loaded streets by kind (network-view.js streetKindsOf): { all, cycling,
+  // why, cells } — two masks like networkMask, which is one of them (the
+  // cycling one when 1B leaves the main roads out). `cycling` is null, and
+  // `why` says so, when the source does not tell or there is nothing to tell
+  // apart. What the three-way comparison runs on.
+  streetKinds: null,
   networkSrsId: null,
   networkFeatureCount: 0,
   // Parsed network geometry in WGS84 ([[lat,lng], …] per line), kept so the
@@ -166,6 +172,10 @@ export const state = {
   // Which ready-made example is on screen ("sampa" | "ariquemes" | null) —
   // set by app/examples.js, dropped when another terrain arrives. Display only.
   example: null,
+  // The scenarios whose passes are painted together, each in its colour
+  // (lib/scenarios.js), or null: one field. Set by the painters (render.js,
+  // graph-mode.js) for the key and its colours panel.
+  passesChannels: null,
   // Accessibility KPI cache from the last density run that carried the
   // pairwise ref↔ref energy matrix. { mat (Float32 K×K, OUTBOUND rows:
   // mat[i*K+j] = energy for ref i's trip to ref j under the run's mode),

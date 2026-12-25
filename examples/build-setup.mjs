@@ -4,6 +4,8 @@
 //
 //   (cd e2e && npm ci)
 //   node examples/build-setup.mjs            # ~1 min, ~150 MB of range reads
+//   node examples/build-setup.mjs --streets-only   # ~70 MB: the streets anew,
+//                                 # the water, bridges and points as they are
 //
 // The pulls are PAID storage (the public credits): run it when the data should
 // be refreshed, not in CI. Options: --proxy <url> for a machine that reaches
@@ -18,6 +20,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = path.join(ROOT, "examples", "sampa-30m-setup.zip");
 const { chromium } = createRequire(path.join(ROOT, "e2e", "package.json"))("playwright");
 const proxyArg = process.argv.indexOf("--proxy");
+const old = process.argv.includes("--streets-only") ? fs.readFileSync(OUT).toString("base64") : null;
 const proxy = proxyArg > 0 ? { server: process.argv[proxyArg + 1], bypass: "127.0.0.1" } : undefined;
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
@@ -40,7 +43,7 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.waitForFunction(() => typeof JSZip !== "undefined" && typeof flatgeobuf !== "undefined");
 
-  const b64 = await page.evaluate(async () => {
+  const b64 = await page.evaluate(async (old) => {
     const [{ state }, { map }, dem, net, water, bridges, points, tiff] = await Promise.all(
       ["state", "map", "dem", "network", "water", "bridges", "points", "geotiff"].map((m) => import(`./app/${m}.js`)));
     const $ = (id) => document.getElementById(id);
@@ -56,7 +59,21 @@ try {
     const { bbox, H, W } = state.dem;
     map.fitBounds([[bbox.ymin, bbox.xmin], [bbox.ymax, bbox.xmax]], { animate: false }); // the pulls read view ∩ terrain
     await net.loadFgbNetwork();
-    need(state.networkMask, "streets");
+    need(state.networkMask && state.streetKinds?.cycling, "streets of both kinds");
+    const save = (zip) => zip.generateAsync({ type: "base64", compression: "DEFLATE", compressionOptions: { level: 9 } });
+    const streets = (zip) => {
+      zip.file("network.tif", tiff.writeRasterAsGeoTIFF(state.streetKinds.all, state.dem, "uint8"));
+      zip.file("network_cycling.tif", tiff.writeRasterAsGeoTIFF(state.streetKinds.cycling, state.dem, "uint8"));
+    };
+    if (old) {
+      const zip = await JSZip.loadAsync(old, { base64: true });
+      const md = JSON.parse(await zip.file("metadata.jsonld").async("string"));
+      md.network.featureCount = state.networkFeatureCount;
+      md.streetsUpdated = new Date().toISOString().slice(0, 10);
+      zip.file("metadata.jsonld", JSON.stringify(md));
+      streets(zip);
+      return save(zip);
+    }
     await water.loadFgbWater();
     need(state.impassable, "water");
     await bridges.loadFgbBridges();
@@ -108,11 +125,11 @@ try {
     };
     const zip = new JSZip();
     zip.file("metadata.jsonld", JSON.stringify(md));
-    zip.file("network.tif", tiff.writeRasterAsGeoTIFF(state.networkMask, d, "uint8"));
+    streets(zip);
     zip.file("impassable.tif", tiff.writeRasterAsGeoTIFF(state.impassable, d, "uint8"));
     zip.file("bridges.geojson", JSON.stringify(fc));
-    return zip.generateAsync({ type: "base64", compression: "DEFLATE", compressionOptions: { level: 9 } });
-  });
+    return save(zip);
+  }, old);
   fs.writeFileSync(OUT, Buffer.from(b64, "base64"));
   console.log(`${path.relative(ROOT, OUT)}: ${(fs.statSync(OUT).size / 1024).toFixed(0)} KB`);
 } finally {

@@ -11,6 +11,7 @@ import { markBridgesDirty } from "./bridges.js";
 import { restoreDrawnGeometry } from "./draw.js";
 import { markImpassableDirty } from "./water.js";
 import { applyLayerControls } from "./render.js";
+import { syncCompareNote } from "./network-view.js";
 import { syncComputeSourceUI } from "./engines.js";
 import { COLORMAPS, applyColormapToLegend, setActiveColormap } from "./colormaps.js";
 import { syncGuide } from "./guide.js";
@@ -48,6 +49,7 @@ export function syncLoadedHighlights() {
   setGroupStatus("load-dem-group", state.dem ? "green" : "");
   const apply = (loaded, id) => loaded ? (document.getElementById(id)?.checked ? "green" : "orange") : "";
   setGroupStatus("network-group", apply(!!state.networkMask, "vec-constrain"));
+  syncCompareNote();
   // 1C / 1D: drawn geometry counts as ready (green) on its own — even with no
   // loaded mask/network/bridge file (it's applied to the compute directly).
   const hasDrawnImp = !!((state.drawnImpassable && state.drawnImpassable.length) ||
@@ -161,6 +163,7 @@ const PERSIST_IDS = [
   "passes-visible", "passes-opacity", "passes-source", "passes-vmin", "passes-vmax",
   "passes-gamma", "passes-mean-window", "passes-blend",
   "passes-vmin-b", "passes-vmax-b", "passes-gamma-b", "passes-mean-window-b",
+  "passes-vmin-c", "passes-vmax-c", "passes-gamma-c", "passes-mean-window-c",
   "maxseg-len", "maxseg-turn", "maxseg-elong", "maxseg-lookback", "maxseg-nseg",
   "maxseg-spacing", "maxseg-cell", "maxseg-effort", "maxseg-colormap",
 ];

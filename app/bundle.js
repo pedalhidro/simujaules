@@ -12,7 +12,7 @@ import { installBridgesFromWays } from "./bridges.js";
 import { bridgeOverlayOpacity, bridgesToFC } from "./draw.js";
 import { updateCorridorAvailability, updateImpassableMeta } from "./water.js";
 import {
-  networkLineOpacity, networkLineWidthM, updateNetworkLineStyle,
+  networkLineOpacity, networkLineWidthM, streetKindsOf, updateNetworkLineStyle,
 } from "./network-view.js";
 import { graphJunctionMode } from "./graph-mode.js";
 import {
@@ -35,6 +35,37 @@ import {
 import {
   bridgesEnabled, corridorOffsetMetres, impassableEnabled, recomputeCorridors,
 } from "./grid.js";
+import { ENERGY_DIFFERENCE } from "../lib/scenarios.js";
+
+// Where a comparison's rasters live in the bundle and in the result
+// (state.lastResult[map][key], lib/scenarios.js); `out`: the metadata's name.
+// The run's own scenario is energy.tif / passes.tif / reach.tif.
+const SCENARIO_FILES = [
+  { out: "energyUnconstrained", file: "energy_unconstrained.tif", type: "Float32", map: "energyAlt", key: "unconstrained" },
+  { out: "energyCycling", file: "energy_cycling.tif", type: "Float32", map: "energyAlt", key: "cycling" },
+  { out: "energyDifference", file: "energy_difference.tif", type: "Float32", map: "energyAlt", key: "difference" },
+  { out: "energyDifferenceCycling", file: "energy_difference_cycling.tif", type: "Float32", map: "energyAlt", key: "difference-cycling" },
+  { out: "energyDifferenceStreets", file: "energy_difference_streets.tif", type: "Float32", map: "energyAlt", key: "difference-streets" },
+  { out: "passesUnconstrained", file: "passes_unconstrained.tif", type: "Float64", map: "passesAlt", key: "unconstrained" },
+  { out: "passesCycling", file: "passes_cycling.tif", type: "Float64", map: "passesAlt", key: "cycling" },
+];
+const REACH_FILES = [ // state.lastResult.reach[map][key]
+  { out: "reachUnconstrained", file: "reach_unconstrained.tif", map: "counts", key: "unconstrained" },
+  { out: "reachCycling", file: "reach_cycling.tif", map: "counts", key: "cycling" },
+  { out: "reachInterpolated", file: "reach_interpolated.tif", map: "fills", key: "constrained" },
+  { out: "reachCyclingInterpolated", file: "reach_cycling_interpolated.tif", map: "fills", key: "cycling" },
+  { out: "reachDifferenceInterpolated", file: "reach_difference_interpolated.tif", map: "fills", key: "difference" },
+  { out: "reachDifferenceCyclingInterpolated", file: "reach_difference_cycling_interpolated.tif", map: "fills", key: "difference-cycling" },
+  { out: "reachDifferenceStreetsInterpolated", file: "reach_difference_streets_interpolated.tif", map: "fills", key: "difference-streets" },
+];
+// network.tif is the streets in use; the other kind goes beside it.
+function otherStreets() {
+  const kinds = state.streetKinds;
+  if (!state.networkMask || !kinds?.cycling) return null;
+  return state.networkMask === kinds.cycling
+    ? { file: "network_all.tif", mask: kinds.all }
+    : { file: "network_cycling.tif", mask: kinds.cycling };
+}
 
 // ------- Bundle download / reload -------
 // `metadata.jsonld` captures everything needed to reproduce the run from the
@@ -374,6 +405,8 @@ function buildMetadata(result, withOutputs = true) {
       pathLengthM: result?.pathLengthM ?? null,
       pathAltEnergy:  result?.pathAltEnergy ?? null,
       pathAltLengthM: result?.pathAltLengthM ?? null,
+      pathCyclingEnergy:  result?.pathCyclingEnergy ?? null,
+      pathCyclingLengthM: result?.pathCyclingLengthM ?? null,
     },
   };
 
@@ -392,6 +425,11 @@ function buildMetadata(result, withOutputs = true) {
         type:   "Uint8",
         shape:  [dem.H, dem.W],
         file:   "network.tif",
+      } : null,
+      // The other kind of streets (state.streetKinds): beside all of them the
+      // cycling ones, or the other way round when those are the ones in use.
+      networkOther: otherStreets() ? {
+        format: "GeoTIFF", type: "Uint8", shape: [dem.H, dem.W], file: otherStreets().file,
       } : null,
       impassable: state.impassable ? {
         format: "GeoTIFF",
@@ -421,21 +459,17 @@ function buildMetadata(result, withOutputs = true) {
         shape:  [dem.H, dem.W],
         file:   "passes.tif",
       } : null;
-      // Alternate ("compare with the unconstrained / no-network") scenario: the
-      // unconstrained energy + passes and the precomputed (network-masked, interp-
-      // filled) difference field — what the difference/unconstrained views render.
+      // The other scenarios of a comparison (free terrain; the cycling streets,
+      // v114) and the precomputed (network-masked, interp-filled) differences —
+      // what those views render: SCENARIO_FILES.
       // Only the GRID compare path writes these (graph-mode alt lives on
       // state.lastGraphResult, not exported yet) — kept as a redundant guard,
       // harmless now that the caller already passes result:null for graph mode.
-      md.outputs.energyUnconstrained = (!state.lastGraphResult && result.energyAlt?.unconstrained) ? {
-        format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file: "energy_unconstrained.tif",
-      } : null;
-      md.outputs.energyDifference = (!state.lastGraphResult && result.energyAlt?.difference) ? {
-        format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file: "energy_difference.tif",
-      } : null;
-      md.outputs.passesUnconstrained = (!state.lastGraphResult && result.passesAlt?.unconstrained) ? {
-        format: "GeoTIFF", type: "Float64", shape: [dem.H, dem.W], file: "passes_unconstrained.tif",
-      } : null;
+      for (const { out, type, file, map, key } of SCENARIO_FILES) {
+        md.outputs[out] = !state.lastGraphResult && result[map]?.[key] ? {
+          format: "GeoTIFF", type, shape: [dem.H, dem.W], file,
+        } : null;
+      }
       // Reach (v94): the share of the run's reference points that arrive at
       // each cell, in percent (0 = none). `referencePoints` is the divisor —
       // with it the page reads the engine's own count back on reload.
@@ -444,20 +478,15 @@ function buildMetadata(result, withOutputs = true) {
         format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file: "reach.tif",
         unit: "percent", referencePoints: reach.refs, energyLimited: !!reach.limited,
       } : null;
-      md.outputs.reachUnconstrained = (reach && reach.unconstrained) ? {
-        format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file: "reach_unconstrained.tif",
-        unit: "percent", referencePoints: reach.refs,
-      } : null;
-      // The same shares interpolated off the streets (v106), for a run that
-      // interpolated its energy: what the map draws. reach.tif stays the count.
-      md.outputs.reachInterpolated = (reach && reach.fill) ? {
-        format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file: "reach_interpolated.tif",
-        unit: "percent", referencePoints: reach.refs,
-      } : null;
-      md.outputs.reachDifferenceInterpolated = (reach && reach.differenceFill) ? {
-        format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file: "reach_difference_interpolated.tif",
-        unit: "percent", referencePoints: reach.refs,
-      } : null;
+      // The other scenarios' counts, and the same shares interpolated off the
+      // streets (v106) for a run that interpolated its energy: what the map
+      // draws. reach.tif stays the count.
+      for (const { out, file, map, key } of REACH_FILES) {
+        md.outputs[out] = reach && reach[map][key] ? {
+          format: "GeoTIFF", type: "Float32", shape: [dem.H, dem.W], file,
+          unit: "percent", referencePoints: reach.refs,
+        } : null;
+      }
       md.outputs.routes = result.routes && result.routes.length ? {
         format: "GeoJSON",
         file:   "routes.geojson",
@@ -469,6 +498,10 @@ function buildMetadata(result, withOutputs = true) {
       md.outputs.pathAlt = result.pathAlt && result.pathAlt.length ? {
         format: "GeoJSON",
         file:   "path_alt.geojson",
+      } : null;
+      md.outputs.pathCycling = result.pathCycling && result.pathCycling.length ? {
+        format: "GeoJSON",
+        file:   "path_cycling.geojson",
       } : null;
     }
   }
@@ -601,29 +634,21 @@ export async function downloadBundle() {
     if (r.passes && !graphMode) {
       zip.file("passes.tif",  new Uint8Array(writeRasterAsGeoTIFF(r.passes, dem, "float64")));
     }
-    // Alternate scenario for a "Comparar com cenário sem rede" (compare) run:
-    // the unconstrained energy/passes and the saved difference field, so the
-    // difference / unconstrained views survive a reload (not just the toggle).
-    if (r.energyAlt?.unconstrained && !graphMode) {
-      zip.file("energy_unconstrained.tif", new Uint8Array(writeRasterAsGeoTIFF(r.energyAlt.unconstrained, dem, "float32", ENERGY_NODATA_MD)));
-    }
-    if (r.energyAlt?.difference && !graphMode) {
-      zip.file("energy_difference.tif", new Uint8Array(writeRasterAsGeoTIFF(r.energyAlt.difference, dem, "float32", ENERGY_NODATA_MD)));
-    }
-    if (r.passesAlt?.unconstrained && !graphMode) {
-      zip.file("passes_unconstrained.tif", new Uint8Array(writeRasterAsGeoTIFF(r.passesAlt.unconstrained, dem, "float64")));
+    // The other scenarios of a comparison and the saved differences, so all its
+    // views survive a reload (not just the toggle).
+    for (const { type, file, map, key } of SCENARIO_FILES) {
+      const field = !graphMode && r[map]?.[key];
+      if (field) zip.file(file, new Uint8Array(writeRasterAsGeoTIFF(field, dem, type.toLowerCase(), map === "energyAlt" ? ENERGY_NODATA_MD : undefined)));
     }
     // Reach: percent of the run's reference points per cell (0 is a value —
-    // "no point arrives" — not nodata). The terrain scenario of a compare
-    // rides along; their difference is recomputed on reload.
+    // "no point arrives" — not nodata). The other scenarios of a compare
+    // ride along; their differences are recomputed on reload.
     if (r.reach && !graphMode) {
-      zip.file("reach.tif", new Uint8Array(writeRasterAsGeoTIFF(reachPercentRaster(r.reach.count, r.reach.refs), dem, "float32")));
-      if (r.reach.unconstrained) {
-        zip.file("reach_unconstrained.tif", new Uint8Array(writeRasterAsGeoTIFF(reachPercentRaster(r.reach.unconstrained, r.reach.refs), dem, "float32")));
-      }
-      const steps = r.reach.refs * reachFillUnit(r.reach.refs);
-      for (const [name, fill] of [["reach_interpolated.tif", r.reach.fill], ["reach_difference_interpolated.tif", r.reach.differenceFill]]) {
-        if (fill) zip.file(name, new Uint8Array(writeRasterAsGeoTIFF(reachPercentRaster(fill, steps), dem, "float32")));
+      const { refs, counts } = r.reach, steps = refs * reachFillUnit(refs);
+      zip.file("reach.tif", new Uint8Array(writeRasterAsGeoTIFF(reachPercentRaster(counts.constrained, refs), dem, "float32")));
+      for (const { file, map, key } of REACH_FILES) {
+        const field = r.reach[map][key];
+        if (field) zip.file(file, new Uint8Array(writeRasterAsGeoTIFF(reachPercentRaster(field, map === "fills" ? steps : refs), dem, "float32")));
       }
     }
     // The rasterised network mask reproduces the constrained compute even
@@ -631,6 +656,8 @@ export async function downloadBundle() {
     // cell GeoTIFF (uint8) so QGIS can also display it as a raster mask.
     if (state.networkMask) {
       zip.file("network.tif", new Uint8Array(writeRasterAsGeoTIFF(state.networkMask, dem, "uint8")));
+      const other = otherStreets();
+      if (other) zip.file(other.file, new Uint8Array(writeRasterAsGeoTIFF(other.mask, dem, "uint8")));
     }
     // The resampled impassable mask (DEM-aligned uint8) reproduces the blocked
     // water + bridge corridors on reload without re-uploading the source raster.
@@ -662,6 +689,13 @@ export async function downloadBundle() {
         length_m: r.pathAltLengthM,
       }, md.params.mode), null, 2));
     }
+    if (r.pathCycling && r.pathCycling.length && !graphMode) {
+      zip.file("path_cycling.geojson", JSON.stringify(pathFCFromIndices(r.pathCycling, dem, {
+        scenario: "cycling",
+        energy: r.pathCyclingEnergy,
+        length_m: r.pathCyclingLengthM,
+      }, md.params.mode), null, 2));
+    }
     // "Follow the vectors" result → per-edge GeoJSON (passes/energy/length).
     if (state.lastGraphResult) {
       zip.file("graph_edges.geojson", JSON.stringify(
@@ -670,7 +704,7 @@ export async function downloadBundle() {
 
     // KNOWN LIMITATION (documented, not fixed here): for a huge compare run
     // (e.g. 135M cells with passes) the GeoTIFF copies above (~4 GB: energy
-    // f32 + passes f64 + the three *_unconstrained/*_difference variants)
+    // f32 + passes f64 + the *_unconstrained/*_cycling/*_difference variants)
     // are all held in `zip` at once, and generateAsync({type:"blob"}) then
     // accumulates the whole archive into a second in-memory buffer on top of
     // that — plus state.lastResult's own ~3.8 GB. `streamFiles: true` does
@@ -755,28 +789,14 @@ export async function readBundleArchive(buf) {
   } else if (pBin) {
     bin.passes = new Float64Array(await pBin.async("arraybuffer"));
   }
-  // Alternate-scenario rasters (compare view): unconstrained energy/passes +
-  // the saved difference field. Held on `bin` so the pending-DEM replay picks
-  // them up too; reconstructed onto state.lastResult.energyAlt/passesAlt below.
-  const euTif = zip.file("energy_unconstrained.tif");
-  capEntry(euTif, "energy_unconstrained.tif", RASTER_CAP);
-  if (euTif) bin.energyUnconstrained = await readRasterFromGeoTIFF(await euTif.async("arraybuffer"), "float32");
-  const edTif = zip.file("energy_difference.tif");
-  capEntry(edTif, "energy_difference.tif", RASTER_CAP);
-  if (edTif) bin.energyDifference = await readRasterFromGeoTIFF(await edTif.async("arraybuffer"), "float32");
-  const puTif = zip.file("passes_unconstrained.tif");
-  capEntry(puTif, "passes_unconstrained.tif", RASTER_CAP);
-  if (puTif) bin.passesUnconstrained = await readRasterFromGeoTIFF(await puTif.async("arraybuffer"), "float64");
-  const rcTif = zip.file("reach.tif");
-  capEntry(rcTif, "reach.tif", RASTER_CAP);
-  if (rcTif) bin.reachPct = await readRasterFromGeoTIFF(await rcTif.async("arraybuffer"), "float32");
-  const ruTif = zip.file("reach_unconstrained.tif");
-  capEntry(ruTif, "reach_unconstrained.tif", RASTER_CAP);
-  if (ruTif) bin.reachUnconstrainedPct = await readRasterFromGeoTIFF(await ruTif.async("arraybuffer"), "float32");
-  for (const [name, key] of [["reach_interpolated.tif", "reachFillPct"], ["reach_difference_interpolated.tif", "reachDiffFillPct"]]) {
-    const f = zip.file(name);
-    capEntry(f, name, RASTER_CAP);
-    if (f) bin[key] = await readRasterFromGeoTIFF(await f.async("arraybuffer"), "float32");
+  // The other scenarios' rasters (compare view) and the saved differences, by
+  // file name. Held on `bin` so the pending-DEM replay picks them up too;
+  // reconstructed onto state.lastResult below.
+  bin.scenarios = {};
+  for (const { file, type = "float32" } of [...SCENARIO_FILES, { file: "reach.tif" }, ...REACH_FILES]) {
+    const f = zip.file(file);
+    capEntry(f, file, RASTER_CAP);
+    if (f) bin.scenarios[file] = await readRasterFromGeoTIFF(await f.async("arraybuffer"), type.toLowerCase());
   }
   const nTif = zip.file("network.tif"), nBin = zip.file("network.bin");
   capEntry(nTif, "network.tif", RASTER_CAP); capEntry(nBin, "network.bin", RASTER_CAP);
@@ -784,6 +804,11 @@ export async function readBundleArchive(buf) {
     bin.network = await readRasterFromGeoTIFF(await nTif.async("arraybuffer"), "uint8");
   } else if (nBin) {
     bin.network = new Uint8Array(await nBin.async("arraybuffer"));
+  }
+  for (const [name, key] of [["network_cycling.tif", "networkCycling"], ["network_all.tif", "networkAll"]]) {
+    const f = zip.file(name);
+    capEntry(f, name, RASTER_CAP);
+    if (f) bin[key] = await readRasterFromGeoTIFF(await f.async("arraybuffer"), "uint8");
   }
   const iTif = zip.file("impassable.tif");
   capEntry(iTif, "impassable.tif", RASTER_CAP);
@@ -804,6 +829,9 @@ export async function readBundleArchive(buf) {
   const paGeo = zip.file("path_alt.geojson");
   capEntry(paGeo, "path_alt.geojson", TEXT_CAP);
   if (paGeo) { try { bin.pathAltFC = JSON.parse(await paGeo.async("string")); } catch {} }
+  const pcGeo = zip.file("path_cycling.geojson");
+  capEntry(pcGeo, "path_cycling.geojson", TEXT_CAP);
+  if (pcGeo) { try { bin.pathCyclingFC = JSON.parse(await pcGeo.async("string")); } catch {} }
   return { md, bin };
 }
 
@@ -1072,6 +1100,9 @@ export function applyMetadataToUI(md, bin = {}) {
     const N = state.dem.H * state.dem.W;
     if (bin.network.length === N) {
       state.networkMask = bin.network;
+      // Which of them are cycling streets, when the file says (v114).
+      const all = bin.networkAll || bin.network, cycling = bin.networkAll ? bin.network : bin.networkCycling;
+      state.streetKinds = streetKindsOf(all, cycling, all.length === N && cycling?.length === N);
       state.networkSrsId = net.srsId || null;
       state.networkFeatureCount = net.featureCount || 0;
       const meta = document.getElementById("vec-meta");
@@ -1154,31 +1185,40 @@ export function applyMetadataToUI(md, bin = {}) {
     // over a lone path (renderResult draws one or the other, mirroring a
     // fresh compute, which returns either top-N routes or a single path).
     if (energyOk || passesOk || routes || path || pathAlt) {
-      // Rebuild the compare scenarios from the alt rasters so the displayed-
-      // scenario picker + the difference/unconstrained views come back (not just
-      // the toggle). renderResult shows #energy-source-row when these are present.
-      const eu = bin.energyUnconstrained?.length === N ? bin.energyUnconstrained : null;
-      const ed = bin.energyDifference?.length === N ? bin.energyDifference : null;
-      const pu = bin.passesUnconstrained?.length === N ? bin.passesUnconstrained : null;
-      const energyAlt = (eu || ed) ? { unconstrained: eu, difference: ed } : null;
-      const passesAlt = pu ? { unconstrained: pu } : null;
+      // Rebuild the compare scenarios from their rasters so the displayed-
+      // scenario picker and its views come back (not just the toggle).
+      // renderResult shows #energy-source-row when these are present.
+      const read = (files, which) => {
+        const out = {};
+        for (const { file, map, key } of files) {
+          if (map === which && bin.scenarios?.[file]?.length === N) out[key] = bin.scenarios[file];
+        }
+        return Object.keys(out).length ? out : null;
+      };
+      const energyAlt = read(SCENARIO_FILES, "energyAlt"), passesAlt = read(SCENARIO_FILES, "passesAlt");
       // Reach: the count back from the percent raster and the bundle's
       // number of reference points — dropped (never guessed) when the file
       // is not one this page wrote for that many points.
       let reach = null;
       const reachMd = md.outputs?.reach;
       const reachRefs = reachMd && Number.isInteger(reachMd.referencePoints) ? reachMd.referencePoints : 0;
-      if (energyOk && reachRefs > 0 && bin.reachPct?.length === N) {
-        const count = reachCountFromPercent(bin.reachPct, reachRefs);
+      const reachPct = bin.scenarios?.["reach.tif"];
+      if (energyOk && reachRefs > 0 && reachPct?.length === N) {
+        const count = reachCountFromPercent(reachPct, reachRefs);
         if (count) {
-          const un = (energyAlt && bin.reachUnconstrainedPct?.length === N)
-            ? reachCountFromPercent(bin.reachUnconstrainedPct, reachRefs) : null;
-          reach = {
-            refs: reachRefs, count, limited: !!reachMd.energyLimited,
-            unconstrained: un, difference: un ? reachDiffCount(count, un) : null,
-            fill: bin.reachFillPct?.length === N ? reachFillFromPercent(bin.reachFillPct, reachRefs) : null,
-            differenceFill: un && bin.reachDiffFillPct?.length === N ? reachFillFromPercent(bin.reachDiffFillPct, reachRefs) : null,
-          };
+          const counts = { constrained: count }, fills = {};
+          for (const [key, pct] of Object.entries((energyAlt && read(REACH_FILES, "counts")) || {})) {
+            const c = reachCountFromPercent(pct, reachRefs);
+            if (c) counts[key] = c;
+          }
+          for (const [key, [dear, cheap]] of Object.entries(ENERGY_DIFFERENCE)) {
+            if (counts[dear] && counts[cheap]) counts[key] = reachDiffCount(counts[dear], counts[cheap]);
+          }
+          for (const [key, pct] of Object.entries(read(REACH_FILES, "fills") || {})) {
+            const f = counts[key] && reachFillFromPercent(pct, reachRefs);
+            if (f) fills[key] = f;
+          }
+          reach = { refs: reachRefs, limited: !!reachMd.energyLimited, counts, fills };
         }
       }
       const synth = {
@@ -1194,6 +1234,9 @@ export function applyMetadataToUI(md, bin = {}) {
         pathAlt,
         pathAltEnergy:  md.stats?.pathAltEnergy ?? null,
         pathAltLengthM: md.stats?.pathAltLengthM ?? null,
+        pathCycling: pathFromFC(bin.pathCyclingFC || null, state.dem),
+        pathCyclingEnergy:  md.stats?.pathCyclingEnergy ?? null,
+        pathCyclingLengthM: md.stats?.pathCyclingLengthM ?? null,
         reach,
       };
       renderResult(synth);

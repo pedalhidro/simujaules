@@ -329,6 +329,7 @@ export function bridgesToFC(bridges) {
 export function clearVectorNetwork() {
   cancelActiveCompute(); // in-flight runs are constrained to the old network
   state.networkMask = null;
+  state.streetKinds = null;
   state.networkSrsId = null;
   state.networkFeatureCount = 0;
   state.networkLines = null;

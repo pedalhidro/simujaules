@@ -4,6 +4,8 @@ import { t } from "./i18n.js";
 import { map } from "./map.js";
 import { state } from "./state.js";
 import { status } from "./dom.js";
+import { maxWorkersOverride, memBudgetBytes } from "./engines.js";
+import { graphModeActive } from "./graph-mode.js";
 
 // ---- Optional vector-network rendering (black lines, fixed ground width) --
 // Leaflet polyline weights are in CSS pixels, so a fixed ground width needs
@@ -81,30 +83,67 @@ export function networkConstraintActive() {
   return !!state.networkMask && (document.getElementById("vec-constrain")?.checked ?? true);
 }
 
-// Place the PRIMARY density tweaks (#passes-primary) under the sub-group that
-// matches the DISPLAYED passes channel, and show/hide 3C.a / 3C.b accordingly:
-//   - terrain (unconstrained selection, OR a compute with no network) → 3C.b
-//   - network (constrained / difference A-channel)                    → 3C.a
-//   - difference with both passes channels (dualPasses) → 3C.b also shows the
-//     terrain B-channel overrides (#passes-dual-row).
-// `networkUsed` must reflect whether THIS result is network-constrained (NOT just
-// the energy-source value, which is "constrained" by default even for a plain
-// terrain compute — that was the bug).
-export function applyDensityChannelGroups(energySel, networkUsed, dualPasses) {
-  const primaryIsTerrain = energySel === "unconstrained" || (energySel !== "difference" && !networkUsed);
-  const primaryCtl = document.getElementById("passes-primary");
-  const netGroup = document.getElementById("result-density-net-group");
-  const netBody  = document.getElementById("density-net-body");
-  const terrGroup = document.getElementById("result-density-terrain-group");
-  const terrBody  = document.getElementById("density-terrain-body");
-  const dualRow   = document.getElementById("passes-dual-row");
-  if (primaryCtl) {
-    const host = primaryIsTerrain ? terrBody : netBody;
-    if (host && primaryCtl.parentElement !== host) host.insertBefore(primaryCtl, host.firstChild);
-  }
-  if (netGroup)  netGroup.style.display  = primaryIsTerrain ? "none" : "";
-  if (terrGroup) terrGroup.style.display = (primaryIsTerrain || dualPasses) ? "" : "none";
-  if (dualRow)   dualRow.style.display   = dualPasses ? "" : "none";
+// ---- What "Comparar" compares (1B, #vec-compare) ----------------------------
+// The free terrain, all the streets and the cycling streets, when the loaded
+// streets say which are which (state.streetKinds, set with the network). `why`
+// = what keeps it to the terrain and the streets in use, or null: "graph" (the
+// exact street lines), "unknown" (the source does not tell the road types),
+// "same" (every street here is a cycling one), "none" (no street is), "big"
+// (three fields of this terrain do not fit). One answer for the run, the
+// estimate and the note under the option.
+const THREE_WAY_BYTES_PER_CELL = 64; // what the page holds of a three-way result at its peak
+export function comparePlan() {
+  const graph = graphModeActive();
+  const on = (graph || networkConstraintActive()) && !!document.getElementById("vec-compare")?.checked;
+  const kinds = state.streetKinds, N = state.dem ? state.dem.H * state.dem.W : 0;
+  const why = graph ? "graph" : !kinds ? "unknown" : kinds.why ||
+    (THREE_WAY_BYTES_PER_CELL * N > memBudgetBytes() && !maxWorkersOverride() ? "big" : null);
+  return { on, why, three: on && !why };
+}
+
+export function syncCompareNote() {
+  const note = document.getElementById("vec-compare-note");
+  if (!note) return;
+  const { on, why } = comparePlan();
+  note.hidden = !(on && why && state.networkMask);
+  if (note.hidden) return;
+  note.dataset.i18n = "net.compare_two_" + why;
+  note.textContent = t(note.dataset.i18n);
+}
+
+// Splits the streets in two (state.streetKinds): `all` of them and the
+// `cycling` ones, both rasterised as the network's mask is. `why` as above.
+export function streetKindsOf(all, cycling, told) {
+  if (!told || !cycling) return { all, cycling: null, why: "unknown" };
+  let nAll = 0, nCycling = 0;
+  for (let i = 0; i < all.length; i++) { if (all[i]) nAll++; if (cycling[i]) nCycling++; }
+  const why = nCycling === nAll ? "same" : nCycling === 0 ? "none" : null;
+  return { all, cycling: why ? null : cycling, why, cells: nCycling };
+}
+
+// The streets the reference points and the ends of a route have to lie on: in a
+// three-way comparison the cycling ones, which all three scenarios can leave from.
+export const pointStreets = () => (comparePlan().three ? state.streetKinds.cycling : state.networkMask);
+
+// Puts the controls of 3C under the group of what is on the map. `channels`:
+// the scenarios painted (lib/scenarios.js), the main one first, whose controls
+// (#passes-primary) go to 3C.a (streets) or, for the terrain alone, to 3C.b.
+// The other colours of a difference view have their own: #passes-dual-row (the
+// terrain's, 3C.b) and #passes-cycling-row (the cycling streets', 3C.a).
+// `networkUsed` must reflect whether THIS result is network-constrained (NOT
+// just the scenario, which is "constrained" even for a plain terrain compute).
+export function applyDensityChannelGroups(channels, networkUsed) {
+  const onTerrain = channels[0] === "unconstrained" || !networkUsed;
+  const el = (id) => document.getElementById(id);
+  const show = (id, on) => { const x = el(id); if (x) x.style.display = on ? "" : "none"; };
+  const primary = el("passes-primary"), host = el(onTerrain ? "density-terrain-body" : "density-net-body");
+  if (primary && host && primary.parentElement !== host) host.insertBefore(primary, host.firstChild);
+  const others = channels.slice(1);
+  show("result-density-net-group", !onTerrain);
+  show("result-density-terrain-group", onTerrain || others.includes("unconstrained"));
+  show("passes-dual-row", others.includes("unconstrained"));
+  show("passes-cycling-row", others.includes("cycling"));
+  show("passes-primary-name", others.includes("cycling"));
 }
 
 // Snap a (row, col) pixel to the nearest network cell. Expanding-ring
@@ -116,14 +155,13 @@ export function applyDensityChannelGroups(energySel, networkUsed, dualPasses) {
 // how far the point moved (see snapToNetwork.lastDistance).
 // Returns the original RC when the network is off / not constraining /
 // genuinely empty.
-export function snapToNetwork(rc) {
+export function snapToNetwork(rc, net = pointStreets()) {
   snapToNetwork.lastDistance = 0;
   if (!networkConstraintActive() || !state.dem) return rc;
   const [r, c] = rc;
   const { W, H, mask } = state.dem;
   if (r < 0 || r >= H || c < 0 || c >= W) return rc;
-  if (state.networkMask[r * W + c]) return rc;
-  const net = state.networkMask;
+  if (net[r * W + c]) return rc;
   const maxRing = Math.max(H, W);
   for (let ring = 1; ring <= maxRing; ring++) {
     let bestD2 = Infinity, bestRC = null;

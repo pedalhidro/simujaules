@@ -7,15 +7,47 @@ import { map } from "./map.js";
 import { state } from "./state.js";
 import { status } from "./dom.js";
 import { applyDensityChannelGroups, networkConstraintActive } from "./network-view.js";
-import {
-  NET_ORANGE_CSS, TERR_BLUE_CSS, bindRouteCompare, graphModeActive, removeGraphLayers,
-  renderGraphOverlay,
-} from "./graph-mode.js";
+import { bindRouteCompare, graphModeActive, removeGraphLayers, renderGraphOverlay } from "./graph-mode.js";
 import { formatEnergy, formatSci } from "./estimate.js";
 import { COLORMAPS, colormap, routeColour } from "./colormaps.js";
 import { syncMapLegend } from "./legend.js";
 import { reachBounds, reachFillUnit, reachPercent } from "../lib/reach.js";
-import { STREETS_RGB, TERRAIN_RGB, dualRanges, intensity, maxAbove, reservoirRng } from "../lib/dual-scale.js";
+import { intensity, maxAbove, reservoirRng, scenarioRanges } from "../lib/dual-scale.js";
+import { channelsOf, cssOf, fieldOf, isDifference, mixInto, mixTable, suffixOf } from "../lib/scenarios.js";
+
+// ---- Which scenario is on screen --------------------------------------------
+// The result on screen: the street graph's or the grid's.
+export const shownResult = () =>
+  (state.lastGraphResult && graphModeActive() ? state.lastGraphResult : state.lastResult);
+// Whether a comparison computed the cycling streets too (v114). Without them it
+// is the free terrain against the streets in use.
+export const hasCycling = (r = shownResult()) => !!(r?.energyAlt?.cycling || r?.passesAlt?.cycling);
+// The view #energy-source asks for, or the nearest this result can show: the
+// choice is kept from one run to the next, and the next may have fewer
+// scenarios. One of the keys of lib/scenarios.js.
+export function displayedScenario(r = shownResult()) {
+  if (!r || !(r.energyAlt || r.passesAlt)) return "constrained";
+  const sel = document.getElementById("energy-source")?.value || "constrained";
+  if (hasCycling(r) || sel === "unconstrained") return sel;
+  return isDifference(sel) ? "difference" : "constrained";
+}
+// #energy-source offers what the result on screen has, in its words, and shows
+// the view on the map. Called when a result arrives.
+export function syncScenarioOptions() {
+  const sel = document.getElementById("energy-source");
+  if (!sel) return;
+  const three = hasCycling();
+  for (const o of sel.options) {
+    if (o.dataset.three === undefined) continue; // the same in both
+    if (!o.dataset.three) { o.hidden = o.disabled = !three; continue; } // only with the cycling streets
+    o.dataset.two ||= o.dataset.i18n;
+    o.dataset.i18n = three ? o.dataset.three : o.dataset.two;
+    o.textContent = t(o.dataset.i18n);
+  }
+  sel.value = displayedScenario();
+}
+// The passes of one scenario of a grid result.
+const passesOf = (r, key) => (key === "constrained" ? r.passes : r.passesAlt?.[key]) || null;
 
 // ---- Passes channel (v86) ---------------------------------------------------
 // A density run with the pair-flow option carries up to three more fields the
@@ -53,11 +85,7 @@ export function displayedPassesField(r = state.lastResult) {
   if (!r) return null;
   const pair = displayedPairChannel(r);
   if (pair) return { kind: pair.kind, field: pair.field };
-  const energySel = document.getElementById("energy-source")?.value || "constrained";
-  if (r.passesAlt && energySel === "unconstrained" && r.passesAlt.unconstrained) {
-    return { kind: "all", field: r.passesAlt.unconstrained };
-  }
-  return { kind: "all", field: r.passes };
+  return { kind: "all", field: passesOf(r, channelsOf(displayedScenario(r))[0]) || r.passes };
 }
 
 // Show the picker only when the cached result has pair-flow fields, offer
@@ -116,15 +144,10 @@ export function syncPassesSourceUI() {
 // graph mode: the run's own field, or the scenario the picker selected after
 // a compare run. The renderers and the on-map readout share this one answer.
 export function displayedEnergyField() {
-  const sel = document.getElementById("energy-source")?.value || "constrained";
-  if (state.lastGraphResult && graphModeActive()) {
-    const alt = state.lastGraphResult.energyAlt;
-    if (alt && sel !== "constrained" && alt[sel]) return alt[sel];
-    return state.graphEnergyRaster;
-  }
-  const r = state.lastResult;
+  const r = shownResult();
   if (!r) return null;
-  return (r.energyAlt && sel !== "constrained" && r.energyAlt[sel]) ? r.energyAlt[sel] : r.energy;
+  const own = r === state.lastGraphResult ? state.graphEnergyRaster : r.energy;
+  return r.energyAlt?.[fieldOf(displayedScenario(r))] || own;
 }
 
 // ---- Reach layer (v94) -------------------------------------------------------
@@ -145,12 +168,10 @@ export function displayedEnergyField() {
 export function displayedReach(r = state.lastResult) {
   if (!r || !r.reach) return null;
   if (state.lastGraphResult && graphModeActive()) return null;
-  const sel = document.getElementById("energy-source")?.value || "constrained";
-  const alt = sel === "unconstrained" || sel === "difference";
-  const count = alt ? (r.energyAlt ? r.reach[sel] : r.reach.count) : r.reach.count;
+  const kind = fieldOf(displayedScenario(r));
+  const count = r.reach.counts[kind];
   if (!count) return null;
-  const kind = (alt && r.energyAlt) ? sel : "constrained";
-  const fill = kind === "constrained" ? r.reach.fill : kind === "difference" ? r.reach.differenceFill : null;
+  const fill = r.reach.fills[kind];
   return {
     count, shown: fill || count, unit: fill ? reachFillUnit(r.reach.refs) : 1,
     refs: r.reach.refs, kind, limited: !!r.reach.limited,
@@ -237,7 +258,7 @@ export function reachNotice() {
   let key = null;
   if (!reach) {
     key = (state.lastResult || (state.lastGraphResult && graphModeActive())) ? "reach.unavailable" : "reach.none_yet";
-  } else if (!reach.limited && reach.kind !== "difference") {
+  } else if (!reach.limited && !isDifference(reach.kind)) {
     key = "reach.no_limit";
   }
   if (key && status) status.textContent = t(key);
@@ -254,32 +275,31 @@ export function rerenderCachedResult() {
   const { path, routes } = r;
   const { H, W, originX, originY, dx, dy, isGeographic } = state.dem;
 
-  // After a compare run, the scenario selector switches BOTH layers.
-  // Energy: constrained (default) / unconstrained / difference field.
-  // Passes: constrained / unconstrained, and in "difference" mode the two
-  // scenarios render TOGETHER — constrained in orange, unconstrained in blue
-  // (no subtraction; overlap adds up to white).
+  // After a compare run, the scenario selector switches every layer: one
+  // scenario, or a difference between two or three, whose passes are painted
+  // TOGETHER, each in its colour (no subtraction; white where they all pass).
   // Pure re-render — no recompute.
-  const energySel = document.getElementById("energy-source")?.value || "constrained";
+  const scenario = displayedScenario(r);
   const energy = displayedEnergyField();
   // A pair-flow channel (#passes-source) replaces the passes field whatever
-  // the scenario picker says — it is one field, so never the dual view.
+  // the scenario picker says — it is one field, so never several colours.
   const pairCh = displayedPairChannel(r);
-  const dualPasses = !pairCh && energySel === "difference" && r.passes && r.passesAlt?.unconstrained;
+  const channels = channelsOf(scenario);
+  const fields = !pairCh && channels.length > 1 ? channels.map((key) => passesOf(r, key)) : [];
+  const together = fields.length > 1 && fields.every(Boolean);
+  const sumData = together && document.getElementById("passes-blend")?.value === "sum-data";
+  state.passesChannels = together && !sumData ? channels : null; // the colours on the map, for the key and its panel
   // Network-constrained if this result carries a compare (energyAlt ⇒ a network
-  // was used) OR the network is currently constraining the grid. (energySel alone
-  // is "constrained" by default even for a plain terrain compute — the old bug.)
+  // was used) OR the network is currently constraining the grid. (The scenario
+  // alone is "constrained" even for a plain terrain compute — the old bug.)
   const networkUsed = !!r.energyAlt || networkConstraintActive();
   // The tweak controls sit under the group of what is shown: the latent
   // demand and the terrain's own trips are terrain fields, the within-budget
   // trips ride the run's grid.
   applyDensityChannelGroups(
-    pairCh ? (PAIR_ON_TERRAIN[pairCh.kind] ? "unconstrained" : "constrained") : energySel,
-    networkUsed, dualPasses);
-  const passes = pairCh ? pairCh.field
-    : (r.passesAlt && energySel === "unconstrained" && r.passesAlt.unconstrained)
-      ? r.passesAlt.unconstrained
-      : r.passes;
+    pairCh ? [PAIR_ON_TERRAIN[pairCh.kind] ? "unconstrained" : "constrained"] : together ? channels : [channels[0]],
+    networkUsed);
+  const passes = pairCh ? pairCh.field : passesOf(r, channels[0]) || r.passes;
 
   // -- Energy layer. In density mode this is the per-cell mean energy
   // across reference points (Infinity where unreachable from every ref);
@@ -308,16 +328,15 @@ export function rerenderCachedResult() {
   // brightens "highway" cells without imposing its own hue. When blend
   // mode is "normal" the renderer paints with full alpha so dim cells
   // read as solid black instead of transparent.
-  if (passes && dualPasses && document.getElementById("passes-blend")?.value === "sum-data") {
-    // Soma de DADOS (A+B): os dois cenários somados célula a célula e
+  if (sumData) {
+    // Soma de DADOS (A+B): os cenários somados célula a célula e
     // pintados numa paleta só, em composição normal — escala honesta,
     // independente do basemap (a "soma de cores"/plus-lighter soma as CORES
     // já pintadas contra tudo que está por baixo). Usa os controles do canal
-    // A; os overrides B (3C.b) não se aplicam à soma. Mesmas opções de
+    // A; os dos outros canais (3C) não se aplicam à soma. Mesmas opções de
     // render do ramo de campo único logo abaixo — os dois têm que ler igual.
-    const a = r.passes, b2 = r.passesAlt.unconstrained;
-    const sum = new Float32Array(a.length);
-    for (let i = 0; i < a.length; i++) sum[i] = a[i] + b2[i];
+    const sum = new Float32Array(passes.length);
+    for (const f of fields) for (let i = 0; i < sum.length; i++) sum[i] += f[i];
     const gamma = parseFloat(document.getElementById("passes-gamma")?.value);
     const win = parseInt(document.getElementById("passes-mean-window")?.value, 10);
     const out = renderFieldToDataURL(sum, W, H, {
@@ -336,25 +355,12 @@ export function rerenderCachedResult() {
     state.passesDataUrl = out.url;
     state.lastPassesAutoMin = out.lo;
     state.lastPassesAutoMax = out.hi;
-  } else if (passes && dualPasses) {
-    const gamma = parseFloat(document.getElementById("passes-gamma")?.value);
-    const win = parseInt(document.getElementById("passes-mean-window")?.value, 10);
-    const gammaB = parseFloat(document.getElementById("passes-gamma-b")?.value);
-    const winB = parseInt(document.getElementById("passes-mean-window-b")?.value, 10);
-    const out = renderDualPassesToDataURL(r.passes, r.passesAlt.unconstrained, W, H, {
-      userMin: readRangeInput("passes-vmin", null),
-      userMax: readRangeInput("passes-vmax", null),
-      gamma: Number.isFinite(gamma) ? gamma : 1,
-      meanWindow: Number.isFinite(win) && win > 1 ? win : 1,
-      userMinB: readRangeInput("passes-vmin-b", null),
-      userMaxB: readRangeInput("passes-vmax-b", null),
-      gammaB: Number.isFinite(gammaB) ? gammaB : null,
-      meanWindowB: Number.isFinite(winB) ? winB : null,
-    });
+  } else if (together) {
+    const out = renderScenarioPasses(fields, channels, W, H, channelKnobs(channels));
     state.passesDataUrl = out.url;
-    state.lastPassesAutoMin = out.lo;
-    state.lastPassesAutoMax = out.hi;
-    syncTerrainPlaceholders(out);
+    state.lastPassesAutoMin = out.painted[0].lo;
+    state.lastPassesAutoMax = out.painted[0].hi;
+    syncChannelPlaceholders(channels, out.painted);
   } else if (passes) {
     const blend = document.getElementById("passes-blend")?.value || "plus-lighter";
     const gamma = parseFloat(document.getElementById("passes-gamma")?.value);
@@ -415,31 +421,25 @@ export function rerenderCachedResult() {
 
   if (r.pathAlt && r.pathAlt.length > 0 && isGeographic) {
     // Compare run: the scenario picker switches the BEST ROUTE the same way it
-    // switches the field. Network (constrained) route in orange, unconstrained
-    // TERRAIN route in blue, both together in the difference view — matching the
-    // density difference colours. Single best per scenario (top-N collapses to
-    // the optimum route here).
-    const netPath = (path && path.length) ? path
-      : (routes && routes.length ? routes[0].path : null);
-    const netE = r.pathEnergy ?? (routes && routes.length ? routes[0].energy : null);
-    const netL = r.pathLengthM ?? (routes && routes.length ? routes[0].length : null);
-    const terrE = r.pathAltEnergy, terrL = r.pathAltLengthM;
-    const showNet  = energySel === "constrained" || energySel === "difference";
-    const showTerr = energySel === "unconstrained" || energySel === "difference";
-    if (showTerr) {
-      const ln = L.polyline(pathToLatLngs(r.pathAlt), {
-        color: TERR_BLUE_CSS, weight: 4, opacity: 0.95, pane: "routesPane",
+    // switches the field, each in its scenario's colour; a difference shows
+    // those it compares. Single best per scenario (top-N collapses to the
+    // optimum route here).
+    const best = routes && routes.length ? routes[0] : null;
+    const all = [
+      { key: "constrained", path: path && path.length ? path : best?.path, energy: r.pathEnergy ?? best?.energy ?? null, length: r.pathLengthM ?? best?.length ?? null },
+      { key: "cycling", path: r.pathCycling, energy: r.pathCyclingEnergy, length: r.pathCyclingLengthM },
+      { key: "unconstrained", path: r.pathAlt, energy: r.pathAltEnergy, length: r.pathAltLengthM },
+    ].filter((x) => x.path && x.path.length);
+    // The main one last, so on top. Of three, each a little thinner than the
+    // one under it: where they coincide, all of them still show.
+    const drawn = channels.map((key) => all.find((x) => x.key === key)).filter(Boolean).reverse();
+    drawn.forEach((x, i) => {
+      const ln = L.polyline(pathToLatLngs(x.path), {
+        color: cssOf(x.key), weight: drawn.length > 2 ? 10 - 3 * i : 4, opacity: 0.95, pane: "routesPane",
       }).addTo(map);
-      bindRouteCompare(ln, "terrain", netE, netL, terrE, terrL);
+      bindRouteCompare(ln, x.key, all);
       state.routeLines.push(ln);
-    }
-    if (showNet && netPath) {
-      const ln = L.polyline(pathToLatLngs(netPath), {
-        color: NET_ORANGE_CSS, weight: 4, opacity: 0.95, pane: "routesPane",
-      }).addTo(map);
-      bindRouteCompare(ln, "network", netE, netL, terrE, terrL);
-      state.routeLines.push(ln);
-    }
+    });
   } else if (routes && routes.length > 0 && isGeographic) {
     // Top-N: colour each route by rank using the routes-colormap, with a
     // weight that decays slightly so the optimal route reads strongest.
@@ -711,23 +711,18 @@ export function renderFieldToDataURL(field, W, H, opts) {
   return { url: canvas.toDataURL(), lo, hi };
 }
 
-// Two-scenario passes render for the "difference" view: constrained passes in
-// ORANGE, unconstrained in AZURE BLUE, ADDITIVELY blended. The bases are
-// additive complements (sum = white), so overlap goes to MAX brightness where
-// both scenarios route together, and the alpha adds too so coincident corridors
-// pop. The blue–orange axis stays discriminable under red–green
-// colour-blindness (unlike the old red/green). No subtraction — the user reads
-// where each scenario routes its traffic.
-// Each channel has its OWN range (v109): the automatic ones leave as much
-// orange as blue on the map (lib/dual-scale.js), so the same brightness is not
-// the same number in the two colours — type the same max in 3C.a and 3C.b for
-// that. γ and N of the B (blue/unconstrained = terrain) channel fall back to
-// A's when blank.
-export function renderDualPassesToDataURL(constrained, unconstrained, W, H, opts) {
-  const { a, b, lo, hi, loB, hiB, gammaB, winB } = dualPassesFields(constrained, unconstrained, W, H, opts);
-  const gammaExp = Math.max(0.01, opts.gamma ?? 1);
-  const gammaExpB = Math.max(0.01, gammaB);
-  const [RA, GA, BA] = STREETS_RGB, [RB, GB, BB] = TERRAIN_RGB;
+// The passes of two or three scenarios on one image, each in its colour
+// (lib/scenarios.js): where they all pass it is white, and the opacity is the
+// sum of the intensities, so coincident corridors pop. No subtraction — the
+// person reads where each scenario routes its traffic.
+// Each channel has its OWN range (v109): the automatic ones leave as much of
+// each colour on the map (lib/dual-scale.js), so the same brightness is not
+// the same number in two colours — type the same ends in 3C for that. A
+// channel's γ and N fall back to the first one's when blank.
+// `knobs`: per channel { min, max, gamma, window } (channelKnobs).
+export function renderScenarioPasses(passes, channels, W, H, knobs) {
+  const painted = scenarioPassesFields(passes, channels, W, H, knobs);
+  const n = painted.length, mix = mixTable(channels), t = new Array(n), rgb = [0, 0, 0];
 
   // Stride-downsample on huge DEMs (stride=1 → byte-identical under the cap).
   const { stride, outW, outH } = overlayCanvasDims(W, H);
@@ -740,32 +735,50 @@ export function renderDualPassesToDataURL(constrained, unconstrained, W, H, opts
     const srcR = or * stride;
     for (let oc = 0; oc < outW; oc++) {
       const i = srcR * W + oc * stride;
-      const o = or * outW + oc;
-      let tA = intensity(a[i], lo, hi), tB = intensity(b[i], loB, hiB);
-      if (tA <= 0 && tB <= 0) { img.data[4 * o + 3] = 0; continue; }
-      if (gammaExp !== 1 && tA > 0) tA = Math.pow(tA, gammaExp);
-      if (gammaExpB !== 1 && tB > 0) tB = Math.pow(tB, gammaExpB);
-      img.data[4 * o + 0] = Math.min(255, Math.round(RA * tA + RB * tB));
-      img.data[4 * o + 1] = Math.min(255, Math.round(GA * tA + GB * tB));
-      img.data[4 * o + 2] = Math.min(255, Math.round(BA * tA + BB * tB));
-      img.data[4 * o + 3] = Math.min(255, Math.round((tA + tB) * 255));
+      const o = 4 * (or * outW + oc);
+      let sum = 0;
+      for (let k = 0; k < n; k++) {
+        const p = painted[k];
+        let v = intensity(p.field[i], p.lo, p.hi);
+        if (v > 0 && p.gamma !== 1) v = Math.pow(v, p.gamma);
+        sum += t[k] = v;
+      }
+      if (!(sum > 0)) { img.data[o + 3] = 0; continue; }
+      mixInto(rgb, t, mix);
+      img.data[o] = Math.min(255, Math.round(rgb[0]));
+      img.data[o + 1] = Math.min(255, Math.round(rgb[1]));
+      img.data[o + 2] = Math.min(255, Math.round(rgb[2]));
+      img.data[o + 3] = Math.min(255, Math.round(sum * 255));
     }
   }
   ctx.putImageData(img, 0, 0);
-  return { url: canvas.toDataURL(), lo, hi, loB, hiB, gammaB, winB };
+  return { url: canvas.toDataURL(), painted };
 }
 
-// The two channels as they are painted (density units, mean filter applied) and
-// the range of each.
-export function dualPassesFields(constrained, unconstrained, W, H, opts) {
-  // counts ×1/(H·W)²; existing densities untouched
-  constrained = passesAsDensity(constrained, W, H);
-  unconstrained = passesAsDensity(unconstrained, W, H);
-  const winA = opts.meanWindow > 1 ? opts.meanWindow : 1;
-  const winB = opts.meanWindowB == null ? winA : Math.max(1, opts.meanWindowB);
-  const a = winA > 1 ? boxBlur2D(constrained, W, H, winA) : constrained;
-  const b = winB > 1 ? boxBlur2D(unconstrained, W, H, winB) : unconstrained;
-  return { a, b, ...dualRanges(a, b, opts), gammaB: opts.gammaB ?? opts.gamma ?? 1, winB };
+// The channels as they are painted: density units, mean filter applied, and
+// the range, γ and N of each.
+export function scenarioPassesFields(passes, channels, W, H, knobs) {
+  const windows = knobs.map((k) => Math.max(1, k.window ?? knobs[0].window ?? 1));
+  const fields = passes.map((f, k) => {
+    const density = passesAsDensity(f, W, H); // counts ×1/(H·W)²; existing densities untouched
+    return windows[k] > 1 ? boxBlur2D(density, W, H, windows[k]) : density;
+  });
+  return scenarioRanges(fields, channels, knobs).map((range, k) => ({
+    field: fields[k], ...range, window: windows[k], gamma: Math.max(0.01, knobs[k].gamma ?? knobs[0].gamma ?? 1),
+  }));
+}
+
+// What 3C has for each channel of a difference view (null = blank: automatic,
+// or as the first channel's).
+export function channelKnobs(channels) {
+  const num = (id, parse) => { const v = parse(document.getElementById(id)?.value); return Number.isFinite(v) ? v : null; };
+  return channels.map((key) => {
+    const s = suffixOf(channels, key);
+    return {
+      min: readRangeInput("passes-vmin" + s, null), max: readRangeInput("passes-vmax" + s, null),
+      gamma: num("passes-gamma" + s, parseFloat), window: num("passes-mean-window" + s, (v) => parseInt(v, 10)),
+    };
+  });
 }
 
 // ============================================================================
@@ -1221,12 +1234,16 @@ export function syncRangePlaceholders() {
   if (pHi && state.lastPassesAutoMax != null) pHi.placeholder = formatSci(state.lastPassesAutoMax);
 }
 
-// 3C.b in the difference view: what the blue is painted with, shown in the
-// empty inputs (which stay empty: automatic, or following the streets').
-export function syncTerrainPlaceholders({ loB, hiB, gammaB, winB }) {
-  const put = (id, v) => { const el = document.getElementById(id); if (el) el.placeholder = v; };
-  put("passes-vmin-b", formatSci(loB));
-  put("passes-vmax-b", formatSci(hiB));
-  put("passes-gamma-b", String(gammaB));
-  put("passes-mean-window-b", String(winB));
+// The other channels of a difference view: what each is painted with, shown in
+// its empty inputs (which stay empty: automatic, or following the first's).
+export function syncChannelPlaceholders(channels, painted) {
+  channels.forEach((key, k) => {
+    const s = suffixOf(channels, key), p = painted[k];
+    if (!s) return;
+    const put = (id, v) => { const el = document.getElementById(id + s); if (el) el.placeholder = v; };
+    put("passes-vmin", formatSci(p.lo));
+    put("passes-vmax", formatSci(p.hi));
+    put("passes-gamma", String(p.gamma));
+    put("passes-mean-window", String(p.window));
+  });
 }

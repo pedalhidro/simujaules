@@ -5,13 +5,13 @@
 // 3D): this only writes to them, and redraws at once instead of waiting for
 // "Aplicar". Display only — nothing here starts a computation.
 import "./legend.js"; // evaluation order — see ../app.js
-import { STREETS_RGB, TERRAIN_RGB } from "../lib/dual-scale.js";
+import { cssOf, suffixOf } from "../lib/scenarios.js";
 import { t } from "./i18n.js";
 import { state } from "./state.js";
 import { clearStyleDirty } from "./boot.js";
 import { COLORMAPS, SUGGESTED_COLORMAPS, activeColormap, colormapToCss, rebuildColormapOptions } from "./colormaps.js";
 import { colourLayersShown } from "./legend.js";
-import { rerenderCachedResult } from "./render.js";
+import { hasCycling, rerenderCachedResult } from "./render.js";
 
 const el = (id) => document.getElementById(id);
 
@@ -22,14 +22,12 @@ const RANGE = {
   passes: ["passes-vmin", "passes-vmax", ""],
 };
 const PASSES = { "mc-gamma": "passes-gamma", "mc-window": "passes-mean-window", "mc-blend": "passes-blend" };
-// In the difference view the passes are two colours, each with its own range,
-// gamma and filter: 3C.a's controls (the streets) and 3C.b's, the same ids with
-// "-b" (the terrain). The blend is one for both.
-export const twoColours = () => el("passes-dual-row").style.display !== "none" &&
-  (!!state.lastGraphResult || el("passes-blend").value !== "sum-data"); // the sum of the data is one field, one scale
+// In a difference view the passes are two or three colours, each with its own
+// range, gamma and filter: the main one's controls and the others', the same ids
+// with "-b" or "-c" (suffixOf). The blend is one for all.
 function controlOf(id) {
-  const box = el("map-colors");
-  return box.dataset.layer === "passes" && box.dataset.side === "terrain" && id !== "passes-blend" ? id + "-b" : id;
+  const box = el("map-colors"), channels = state.passesChannels;
+  return box.dataset.layer === "passes" && channels && id !== "passes-blend" ? id + suffixOf(channels, box.dataset.side) : id;
 }
 const rangeOf = (layer) => RANGE[layer].slice(0, 2).map(controlOf);
 
@@ -82,12 +80,16 @@ export function syncMapColors() {
     f.placeholder = real.placeholder || "";
     if (f !== document.activeElement) f.value = real.value;
   };
-  const two = layer === "passes" && twoColours();
-  if (!two || !box.dataset.side) box.dataset.side = "streets";
-  el("mc-side").hidden = !two;
+  const channels = layer === "passes" && state.passesChannels;
+  if (!channels || !channels.includes(box.dataset.side)) box.dataset.side = (channels || ["constrained"])[0];
+  el("mc-side").hidden = !channels;
   for (const b of el("mc-side").children) {
+    b.hidden = !(channels || []).includes(b.dataset.side);
     b.setAttribute("aria-pressed", String(b.dataset.side === box.dataset.side));
-    b.firstElementChild.style.background = `rgb(${(b.dataset.side === "terrain" ? TERRAIN_RGB : STREETS_RGB).join(",")})`;
+    const [dot, name] = b.children;
+    dot.style.background = cssOf(b.dataset.side);
+    if (b.dataset.side === "constrained") name.dataset.i18n = hasCycling() ? "esrc.all" : "esrc.short_constrained";
+    name.textContent = t(name.dataset.i18n);
   }
   const [lo, hi] = rangeOf(layer), unit = RANGE[layer][2];
   // The passes' ends are typed as 1e-7: the decimal keypad has no "e".

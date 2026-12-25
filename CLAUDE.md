@@ -61,6 +61,10 @@ hashes.
   or cycleway column (amora's `build-viario.py` `VIARIO_COLUMNS`, published
   since 12/2026) — and a .gpkg is loaded whole with a note in 1B. Never put
   Overpass behind that refusal.
+  **Two kinds of streets** (v114): the three loaders read EVERY way, classify it
+  with that rule and rasterise both masks into `state.streetKinds` (`all`,
+  `cycling`, `why`, `cells`; null = the source cannot tell); `state.networkMask`
+  is the one in use. `#net-skip-main` only chooses it.
   **Streets cover the whole terrain** (v113, asked for by the maintainer):
   `streetsArea()` answers for both searches; never the map's window, except for
   a terrain over `FGB_PULL_MAX_DEG2`, and then 1B says it is a part.
@@ -113,8 +117,9 @@ hashes.
   `dem-smoothing.js` (`smoothHeightsInPlace`), `water-raster.js` (the OSM
   water-mask rasterisers), `census-sampler.js` (Sobol/Halton + polygon
   helpers), `maxseg-coarsen.js`, `pool-merge.js` (the density pool's
-  slot-order merge), `dual-scale.js` (the two ranges of the passes' difference
-  view), `road-filter.js` (which main roads 1B leaves out),
+  slot-order merge), `scenarios.js` (the scenarios of a comparison, their colours,
+  the difference views and the mixing), `dual-scale.js` (the ranges of the passes'
+  difference views, two or three colours), `road-filter.js` (which main roads 1B leaves out),
   `pair-flow.js` (the pair-flow analysis: exclusion mask,
   shares, reach counts, network-vs-terrain gap — see PAIR FLOW below),
   `run-message.js` (the engine's run
@@ -735,24 +740,27 @@ hashes.
     inputs' placeholders at the END of a render. It replaces the key while
     open (`body.colors-open`); keep it short enough on a phone that the
     terrain stays in sight (e2e `v.phone-colours-over-the-map`).
-  - **Orange and blue weigh the same** (`lib/dual-scale.js`, v109, asked for by
-    the maintainer). In the difference view of the passes each colour has its
-    OWN automatic range: p10 … p90 of its scenario, then the maximum of the one
-    that would stand out goes up (to its p99 at the most) until the orange and
-    the blue left on the map weigh the same to the eye. So equal brightness is
+  - **The colours weigh the same** (`lib/dual-scale.js`, v109, asked for by
+    the maintainer; three colours since v114). In the difference views of the
+    passes each colour has its OWN automatic range: p10 … p90 of its scenario, then
+    the maximum of those that would stand out goes up (to their p99 at the most)
+    until what is left of each on the map weighs the same to the eye. So equal brightness is
     not equal numbers: the help says so, and typing the same ends in 3C.a and
-    3C.b gives one scale. An end typed in 3C.a moves the terrain's in the same
+    3C.b gives one scale. An end typed in 3C.a moves the others' in the same
     proportion. Raster and street-graph painters both go through
-    `dualPassesFields()`; the balance assumes the painter's own ramp (colour ×
-    intensity, opacity = the sum of the two): change one, change the other.
+    `scenarioPassesFields()`; the balance (`seenPerChannel`) assumes the painter's
+    own mixing (`mixInto`: what the strongest has above the next is its colour,
+    what two share above the third is the pair's, what all share is white; opacity
+    = the sum): change one, change the other.
   - **The passes' ends are TEXT fields** (`input[data-number]`, v110: 3C.a, 3C.b
     and `#mc-min` / `#mc-max`): some browsers rewrite 1e-7 as 0.0000001 in a
     `type="number"` field. One capture-phase `change` listener in `render.js`
     keeps them numbers (decimal comma → point, anything else → empty); do not
     turn them back into number fields, and give a new one the attribute.
-  - **Two colours, two sets of fields** (v110). In the difference view the colours
-    panel shows `#mc-side` (streets / free terrain) and its passes fields stand
-    for 3C.a or 3C.b (`controlOf()`: the same id with `-b`). The blend is common,
+  - **One set of fields per colour** (v110; v114 for three). In a difference view the
+    colours panel shows `#mc-side` with the scenarios on the map, and its passes
+    fields stand for that one's in 3C (`controlOf()`: the view's first scenario has
+    the plain id, the terrain `-b`, the cycling streets `-c`; `suffixOf`). The blend is common,
     and "sum of the data" is one field, so the choice goes away there.
   - **The eye** (`app/immersive.js`, `#eye-btn`, v108; as in cameratopo):
     `body.immersive` leaves only the map's panes and the eye in sight. The
@@ -906,6 +914,28 @@ hashes.
     entry there, not an `if` around the `textContent`. `#dem-meta` is one
     line (`dem.meta_line`) plus a `details.tech` with the rest; `#kpi-meta`
     lives inside 3B's fold.
+- THE COMPARISON OF THREE (v114; `#vec-compare`, "Comparar terreno, todas vias, e
+  vias cicláveis"). One run, up to three scenarios: `constrained` (the run itself;
+  ALL the streets when there are three), `cycling`, `unconstrained`.
+  - `comparePlan()` (`app/network-view.js`) is the ONE answer to whether there are
+    two or three, read by the runner, `pointStreets()`, the estimate and the note
+    under the option. Where it stays at two it must say why (`why` →
+    `net.compare_two_*`), never fall back in silence. Graph mode compares two.
+  - Every per-scenario map (`energyAlt`, `passesAlt`, `reach.counts/fills`) uses the
+    keys of `lib/scenarios.js`, which are also the values of `#energy-source`; read
+    the view through `displayedScenario()`, never the select's raw value: a choice
+    kept from a run of three may not exist in the next.
+  - Points snap to `pointStreets()` (the cycling streets when there are three), or
+    the scenarios would start from different places. Bridges are per scenario
+    (`bridgesOver(net)`): a deck of a main road left out is no way across for the
+    cycling streets, though both its ends may lie on them.
+  - Each scenario equals the run on those streets alone, bit for bit (e2e
+    `w.each-scenario-alone`).
+  - Differences are "the dearer minus the cheaper", on the dearer's streets only
+    (`ENERGY_DIFFERENCE`), and come BEFORE the fill. All three together show the
+    widest pair's energy; there is no third energy number.
+  - Several fills go through `runInterps` (a whole field per worker); one field is
+    split in bands (`runInterp`). `predictInterpMs` mirrors both.
 - THE REACH LAYER (v94; "Alcance (% dos pontos)", layer key `reach`, pane
   `reachPane`). In each cell, the share of the run's reference points whose
   search settled it under the energy limit. Rules:
@@ -917,8 +947,9 @@ hashes.
     the worker, the wasm and the Rust `/density` wire are as in v93. Do not
     derive reach from `energy` finiteness or from `passes` — they are
     different fields.
-  - `state.lastResult.reach = { refs, count, limited, unconstrained,
-    difference } | null`. It is `null` — and the layer says why on the
+  - `state.lastResult.reach = { refs, limited, counts, fills } | null`, both maps
+    keyed like the scenarios and differences of `lib/scenarios.js`
+    (`counts.constrained` = the run's own). It is `null` — and the layer says why on the
     status line (`reachNotice()` in `app/render.js`) instead of drawing —
     for single-source results, street-GRAPH density, compute-server runs and
     bundles without `reach.tif`. Without an energy limit every connected
@@ -927,16 +958,16 @@ hashes.
     for by the maintainer; until then never). On a streets run the count
     exists on street cells only. With `#net-interp` on, `finishDensityOutputs`
     (`app/run.js`) runs the energy's own fill (`runInterp`) over it, and over
-    the compare run's difference: `reach.fill` / `reach.differenceFill`,
+    the compare run's difference: `reach.fills[key]`,
     `Uint16` in steps of 1/`reachFillUnit(K)` point, so whole counts stay
     exact. The seeds (`reachFillSeeds`) are the OPEN street cells, a count of
     0 included — a street nobody reaches must pull its surroundings down.
-    `count` is never overwritten: `displayedReach()` returns both (`count` and
+    A count is never overwritten: `displayedReach()` returns both (`count` and
     `shown` + `unit`), the painter and the key use `shown`, and the readout
     says "≈ … estimated from the streets around" where the two differ.
     `predictInterpMs` counts the second fill.
-  - **Compare runs** keep three counts (streets, free terrain,
-    `reachDiffCount` = points that arrive only over free terrain) and the
+  - **Compare runs** keep a count per scenario and per difference
+    (`reachDiffCount` = points that arrive only in the cheaper one) and the
     layer follows `#energy-source` like the energy field does.
   - **Colours from the smallest to the largest share shown unless 3D fixes
     them** (v106; 0…100% before. `#reach-min`/`#reach-max`, in percent, in
@@ -1051,7 +1082,7 @@ node test-app-shell.mjs                    # imports ≡ sw.js precache ≡ depl
 node test-changelog.mjs                    # CHANGELOG.md parser + newest entry ≡ sw.js VERSION
 node test-run-message.mjs                  # run-message builder ≡ keys the worker reads; every sender uses it
 node test-pool-merge.mjs                   # density-pool merge: every arrival order gives the same bits; reach count (lib/reach.js)
-node test-dual-scale.mjs                   # the passes' difference view: as much orange as blue on automatic
+node test-dual-scale.mjs                   # the passes' difference views: ranges, colours and their mixing (lib/scenarios.js)
 node test-road-filter.mjs                  # 1B's main-road option: which ways stay out, which sources can tell
 node test-pair-flow.mjs                    # pair flow: lib/pair-flow.js + fields ≡ matrices on a compare run
 node census/test-census-sampler.mjs        # in-browser census sampler helpers (lib/census-sampler.js)
@@ -1059,7 +1090,7 @@ node census/test-census-density.mjs        # census density harness end-to-end (
 node mcp/test-mcp.mjs                      # MCP server over real stdio vs direct engine runs (needs npm install in census/ AND mcp/)
 cd backend && cargo build --release && node test-backend.mjs
 node wasm/test-wasm.mjs                    # wasm-worker.js + engine32/64.wasm vs energy-worker.js (after wasm/build.sh)
-(cd e2e && npm ci) && node e2e/smoke.mjs   # the real page in headless Chromium, ~85 steps, ~50 s (needs Playwright's Chromium)
+(cd e2e && npm ci) && node e2e/smoke.mjs   # the real page in headless Chromium, ~120 steps, ~3 min (needs Playwright's Chromium)
 ```
 
 `e2e/smoke.mjs --root <dir> --out <report.json>` on two trees + `diff` is the
