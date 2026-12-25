@@ -3086,18 +3086,24 @@ async function groupPhone(browser, port, F) {
         await page.waitForTimeout(400);
         checkEye(before, on, await eyeState(page));
         // The key and the map's buttons: side by side, whatever the sheet does.
+        // Nor the credits bar, taller than here where the text is larger (CI's
+        // fonts are: that is how the key once got under the eye).
         const met = [];
-        for (const [stop, size] of [["close", [393, 659]], ["open", [393, 659]], ["close", [375, 548]], ["open", [375, 548]]]) {
+        for (const [stop, size, bar] of [393, 375].flatMap((w) => ["close", "open"].flatMap((s) => [0, 1, 220].map((b) => [s, [w, w === 393 ? 659 : 548], b])))) {
           await page.setViewportSize({ width: size[0], height: size[1] });
-          met.push(...await page.evaluate(async (stop) => {
+          met.push(...await page.evaluate(async ([stop, bar]) => {
+            const strip = document.querySelector(".creditos-bar");
+            strip.style.display = bar ? "" : "none";
+            strip.style.minHeight = bar > 1 ? bar + "px" : "";
             window.__simuDrawer[stop]();
             await new Promise((r) => setTimeout(r, 400));
+            if (document.body.classList.contains("credits-bar-on") !== !!bar) return ["(the credits bar is not as asked)"];
             const k = document.getElementById("map-legend").getBoundingClientRect();
             return ["locate-btn", "layer-ctrl-btn", "eye-btn", "geo-search-btn", "ref-history-bar"].filter((id) => {
               const b = document.getElementById(id).getBoundingClientRect();
               return k.width && b.width && k.left < b.right && b.left < k.right && k.top < b.bottom && b.top < k.bottom;
-            }).map((id) => `${id} (${innerHeight} px, ${stop})`);
-          }, stop));
+            }).map((id) => `${id} (${innerHeight} px, ${stop}, credits bar ${Math.round(strip.getBoundingClientRect().height)} px)`);
+          }, [stop, bar]));
         }
         if (met.length) throw new Error("the key covers " + met.join(", "));
         return { hidden: before.others.length };

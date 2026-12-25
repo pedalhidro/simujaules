@@ -30,7 +30,8 @@ history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
   listener in `app/draw.js`). A computation under way goes on.
 - Room for the fourth button: the layers dialog opens lower; on a phone held
   sideways it and the key sit beside the buttons, and so does the key on an
-  upright phone with the sheet half open or a short screen.
+  upright phone with the sheet half open, the public credits bar showing or a
+  short screen.
 - Browser tests: `g.eye-only-the-map`, `v.phone-eye-only-the-map`.
 
 ## v107 — 2026-12-25
