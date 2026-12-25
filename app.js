@@ -48,10 +48,11 @@
 //   29  app/guide.js           first-run path: steps, group summaries, "?" tips, welcome card
 //   30  app/legend.js          the key on the map, the readout under the pointer, the reveal
 //   31  app/palette.js         the colours adjusted over the map: palette and range of each layer shown
-//   32  app/share.js           share image (PNG of the map as shown) and share link
-//   33  app/attention.js       usage counting: what the person is doing (anonymous daily totals)
-//   34  app/touch.js           phones and tablets: keyboard, screen kept on while computing, field keypads
-//   35  app/credits.js         public credits: starts lib/creditos.js, switches off what costs when the pool is empty
+//   32  app/immersive.js       the eye: only the map in sight, and everything back as it was
+//   33  app/share.js           share image (PNG of the map as shown) and share link
+//   34  app/attention.js       usage counting: what the person is doing (anonymous daily totals)
+//   35  app/touch.js           phones and tablets: keyboard, screen kept on while computing, field keypads
+//   36  app/credits.js         public credits: starts lib/creditos.js, switches off what costs when the pool is empty
 
 // Walks the chain down to app/i18n.js and evaluates the modules in list order.
 import "./app/credits.js";
@@ -89,6 +90,7 @@ import "./app/examples.js";
 import "./app/guide.js";
 import "./app/legend.js";
 import "./app/palette.js";
+import "./app/immersive.js";
 import "./app/share.js";
 import "./app/attention.js";
 import "./app/touch.js";

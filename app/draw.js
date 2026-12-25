@@ -259,19 +259,20 @@ export function restoreDrawnGeometry() {
   applyBridgeOverlay();
 }
 
+export function cancelDraw() {
+  if (!drawMode) return;
+  drawMode = null;
+  if (map.pm) map.pm.disableDraw();
+  clearDrawArmed();
+  status.textContent = t("draw.cleared");
+}
+
 export function setupDrawingTools() {
   document.getElementById("draw-barrier")?.addEventListener("click", () => startDraw("barrier"));
   document.getElementById("draw-corridor")?.addEventListener("click", () => startDraw("corridor"));
   document.getElementById("draw-portal")?.addEventListener("click", () => startDraw("portal"));
   // Esc cancels an armed draw (a mode-error escape hatch).
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && drawMode) {
-      drawMode = null;
-      if (map.pm) map.pm.disableDraw();
-      clearDrawArmed();
-      status.textContent = t("draw.cleared");
-    }
-  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") cancelDraw(); });
   document.getElementById("draw-impassable-clear")?.addEventListener("click", clearImpassableAll);
   document.getElementById("draw-portal-clear")?.addEventListener("click", clearDrawnPortals);
   if (map.pm) map.on("pm:create", onDrawCreate);

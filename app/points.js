@@ -16,6 +16,7 @@ import {
 import { estimateRunTime } from "./estimate.js";
 import { maxsegAnchorArmed, maxsegAnchorTap } from "./maxseg.js";
 import { effectivePassableAt } from "./grid.js";
+import { isImmersive } from "./immersive.js";
 
 // ------- Start / end points (A · Partida, B · Chegada) -------
 // One place builds the two markers and one place writes their panel lines, so
@@ -151,6 +152,7 @@ function nearerEndpoint(latlng) {
 }
 
 map.on("click", (e) => {
+  if (isImmersive()) return; // only the map in sight: a tap changes nothing
   // While a Geoman draw is armed, map clicks are placing polygon/line vertices —
   // don't ALSO drop a source/reference point (the two were confounding).
   if (drawMode || (map.pm && map.pm.globalDrawModeEnabled && map.pm.globalDrawModeEnabled())) return;
