@@ -1307,8 +1307,10 @@
       }
       body.sheet-full .map-legend, body.sheet-full .welcome-card, body.sheet-full .map-colors { display: none; }
       body:has(#panel.sheet-half) .map-legend-tip { display: none; } /* half the map is left: the key alone fits */
-      body:has(#panel.sheet-half) .map-legend { right: 60px; } /* it reaches up to the map's buttons: beside them, not under */
-      @media (max-height: 600px) { .map-legend { right: 60px; } }
+      /* Where the key can reach up to the map's buttons it sits beside them, not
+         under: the sheet half open, the credits bar in between, a short screen. */
+      body:has(#panel.sheet-half) .map-legend, body.credits-bar-on .map-legend { right: 60px; }
+      @media (max-height: 640px) { .map-legend { right: 60px; } }
 
       /* ---- Public credits on the phone -------------------------------------
          The alert bar sits just above the sheet (--sheet-h is the sheet's
