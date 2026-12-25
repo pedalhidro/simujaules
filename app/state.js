@@ -169,6 +169,9 @@ export const state = {
   // proxy of refPopM/K. Nulled on ANY ref-set change (manual click, clear,
   // non-census placement, file load) — only a fresh census placement sets it.
   refPopM: null,
+  // Whose count refPopM is (read only while it is not null): "census" (Brazil
+  // 2022), "kontur" (the rest of the world) or "both" (a terrain on the border).
+  refPopFrom: "census",
   // Which ready-made example is on screen ("sampa" | "ariquemes" | null) —
   // set by app/examples.js, dropped when another terrain arrives. Display only.
   example: null,

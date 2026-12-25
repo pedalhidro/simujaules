@@ -6,7 +6,7 @@ import { map } from "./map.js";
 import { escapeHtml, state } from "./state.js";
 import { cancelActiveCompute } from "./compute-source.js";
 import { progress, progressBar, status } from "./dom.js";
-import { FGB_PULL_MAX_DEG2, OVERPASS_URL, VIARIO_FGB_URL, fgbStream } from "./network.js";
+import { FGB_PULL_MAX_DEG2, OVERPASS_URL, fgbStreamArea } from "./network.js";
 import { applyBridgeOverlay, reappendDrawnPortals, updateDrawMeta } from "./draw.js";
 import { kpiInvalidate } from "./points.js";
 import { estimateRunTime, startCalibrationProbe } from "./estimate.js";
@@ -167,7 +167,7 @@ export async function loadFgbBridges() {
       });
     };
     let n = 0;
-    await fgbStream(VIARIO_FGB_URL, rect, (f) => {
+    await fgbStreamArea("viario", rect, (f) => {
       const g = f?.geometry;
       const p = f?.properties || {};
       const isBridge = p.bridge && p.bridge !== "no";

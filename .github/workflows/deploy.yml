@@ -86,6 +86,9 @@ jobs:
       # Main roads without cycling infrastructure left out of the streets (1B).
       - name: Main-road filter
         run: node test-road-filter.mjs
+
+      - name: Cloud files and population tests
+        run: node test-cloud-files.mjs
       # Pair flow (importance / latent demand): lib/pair-flow.js, and the
       # compare run replayed on the engine — the two fields must count exactly
       # the trips the two matrices say.

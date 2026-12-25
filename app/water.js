@@ -8,8 +8,8 @@ import { escapeHtml, state } from "./state.js";
 import { cancelActiveCompute } from "./compute-source.js";
 import { progress, progressBar, status } from "./dom.js";
 import {
-  FGB_PULL_MAX_DEG2, OVERPASS_URL, WATER_AREAS_FGB_URL, WATER_RIVERS_FGB_URL, WATER_SEA_FGB_URL,
-  fgbStream, readFileWithProgress,
+  FGB_PULL_MAX_DEG2, OVERPASS_URL, WATER_SEA_FGB_URL,
+  fgbStream, fgbStreamArea, readFileWithProgress,
 } from "./network.js";
 import { kpiInvalidate } from "./points.js";
 import { applyImpassableOverlay } from "./render.js";
@@ -289,7 +289,7 @@ export async function loadOsmWater() {
 //     no shore, so the sea layer is not asked at all (São Paulo's plateau never
 //     pays for it, and a problem with that file cannot touch an inland pull).
 //     100 m is deliberately generous: it clears the geoid undulation of any
-//     South American coast (≤ ~45 m), so even a DEM in ELLIPSOIDAL heights that
+//     coast (≤ ~45 m in South America, ≤ ~85 m anywhere), so even a DEM in ELLIPSOIDAL heights that
 //     reaches the sea passes the gate.
 //   - SOFT FAIL: if the sea layer cannot be read, the mask is installed anyway,
 //     without the sea, and says so: in the status line and, persistently, in
@@ -357,8 +357,8 @@ export async function loadFgbWater() {
     // saindo 2,5× MAIS LENTO que o stream único — o leitor já baixa os lotes
     // de features concorrentemente por conta própria.)
     await Promise.all([
-      fgbStream(WATER_AREAS_FGB_URL, rect, (f) => polyBodies(f?.geometry, bodies)),
-      fgbStream(WATER_RIVERS_FGB_URL, rect, (f) => {
+      fgbStreamArea("water-areas", rect, (f) => polyBodies(f?.geometry, bodies)),
+      fgbStreamArea("water-rivers", rect, (f) => {
         const g = f?.geometry;
         if (g?.type === "LineString") rivers.push(g.coordinates.map(toGrid));
         else if (g?.type === "MultiLineString") for (const part of g.coordinates) rivers.push(part.map(toGrid));

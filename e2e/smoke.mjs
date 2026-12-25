@@ -3511,8 +3511,10 @@ async function groupFirst(browser, port, F) {
             }) };
           };
           window.flatgeobuf.deserialize = async function* (url, r) {
-            const what = /setores/.test(url) ? "people" : /viario/.test(url) ? "streets" : url;
+            const what = /setores/.test(url) ? "census" : /world-population/.test(url) ? "kontur" : /viario-?/.test(url.split("/").pop()) ? "streets" : url;
             window.__flow.asked.push(what);
+            (window.__flow.files ||= []).push(url.split("/").pop().split("?")[0]);
+            if (window.__flow.broken === what) throw new Error("stand-in: broken");
             if (window.__flow.hold) await window.__flow.hold;
             const w = r.maxX - r.minX, h = r.maxY - r.minY, N = 12;
             if (what === "streets") {
@@ -3521,7 +3523,16 @@ async function groupFirst(browser, port, F) {
                 yield { geometry: { type: "LineString", coordinates: [[x, r.minY], [x, r.maxY]] }, properties: {} };
                 yield { geometry: { type: "LineString", coordinates: [[r.minX, y], [r.maxX, y]] }, properties: {} };
               }
+            } else if (what === "kontur") {
+              // 31 × 31 squares of 10 people over the view; none in a desert.
+              if (window.__flow.desert) return;
+              const N = 31;
+              for (let i = 0; i < N * N; i++) {
+                const x = r.minX + w * (i % N) / N, y = r.minY + h * Math.floor(i / N) / N, a = w / N, b = h / N;
+                yield { geometry: { type: "Polygon", coordinates: [[[x, y], [x + a, y], [x + a, y + b], [x, y + b], [x, y]]] }, properties: { pop: 10 } };
+              }
             } else for (let i = 0; i < 4; i++) {
+              if (window.__flow.border && i % 2) continue; // the other country's half
               const x = r.minX + w * (i % 2) / 2, y = r.minY + h * (i >> 1) / 2;
               yield { geometry: { type: "Polygon", coordinates: [[[x, y], [x + w / 2, y], [x + w / 2, y + h / 2], [x, y + h / 2], [x, y]]] }, properties: { pop: 1000 * (i + 1) } };
             }
@@ -3570,7 +3581,7 @@ async function groupFirst(browser, port, F) {
         await clickId(page, "flow-standard");
         await done();
         const r = await result();
-        if (r.asked.join(" ") !== "terrain streets people" || r.points !== 200 || r.people !== 10000 || !r.compared || r.stretches) throw new Error("not the standard flow: " + JSON.stringify(r));
+        if (r.asked.join(" ") !== "terrain streets census" || r.points !== 200 || r.people !== 10000 || !r.compared || r.stretches) throw new Error("not the standard flow: " + JSON.stringify(r));
         const now = await settings();
         if (!now.startsWith("200 200 census true true")) throw new Error("wrong settings: " + now);
         const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("simu-params") || "{}"));
@@ -3597,15 +3608,72 @@ async function groupFirst(browser, port, F) {
         if (!status.startsWith(r.stretches + " trechos de 5 km")) throw new Error("the status line does not say it: " + status);
         return { ...r, km };
       });
-      // Nobody counted there: the same points, spread along the streets.
-      await step("u.flow-outside-the-census", async () => {
-        await page.evaluate(() => { window.__flow.asked = []; });
-        await look(-34.88, -56.15, 15);
+      // Outside Brazil: the streets of that part of the world, the people from
+      // Kontur, and the page says so. Tokyo reads no South American file.
+      await step("u.flow-elsewhere-in-the-world", async () => {
+        await page.evaluate(() => { window.__flow.asked = []; window.__flow.files = []; });
+        await look(35.68, 139.76, 15);
         await clickId(page, "flow-standard");
         await done();
         const r = await result();
-        if (r.asked.join(" ") !== "terrain streets" || !(r.points >= 190) || r.people || !r.compared) throw new Error("not the flow without a census: " + JSON.stringify(r));
+        const more = await page.evaluate(async () => {
+          const { state } = await import("./app/state.js");
+          return { files: window.__flow.files.join(" "), from: state.refPopFrom, label: document.getElementById("kpi-pop-label").textContent };
+        });
+        if (r.asked.join(" ") !== "terrain streets kontur" || more.files !== "world-viario-asia-4.fgb world-population.fgb") throw new Error("wrong files: " + JSON.stringify({ r, more }));
+        if (r.points !== 200 || r.people !== 9610 || !r.compared || more.from !== "kontur" || !/Kontur/.test(more.label)) throw new Error("not the flow by Kontur: " + JSON.stringify({ r, more }));
+        return { ...r, ...more };
+      });
+      // Where two parts of the world meet, a street in both files counts once.
+      await step("u.streets-from-two-files", async () => {
+        const r = await page.evaluate(async () => {
+          const { fgbStreamArea } = await import("./app/network.js");
+          const read = async (lon) => {
+            window.__flow.files = [];
+            let n = 0;
+            await fgbStreamArea("viario", { minX: lon - 0.02, maxX: lon + 0.02, minY: 50, maxY: 50.02 }, () => n++);
+            return { n, files: window.__flow.files.join(" ") };
+          };
+          return { cut: await read(16), far: await read(13) };
+        });
+        if (r.cut.files !== "world-viario-europe-c.fgb world-viario-europe-e.fgb" || r.far.files !== "world-viario-europe-c.fgb" || r.cut.n !== r.far.n || !r.cut.n) throw new Error("not once each: " + JSON.stringify(r));
+        return r;
+      });
+      // At Brazil's border: the census on this side, Kontur on the other, nobody
+      // counted twice; and the census alone when the world's file is broken.
+      await step("u.people-on-both-sides-of-the-border", async () => {
+        const place = () => page.evaluate(async () => {
+          const { state } = await import("./app/state.js");
+          const { placeCensusRefPoints } = await import("./app/points.js");
+          window.__flow.asked = [];
+          const answer = await placeCensusRefPoints(100);
+          const east = state.refPoints.filter(([, c]) => c > state.dem.W / 2).length;
+          return { answer, asked: window.__flow.asked.join(" "), people: Math.round(state.refPopM ?? 0), from: state.refPopFrom, points: state.refPoints.length, east, said: document.getElementById("status").textContent };
+        });
+        await look(-25.52, -54.6, 15);
+        await clickId(page, "flow-standard");
+        await done();
+        await page.evaluate(() => { window.__flow.border = true; });
+        const both = await place();
+        // The census's west half holds 1000 + 3000; of Kontur's 31 columns, the one
+        // astride the border is the census's, and the 15 beyond it hold 15 × 31 × 10.
+        if (both.asked !== "census kontur" || both.from !== "both" || both.people !== 8650 || both.points !== 100 || both.east < 40 || both.east > 60) throw new Error("not both sides once: " + JSON.stringify(both));
+        await page.evaluate(() => { window.__flow.broken = "kontur"; });
+        const alone = await place();
+        if (alone.answer !== "placed" || alone.from !== "census" || alone.people !== 4000 || alone.east || !/fronteira/.test(alone.said)) throw new Error("the census alone does not say so: " + JSON.stringify(alone));
+        await page.evaluate(() => { window.__flow.border = false; window.__flow.broken = null; });
+        return { both, alone };
+      });
+      // Nobody lives there: the same points, spread along the streets.
+      await step("u.flow-where-nobody-lives", async () => {
+        await page.evaluate(() => { window.__flow.asked = []; window.__flow.desert = true; });
+        await look(24.5, 12.5, 15);
+        await clickId(page, "flow-standard");
+        await done();
+        const r = await result();
+        if (r.asked.join(" ") !== "terrain streets kontur" || !(r.points >= 190) || r.people || !r.compared) throw new Error("not the flow without people: " + JSON.stringify(r));
         if ((await settings()).split(" ")[2] !== "sobol") throw new Error("2B does not say how the points were placed");
+        await page.evaluate(() => { window.__flow.desert = false; });
         return r;
       });
       // Another terrain, chosen while the streets are on their way: the flow
