@@ -321,8 +321,10 @@ gcloud storage objects update "$BUCKET/llms.txt" \
   --content-type="text/plain; charset=utf-8" --cache-control="public, max-age=3600"
 gcloud storage objects update "$BUCKET/sitemap.xml" \
   --content-type="application/xml" --cache-control="public, max-age=86400"
+# The changelog's URL is not version-stamped and sw.js precaches it with each
+# release: cached for an hour, whoever updates in that hour keeps the old one.
 gcloud storage objects update "$BUCKET/CHANGELOG.md" \
-  --content-type="text/markdown; charset=utf-8" --cache-control="public, max-age=3600"
+  --content-type="text/markdown; charset=utf-8" --cache-control="no-cache"
 
 # PWA manifest: dedicated MIME type. Short cache so icon add/remove propagates.
 gcloud storage objects update "$BUCKET/manifest.webmanifest" \

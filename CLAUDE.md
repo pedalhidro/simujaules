@@ -57,10 +57,14 @@ hashes.
   three sources is read (Overpass, FlatGeobuf, .gpkg). Its cycling values are
   those of amora's "Cicloinfra OSM" (`CYCLEWAY_LANE_VALUES`): change both or
   neither. A source that cannot tell never passes for filtered: the FlatGeobuf
-  pull is refused from the header (`canTellRoads`) — the published viário file
-  has bridge / tunnel / layer only until amora's `build-viario.py` selects
-  `highway`, `bicycle` and the cycleway columns too — and a .gpkg is loaded whole
-  with a note in 1B. Never put Overpass behind that refusal.
+  pull is refused from the header (`canTellRoads`) when the file has no road-type
+  or cycleway column (amora's `build-viario.py` `VIARIO_COLUMNS`, published
+  since 12/2026) — and a .gpkg is loaded whole with a note in 1B. Never put
+  Overpass behind that refusal.
+  **The cloud .fgb files are replaced under the same address** (v112), and the
+  browser keeps their pieces for a day: `fgbStream` puts the file's ETag in the
+  address (`fgbVersionedUrl`), or one read mixes two files. Read them through
+  `fgbStream` only.
 - `energy-worker.js` — the compute engine (Web Worker): Dijkstra with
   passes count, A* top-N routes, multi-ref density, layered-DP max-cost
   path, IDW network fill. Pure JS on typed arrays.
