@@ -53,6 +53,7 @@ const SAMPA_CONTROLS = {
   "n-refs": "100", "ref-sampling": "census", "want-density": true,
   "vec-graph-mode": false, "vec-constrain": true, "vec-compare": true,
   "net-interp": true, "energy-source": "constrained",
+  "net-skip-main": false, // its streets come in the setup file, all of them
   "imp-enabled": true, "bridge-enabled": true,
 };
 const ARIQUEMES_CONTROLS = {
@@ -69,8 +70,8 @@ const STANDARD_CONTROLS = {
   "net-interp": true, "energy-source": "constrained",
 };
 const SEGMENT_CONTROLS = { "maxseg-len": "5", "maxseg-nseg": "10" };
-// The largest view the standard flow takes, in square degrees (see runExample's
-// callers): the loaders alone accept far more than anyone wants to wait for.
+// The largest view the standard flow takes, in square degrees: the loaders alone
+// accept far more than anyone wants to wait for.
 const FLOW_MAX_DEG2 = 0.5;
 // Controls the setup file's own restore writes besides the ones above.
 const RESTORE_TOUCHES = ["imp-offset", "imp-opacity", "bridge-opacity"];

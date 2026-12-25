@@ -52,6 +52,15 @@ hashes.
   filter on rivers) and `loadFgbBridges` (deck ways from the
   viário FGB → `installBridgesFromWays`; `eleA/eleB` null → DEM fallback,
   highway-only so railway decks are absent). All three share `fgbStream`.
+  **Main roads left out** (`#net-skip-main`, v111): one rule,
+  `isMainRoadWithoutCycling` in `lib/road-filter.js`, applied while each of the
+  three sources is read (Overpass, FlatGeobuf, .gpkg). Its cycling values are
+  those of amora's "Cicloinfra OSM" (`CYCLEWAY_LANE_VALUES`): change both or
+  neither. A source that cannot tell never passes for filtered: the FlatGeobuf
+  pull is refused from the header (`canTellRoads`) — the published viário file
+  has bridge / tunnel / layer only until amora's `build-viario.py` selects
+  `highway`, `bicycle` and the cycleway columns too — and a .gpkg is loaded whole
+  with a note in 1B. Never put Overpass behind that refusal.
 - `energy-worker.js` — the compute engine (Web Worker): Dijkstra with
   passes count, A* top-N routes, multi-ref density, layered-DP max-cost
   path, IDW network fill. Pure JS on typed arrays.
@@ -98,7 +107,8 @@ hashes.
   water-mask rasterisers), `census-sampler.js` (Sobol/Halton + polygon
   helpers), `maxseg-coarsen.js`, `pool-merge.js` (the density pool's
   slot-order merge), `dual-scale.js` (the two ranges of the passes' difference
-  view), `pair-flow.js` (the pair-flow analysis: exclusion mask,
+  view), `road-filter.js` (which main roads 1B leaves out),
+  `pair-flow.js` (the pair-flow analysis: exclusion mask,
   shares, reach counts, network-vs-terrain gap — see PAIR FLOW below),
   `run-message.js` (the engine's run
   message — one builder for the app, MCP and census), `changelog.js` (the
@@ -1032,6 +1042,7 @@ node test-changelog.mjs                    # CHANGELOG.md parser + newest entry 
 node test-run-message.mjs                  # run-message builder ≡ keys the worker reads; every sender uses it
 node test-pool-merge.mjs                   # density-pool merge: every arrival order gives the same bits; reach count (lib/reach.js)
 node test-dual-scale.mjs                   # the passes' difference view: as much orange as blue on automatic
+node test-road-filter.mjs                  # 1B's main-road option: which ways stay out, which sources can tell
 node test-pair-flow.mjs                    # pair flow: lib/pair-flow.js + fields ≡ matrices on a compare run
 node census/test-census-sampler.mjs        # in-browser census sampler helpers (lib/census-sampler.js)
 node census/test-census-density.mjs        # census density harness end-to-end (needs npm install in census/)

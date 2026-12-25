@@ -30,7 +30,7 @@
 // lingering until manual reload.
 // The per-version history lives in CHANGELOG.md only (its newest heading
 // must equal VERSION — test-changelog.mjs checks it).
-const VERSION  = "v110";
+const VERSION  = "v111";
 const PRECACHE = `simu-precache-${VERSION}`;
 const RUNTIME  = `simu-runtime-${VERSION}`;
 
@@ -159,6 +159,7 @@ const PRECACHE_URLS = [
   "./lib/pool-merge.js",
   "./lib/reach.js",
   "./lib/ref-energy.js",
+  "./lib/road-filter.js",
   "./lib/run-message.js",
   "./lib/water-raster.js",
   // The public-credits widget (see app/credits.js): a classic script and its

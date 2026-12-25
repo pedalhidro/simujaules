@@ -12,6 +12,38 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v111 — 2026-12-25
+
+> **Ruas sem as vias expressas.** Em 1B há uma opção nova: *Deixar de fora vias
+> expressas e avenidas principais sem cicloinfra*. Ela tira as vias que o
+> OpenStreetMap marca como motorway, trunk ou primary, com os seus acessos, e
+> deixa as que têm ciclovia, ciclofaixa, faixa compartilhada com bicicletas ou
+> sinalização de rota ciclável. Por enquanto vale para a busca no OpenStreetMap
+> (Overpass) e para arquivos de ruas; a busca rápida ainda não sabe o tipo das
+> vias, e avisa.
+
+- `#net-skip-main` (off by default; remembered, in the configuration and in the
+  bundle as `network.skipMainRoads`). The rule is `isMainRoadWithoutCycling`
+  (`lib/road-filter.js`): highway = motorway / trunk / primary and their `_link`,
+  unless `cycleway`, `cycleway:left`, `:right` or `:both` holds a lane, a track, a
+  shared lane or a bus lane shared with bicycles (the values of amora's
+  "Cicloinfra OSM"), or `bicycle=designated`. `bicycle=yes`, a shoulder and
+  `cycleway=separate` do not count; a cycleway mapped apart stays by itself.
+- Applied while the source is read, so the bridges taken from the loaded streets
+  (1D) follow it. The line under 1B says how many stretches were left out. Free
+  terrain and the bridge pulls of 1D do not change.
+- The cloud streets file has the columns bridge, tunnel and layer only. With the
+  option on, the pull is refused from the file's header, before any street is
+  read. It starts working when the file is published with `highway`, `bicycle`
+  and the four cycleway columns; nothing changes in the app then.
+- A street file without the road type and the cycling tags is loaded whole, and
+  1B says so.
+- On São Paulo's street file (443,872 stretches): 28,406 left out, 1,572 main
+  ones kept; street cells of the 30 m example terrain from 31.3% to 30.0%.
+- "No mapped streets in this area" and the like are shown as they are, instead of
+  "check the connection".
+- Tests: `test-road-filter.mjs`; `s.osm-`, `s.fgb-` and `s.file-main-roads-out`.
+
 ## v110 — 2026-12-25
 
 > **Fluxos prontos.** O painel começa por um grupo novo, *0. Fluxos prontos*: os

@@ -1645,6 +1645,10 @@
              e com bridge/tunnel/layer já em colunas. Usa o flatgeobuf 3.36.0
              que a amostragem censitária já carrega. -->
         <button type="button" id="vec-fgb" data-i18n="net.fgb">Buscar as ruas desta área</button>
+        <label class="check-row" data-i18n-title="net.skip_main_tip">
+          <input type="checkbox" id="net-skip-main" />
+          <span data-i18n="net.skip_main">Deixar de fora vias expressas e avenidas principais sem cicloinfra</span>
+        </label>
         <div class="hint" data-i18n="net.own_file" style="margin: 8px 0 3px;">ou um arquivo de linhas seu (.gpkg):</div>
         <label class="check-row">
           <input type="checkbox" id="vec-constrain" checked />

@@ -488,6 +488,10 @@ document.addEventListener("DOMContentLoaded", () => {
   if (vecClearBtn) vecClearBtn.addEventListener("click", clearVectorNetwork);
   document.getElementById("vec-osm")?.addEventListener("click", loadOsmNetwork);
   document.getElementById("vec-fgb")?.addEventListener("click", () => loadFgbNetwork());
+  // "click" is the person's own change; restoring a setup only fires "change".
+  document.getElementById("net-skip-main")?.addEventListener("click", () => {
+    if (state.networkMask) status.textContent = t("net.skip_main_next");
+  });
   document.getElementById("ex-viario")?.addEventListener("click", () =>
     loadVectorFromUrl("https://simujaules.pedalhidrografi.co/vector/sampa-viario.gpkg", t("net.example_viario")));
 

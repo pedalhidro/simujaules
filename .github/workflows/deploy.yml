@@ -83,6 +83,9 @@ jobs:
       # The passes' difference view: as much orange as blue on automatic.
       - name: Ranges of the difference view
         run: node test-dual-scale.mjs
+      # Main roads without cycling infrastructure left out of the streets (1B).
+      - name: Main-road filter
+        run: node test-road-filter.mjs
       # Pair flow (importance / latent demand): lib/pair-flow.js, and the
       # compare run replayed on the engine — the two fields must count exactly
       # the trips the two matrices say.

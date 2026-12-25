@@ -290,6 +290,7 @@ function buildMetadata(result, withOutputs = true) {
     constrain:         !!document.getElementById("vec-constrain")?.checked,
     compare:           !!document.getElementById("vec-compare")?.checked,
     graphMode:         !!document.getElementById("vec-graph-mode")?.checked,
+    skipMainRoads:     !!document.getElementById("net-skip-main")?.checked,
     junctionMode:      graphJunctionMode(),
     srsId:             state.networkSrsId || null,
     featureCount:      state.networkFeatureCount || 0,
@@ -975,6 +976,7 @@ export function applyMetadataToUI(md, bin = {}) {
   check("vec-constrain", net.constrain);
   check("vec-compare", net.compare);
   check("vec-graph-mode", net.graphMode);
+  if (net.enabled) check("net-skip-main", !!net.skipMainRoads); // absent before v111: all the streets
   if (net.junctionMode) set("vec-junction-mode", net.junctionMode);
   set("net-interp-max-dist", net.interpMaxDistance);
   set("net-interp-smoothing", net.interpSmoothing);

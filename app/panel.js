@@ -147,7 +147,7 @@ const PERSIST_IDS = [
   "backend-url", "orchestrator-url", "cloud-keep-warm", "cloud-machine", "cloud-no-fallback", "n-routes", "penalty", "repulsion-mode",
   "routes-colormap", "colormap",
   // Vector network
-  "vec-width", "vec-snap", "vec-constrain", "vec-graph-mode", "vec-junction-mode",
+  "net-skip-main", "vec-width", "vec-snap", "vec-constrain", "vec-graph-mode", "vec-junction-mode",
   "vec-compare", "vec-render", "vec-render-width", "vec-render-opacity",
   "net-interp", "net-interp-max-dist", "net-interp-smoothing",
   // Impassable mask (1C) + bridges (1D) — apply toggles, render + generation knobs

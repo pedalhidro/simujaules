@@ -2735,7 +2735,8 @@ async function groupMask(browser, port, F) {
 
 // ---------------------------------------------------------------- s. Overpass street pull (canned response)
 async function groupOsm(browser, port, F) {
-  const { ctx, page } = await openGroup(browser, port, F, "s.osm", { overpass: fx.overpassResponse() });
+  let answer = fx.overpassResponse();
+  const { ctx, page } = await openGroup(browser, port, F, "s.osm", { overpass: () => answer });
   try {
     await step("s.osm-pull", async () => {
       const w0 = await page.evaluate(() => document.getElementById("vec-meta").textContent);
@@ -2765,6 +2766,78 @@ async function groupOsm(browser, port, F) {
       await setChecked(page, "net-interp", false);
       const run = await runCompute(page);
       return { ...run, ...drop(await singleDigest(page, "s-raster", { compact: true }), "_buf") };
+    });
+
+    // Main roads without cycling infrastructure stay out (#net-skip-main): the
+    // two ramps and the viaduct of the canned answer are highway=primary.
+    const streets = () => page.evaluate(async () => {
+      const { state } = await import("./app/state.js");
+      return {
+        streets: state.networkLines?.length ?? 0, cells: state.networkMask?.reduce((n, v) => n + v, 0) ?? 0, bridges: state.networkBridgeCandidates?.length ?? 0,
+        meta: document.getElementById("vec-meta").textContent, status: document.getElementById("status").textContent,
+        error: document.getElementById("status").querySelector('span[style*="ff6b6b"]')?.textContent || null,
+      };
+    });
+    const get = async (id) => {
+      const w0 = await page.evaluate(() => window.__smoke.statusWrites);
+      await clickId(page, id);
+      await page.waitForFunction(([w0, id]) => window.__smoke.statusWrites > w0 && !document.getElementById(id).disabled &&
+        !document.getElementById("progress").classList.contains("active"), [w0, id], { timeout: STEP_TIMEOUT, polling: 50 });
+      return streets();
+    };
+    const want = (r, n, bridges, out) => {
+      const said = /([\d.]+) trechos de vias principais sem cicloinfra/.exec(r.meta)?.[1] ?? null;
+      if (r.error || r.streets !== n || r.bridges !== bridges || said !== out) throw new Error(`wanted ${n} streets, ${bridges} bridges, ${out} left out: ${JSON.stringify(r)}`);
+      return r;
+    };
+    await step("s.osm-main-roads-out", async () => {
+      const all = await streets();
+      await setChecked(page, "net-skip-main", true);
+      const ticked = await streets();
+      if (!/próxima busca/.test(ticked.status) || ticked.cells !== all.cells) throw new Error("ticking it said nothing, or changed the loaded streets: " + JSON.stringify(ticked));
+      const out = want(await get("vec-osm"), 3, 0, "3");
+      answer = fx.overpassResponse();
+      Object.assign(answer.elements.find((w) => w.id === 1005).tags, { "cycleway:right": "lane" });
+      const lane = want(await get("vec-osm"), 4, 0, "2");
+      if (!(out.cells < lane.cells && lane.cells < all.cells)) throw new Error("the grid does not follow: " + JSON.stringify([out.cells, lane.cells, all.cells]));
+      answer.elements = answer.elements.filter((w) => w.id === 1006);
+      const none = await get("vec-osm");
+      if (!/Aqui só há vias principais/.test(none.error || "") || none.cells !== lane.cells) throw new Error("nothing left must be said, and must not replace the streets: " + JSON.stringify(none));
+      return { out: out.meta, lane: lane.meta, none: none.error };
+    });
+    // The cloud streets file: without the columns the pull is refused before a
+    // street is read; with them it answers like Overpass.
+    await step("s.fgb-main-roads-out", async () => {
+      await page.evaluate((ways) => {
+        window.__fgb = { columns: ["bridge", "tunnel", "layer"], read: 0 };
+        window.flatgeobuf.deserialize = async function* (url, rect, onHeader) {
+          onHeader?.({ columns: window.__fgb.columns.map((name) => ({ name })) });
+          for (const w of ways) {
+            window.__fgb.read++;
+            const properties = {};
+            for (const c of window.__fgb.columns) { const v = w.tags[c.replace("_", ":")]; if (v != null) properties[c] = v; }
+            yield { geometry: { type: "LineString", coordinates: w.geometry.map((g) => [g.lon, g.lat]) }, properties };
+          }
+        };
+      }, fx.overpassResponse().elements.map((w) => (w.id === 1005 ? { ...w, tags: { ...w.tags, "cycleway:right": "lane" } } : w)));
+      const before = await streets();
+      const refused = await get("vec-fgb");
+      if (!/Overpass/.test(refused.error || "") || refused.cells !== before.cells || (await page.evaluate(() => window.__fgb.read))) throw new Error("not refused in time: " + JSON.stringify(refused));
+      await setChecked(page, "net-skip-main", false);
+      const all = want(await get("vec-fgb"), 6, 1, null);
+      await setChecked(page, "net-skip-main", true);
+      await page.evaluate(() => { window.__fgb.columns.push("highway", "bicycle", "cycleway", "cycleway_left", "cycleway_right", "cycleway_both"); });
+      const lane = want(await get("vec-fgb"), 4, 0, "2");
+      if (!(lane.cells < all.cells)) throw new Error("the grid does not follow");
+      return { refused: refused.error, lane: lane.meta };
+    });
+    await step("s.file-main-roads-out", async () => {
+      await loadNetwork(page, F.gpkgRoads);
+      const r = want(await streets(), 10, 0, "3"); // rua-h0, rua-v0 and the viaduct; rua-h1 has a lane
+      await loadNetwork(page, F.gpkg);
+      const plain = want(await streets(), 13, 1, null);
+      if (!/Este arquivo não diz o tipo das vias/.test(plain.meta)) throw new Error("a file that cannot tell did not say so: " + plain.meta);
+      return { tagged: r.meta, plain: plain.meta };
     });
   } finally {
     await ctx.close();
@@ -2891,6 +2964,10 @@ async function writeFixtures() {
   F.dem = put("synthetic-sp.tif", demBuf);
   F.coastDem = put("synthetic-coast.tif", fx.makeCoastDemTiff());
   F.gpkg = put("streets.gpkg", await fx.makeNetworkGpkg());
+  F.gpkgRoads = put("streets-osm.gpkg", await fx.makeNetworkGpkg({
+    "rua-h0": { highway: "primary" }, "rua-h1": { highway: "trunk", tags: { surface: "asphalt", "cycleway:right": "lane" } },
+    "rua-v0": { highway: "motorway_link", tags: { bicycle: "yes" } }, "viaduto": { highway: "primary" },
+  }));
   F.mask = put("river-mask.tif", fx.makeMaskTiff());
   F.gpxEle = put("track-ele.gpx", fx.makeGpx({ withEle: true }));
   F.gpxNoEle = put("track-noele.gpx", fx.makeGpx({ withEle: false }));
