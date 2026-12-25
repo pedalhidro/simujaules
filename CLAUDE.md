@@ -812,13 +812,16 @@ hashes.
     - `ariquemes` is a live FABDEM read (`loadFabdemForView(area)`): a PAID
       path, so it has the credits gate, its two buttons are in `OFF_IDS`, and
       `#ex-fabdem-view`'s `finally` covers the loader.
-    - `standard` (FABDEM of the view, its streets, 200 census points, 200 kJ,
+    - `standard` (FABDEM of the view, its streets, its water, 200 census points, 200 kJ,
       compared) and `segments` (the same, then 3C.c with 10 × 5 km, by its own
       button) run where the map is. Over `FLOW_ASK_DEG2` they ask first (`ask()`,
       a modal `<dialog>`, before anything moves; v115), with a warning when not
       even one worker fits (`densityWorkerBytes()`); over what the loaders
       take (`FGB_PULL_MAX_DEG2`) they refuse. Both are PAID paths. The streets are asked for the whole terrain
-      (`streetsArea()`), not for the view, which may have moved. Every
+      (`streetsArea()`), not for the view, which may have moved. The water (v119, asked
+      for by the maintainer) comes before the points; `loadFgbWater()` answers true only
+      when all of it is in place, and the flow stops where it is not, a missing sea
+      included: without it the free terrain crosses the sea as flat ground. Every
       step checks that its terrain and its flow (`flowGen`) are still the
       current ones. `placeCensusRefPoints()` answers "no_people" where nobody
       was counted; the flow then spreads the points by Sobol and 2B says so.

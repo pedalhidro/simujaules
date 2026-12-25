@@ -14,7 +14,7 @@
 //   ariquemes  FABDEM around Ariquemes (Rondônia), read live from the
 //              collective's cloud, and the energy field from the centre.
 //   standard   the same comparison for the part of the map in view: FABDEM, its
-//              streets, 200 points by the census, 200 kJ.
+//              streets, its rivers, lakes and sea, 200 points by the census, 200 kJ.
 //   segments   the standard flow, then 3C.c's search: the 10 stretches of 5 km
 //              that most routes share.
 //
@@ -29,6 +29,7 @@ import { runBtn, status } from "./dom.js";
 import { FABDEM_ARCSEC, loadDemFromUrl, loadFabdemForView } from "./dem.js";
 import { latLngToPixel, threeFieldsFit } from "./network-view.js";
 import { FGB_PULL_MAX_DEG2, loadFgbNetwork } from "./network.js";
+import { loadFgbWater } from "./water.js";
 import {
   placeCensusRefPoints, placeRandomRefPoints, scheduleStatusClear, setEndpoint, syncPointDisplays,
   updateRunButtonState,
@@ -70,6 +71,7 @@ const STANDARD_CONTROLS = {
   "n-refs": "200", "ref-sampling": "census", "want-density": true,
   "vec-graph-mode": false, "vec-constrain": true, "vec-compare": true,
   "net-interp": true, "energy-source": "constrained",
+  "imp-enabled": true, "imp-rivers": true, "imp-corridor": true,
 };
 const SEGMENT_CONTROLS = { "maxseg-len": "5", "maxseg-nseg": "10" };
 // The largest view the standard flow takes without asking, in square degrees. Up
@@ -206,8 +208,8 @@ function ask({ title, lines, yes, no }) {
   }, { once: true }));
 }
 
-// FABDEM of the part of the map in view, its streets, 200 points, 200 kJ, with
-// and without the streets. Each step stops the flow with its loader's own
+// FABDEM of the part of the map in view, its streets and its water, 200 points,
+// 200 kJ, with and without the streets. Each step stops the flow with its loader's own
 // message; so does another terrain, or another flow, chosen meanwhile. True
 // when the comparison was started.
 async function standard() {
@@ -220,6 +222,10 @@ async function standard() {
   await loadFgbNetwork();
   if (!live() || !state.networkMask) return false;
   await lendControls(Object.keys(STANDARD_CONTROLS), () => setControls(STANDARD_CONTROLS));
+  // Without the water the free terrain would cross rivers and the sea (0 m in
+  // FABDEM) as flat ground, so the flow does not go on without it. Before the
+  // points: none may stand in the water.
+  if (!(await loadFgbWater()) || !live()) return false;
   const n = +STANDARD_CONTROLS["n-refs"];
   await until(() => !state.censusInFlight); // a query for the terrain before this one
   if (!live()) return false;
