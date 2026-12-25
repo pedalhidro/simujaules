@@ -33,7 +33,7 @@ import {
 import { buildComputeGrid, buildPortals, stampBridgeDeckPasses } from "./grid.js";
 import { addDensityPartial, createSlotMerger } from "../lib/pool-merge.js";
 import { maskRows, pairExcludeMask, pairFlowShare } from "../lib/pair-flow.js";
-import { packReachCount, reachDiffCount } from "../lib/reach.js";
+import { packReachCount, packReachFill, reachDiffCount, reachFillSeeds } from "../lib/reach.js";
 import { revealResult, syncMapLegend } from "./legend.js";
 import { creditsRefuse } from "./credits.js";
 
@@ -468,11 +468,20 @@ runBtn.addEventListener("click", async () => {
     }
   });
 
+  // The reach count off the streets (v106): the energy's own fill, same
+  // distance and smoothing, over the count of the open street cells.
+  // Resolves the packed fill (lib/reach.js), or null with no count to fill.
+  const runReachInterp = async (count) => {
+    if (!count || gen !== state.computeGen) return null;
+    const open = buildComputeGrid({ maskOnly: true }).mask;
+    return packReachFill(await runInterp(reachFillSeeds(count, state.networkMask, open)), K);
+  };
+
   const finishDensityOutputs = (energy, density, alt, src) => {
     // Split the two phases so the online correction learns them independently
     // (interp often dominates a network-constrained run).
     const computeMs = performance.now() - state.computeStartedAt;
-    const finalize = (energyOut, interpMs) => computeDone({
+    const finalize = (energyOut, interpMs, reachFill = null, reachDiffFill = null) => computeDone({
       energy: energyOut, passes: density,
       path: null, pathEnergy: null, pathLengthM: null, routes: null,
       elapsedMs: performance.now() - state.computeStartedAt,
@@ -489,17 +498,24 @@ runBtn.addEventListener("click", async () => {
       // Reach (v94): how many of the run's K reference points arrive at each
       // cell — the divisor of the mean above, kept instead of dropped. Only
       // the browser's pool hands it over (see computeDensityField); null on
-      // a run the compute server did. NEVER filled by the street
-      // interpolation below: off-street cells stay "no point arrives".
+      // a run the compute server did. The counts are never filled; `fill` /
+      // `differenceFill` (v106) are the same field interpolated off the
+      // streets, present exactly when the run interpolated its energy.
       reach: src?.reach ? {
         refs: K, count: src.reach, limited: eMax > 0,
         unconstrained: alt?.reachUnconstrained || null,
         difference: alt?.reachDifference || null,
+        fill: reachFill, differenceFill: reachDiffFill,
       } : null,
     });
     if (wantNetworkInterp && constrainNet) {
       const t = performance.now();
-      runInterp(energy).then((e) => finalize(e, performance.now() - t));
+      (async () => {
+        const e = await runInterp(energy);
+        const fill = await runReachInterp(src?.reach);
+        const diffFill = await runReachInterp(alt?.reachDifference);
+        if (gen === state.computeGen) finalize(e, performance.now() - t, fill, diffFill);
+      })();
     } else finalize(energy, 0);
   };
 
@@ -1164,7 +1180,8 @@ runBtn.addEventListener("click", async () => {
       matrixAlt: B.matrix || null,
       pairFlow: pairFlowResult(A, B),
       // Reach of the terrain scenario, and how many more points arrive over
-      // the open terrain than along the streets (raw counts, never filled).
+      // the open terrain than along the streets (raw counts; filled off the
+      // streets, like the energy difference, in finishDensityOutputs).
       reachUnconstrained: (A.reach && B.reach) ? B.reach : null,
       reachDifference: (A.reach && B.reach) ? reachDiffCount(A.reach, B.reach) : null,
     }, A);
@@ -1531,7 +1548,8 @@ export function renderResult({ energy, passes, path, pathEnergy, pathLengthM, ro
     // a compare) the trips only the terrain allows. Analysis layers of THIS
     // run — never exported in a bundle, gone with the result.
     pairFlow: pairFlow || null,
-    // Reach (v94): { refs, count, unconstrained, difference } — how many of
+    // Reach (v94): { refs, count, unconstrained, difference, fill,
+    // differenceFill } — how many of
     // the run's reference points arrive at each cell. Density runs computed
     // in this browser (and bundles saved from one); null otherwise.
     reach: reach || null,

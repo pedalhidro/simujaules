@@ -207,8 +207,11 @@ function predictGraphComputeMs(opts) {
 function predictInterpMs(opts) {
   if (!opts.interp || !(opts.N > 0)) return 0;
   const poolN = opts.graph ? 1 : interpPoolSize(opts.N, state.dem?.H || 1);
-  const fill = INTERP_MS_PER_CELL * opts.N * Math.max(1, opts.interpMaxDist || 50);
-  const smooth = INTERP_SMOOTH_MS_PER_CELL * opts.N * (opts.smoothIters || 0);
+  // A density run computed in the browser fills two fields: the energy and
+  // the reach count (v106). The compute server hands over no count.
+  const fields = opts.wantDensity && !opts.graph && !opts.backend ? 2 : 1;
+  const fill = fields * INTERP_MS_PER_CELL * opts.N * Math.max(1, opts.interpMaxDist || 50);
+  const smooth = fields * INTERP_SMOOTH_MS_PER_CELL * opts.N * (opts.smoothIters || 0);
   // The IDW fill is banded across the pool; smoothing is a single post-merge
   // worker pass, so it is NOT divided by poolN (poolN=1 in graph mode → same).
   return fill / poolN + smooth;

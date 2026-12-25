@@ -1564,7 +1564,7 @@
         </label>
         <label class="check-row">
           <input type="checkbox" id="net-interp" checked />
-          <span data-i18n="net.interp">Interpolar campo de energia</span>
+          <span data-i18n="net.interp">Interpolar energia e alcance fora das ruas</span>
         </label>
         <!-- Network numeric params (line width / snap / junctions / render width /
              IDW max distance / smoothing) as a 2×3 stacked label-over-input
@@ -2199,11 +2199,11 @@
           <div class="row" id="reach-range-row" hidden>
             <div>
               <label data-i18n="reach.min_label">alcance mín. (%)</label>
-              <input type="number" id="reach-min" placeholder="0" min="0" max="100" step="any" />
+              <input type="number" id="reach-min" placeholder="auto" min="0" max="100" step="any" />
             </div>
             <div>
               <label data-i18n="reach.max_label">alcance máx. (%)</label>
-              <input type="number" id="reach-max" placeholder="100" min="0" max="100" step="any" />
+              <input type="number" id="reach-max" placeholder="auto" min="0" max="100" step="any" />
             </div>
           </div>
           <div class="row" style="margin-top: 6px;">

@@ -505,6 +505,16 @@ function reachHistogram(pct, K, what) {
   return hist;
 }
 
+// The ends of the map key for a reach raster shown with automatic colours:
+// its smallest and largest share above 0, as the page writes them (PT).
+function reachKeyEnds(pct) {
+  let lo = Infinity, hi = 0;
+  for (const v of pct) if (v > 0) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (lo === hi) lo = 0; // one single value: from 0, so that it takes the top colour
+  const show = (v) => String(Math.round(v * 10) / 10).replace(".", ",") + "%";
+  return { lo: show(lo), hi: show(hi) };
+}
+
 // The reach overlay on the map (the layer's own pane), or null.
 async function reachImage(page) {
   const imgs = (await mapDigest(page, { compact: true })).images.filter((i) => i.pane === "reachPane");
@@ -877,7 +887,7 @@ async function groupCore(browser, port, F) {
       // Reach layer (v94): the share of the reference points that arrive at
       // each place, drawn from the count the density engines already keep —
       // a view over the cached result (no worker, no recompute), with its own
-      // 0–100 % key and pointer readout, and its raster in the bundle. Runs
+      // key (smallest to largest share, or what 3D fixes) and pointer readout, and its raster in the bundle. Runs
       // with an energy limit (without one there is nothing to tell apart) on
       // both engines, which must count the same; the limit goes back to none
       // for the steps that follow.
@@ -916,7 +926,10 @@ async function groupCore(browser, port, F) {
         const img = await reachImage(page);
         if (!img) throw new Error("switching the reach layer on drew nothing");
         const keyReach = await mapKey(page);
-        if (keyReach.lo !== "0%" || keyReach.hi !== "100%" || keyReach.cap === keyEnergy.cap) throw new Error("the map key did not turn into the 0–100 % one: " + JSON.stringify(keyReach));
+        const auto = reachKeyEnds(await readTifFromZip(counted.wasm.bundle.buf, "reach.tif"));
+        if (keyReach.lo !== auto.lo || keyReach.hi !== auto.hi || keyReach.cap === keyEnergy.cap) throw new Error("the map key did not turn into the reach one: " + JSON.stringify({ keyReach, auto }));
+        const hints = await page.evaluate(() => ["reach-min", "reach-max"].map((id) => document.getElementById(id).placeholder.replace(".", ",") + "%"));
+        if (hints[0] !== auto.lo || hints[1] !== auto.hi) throw new Error("3D's empty fields do not show the automatic range: " + hints);
         // Pointer readout: a percentage and "c of K points".
         const pt = await cellPoint(page, REACH_PROBE);
         await page.mouse.move(pt.x - 6, pt.y - 6);
@@ -965,13 +978,13 @@ async function groupCore(browser, port, F) {
             for (let i = 0; i < pct.length; i++) if ((pix.px[4 * i + 3] > 0) !== (pct[i] > 0)) bad++;
             return bad;
           };
-          if (sameClear(base)) throw new Error("the 0–100 % overlay is not clear exactly where no point arrives");
+          if (sameClear(base)) throw new Error("the overlay is not clear exactly where no point arrives");
           const topColour = [...colours(base, (v) => v >= 99.99)];
           if (topColour.length !== 1) throw new Error("cells every point reaches do not share one colour");
 
           const hi30 = await apply("", "30");
           if (!hi30.img || hi30.img.srcSha === img.srcSha) throw new Error("reach max 30 % did not restyle the overlay");
-          if (hi30.key.lo !== "0%" || hi30.key.hi !== "≥ 30%") throw new Error("key for reach max 30 %: " + JSON.stringify(hi30.key));
+          if (hi30.key.lo !== auto.lo || hi30.key.hi !== "≥ 30%") throw new Error("key for reach max 30 %: " + JSON.stringify(hi30.key));
           if (sameClear(hi30.pix)) throw new Error("reach max 30 % changed which cells are clear");
           const above30 = [...colours(hi30.pix, (v) => v >= 30)];
           if (above30.length !== 1 || above30[0] !== topColour[0]) throw new Error("cells at or above 30 % do not all take the top colour");
@@ -985,9 +998,13 @@ async function groupCore(browser, port, F) {
           if (low.length !== 1 || high.length !== 1 || low[0] === high[0]) throw new Error("the ends of reach 20–60 % do not each take one colour");
           if (inside.some((c) => c === low[0] || c === high[0])) throw new Error("a share inside 20–60 % took an end colour");
 
-          // A range that does not go up is ignored: the whole scale again.
+          // The whole scale, fixed by hand: nothing lies beyond its ends.
+          const whole = await apply("0", "100");
+          if (whole.key.lo !== "0%" || whole.key.hi !== "100%" || whole.img.srcSha === img.srcSha) throw new Error("reach 0–100 % by hand: " + JSON.stringify(whole.key));
+
+          // A range that does not go up is ignored: automatic again.
           const upside = await apply("50", "30");
-          if (upside.img.srcSha !== img.srcSha || upside.key.lo !== "0%" || upside.key.hi !== "100%") throw new Error("an upside-down reach range was not ignored: " + JSON.stringify(upside.key));
+          if (upside.img.srcSha !== img.srcSha || upside.key.lo !== auto.lo || upside.key.hi !== auto.hi) throw new Error("an upside-down reach range was not ignored: " + JSON.stringify(upside.key));
           // "Voltar ao automático" clears it as well.
           await setValue(page, "reach-max", "30");
           await clickId(page, "refresh-style");
@@ -998,7 +1015,7 @@ async function groupCore(browser, port, F) {
           const reset = await reachImage(page);
           if (cleared.join("") !== "" || reset.srcSha !== img.srcSha) throw new Error("Voltar ao automático did not clear the reach range");
           const keyReset = await mapKey(page);
-          if (keyReset.lo !== "0%" || keyReset.hi !== "100%") throw new Error("key after the reset: " + JSON.stringify(keyReset));
+          if (keyReset.lo !== auto.lo || keyReset.hi !== auto.hi) throw new Error("key after the reset: " + JSON.stringify(keyReset));
           return { rowShownWithLayer: true, key30: hi30.key, key2060: mid.key, read30,
             colours2060: { low: low.length, inside: inside.length, high: high.length }, upsideIgnored: true, resetClears: true };
         })();
@@ -1853,6 +1870,7 @@ async function groupNet(browser, port, F) {
     // Reach on a density COMPARE run (v94): one count over the streets, one
     // over the free terrain, and "arrive only over the free terrain" — the
     // scenario picker switches the layer between them, without a compute.
+    // With the energy interpolated off the streets, so is the reach (v106).
     await step("m.net-density-reach", async () => {
       const K = NET_REFS.length;
       await setChecked(page, "vec-compare", true);
@@ -1867,6 +1885,20 @@ async function groupNet(browser, port, F) {
       let terrainOnly = 0, streetsOnly = 0;
       for (let i = 0; i < net.length; i++) { if (ter[i] > net[i]) terrainOnly++; else if (ter[i] < net[i]) streetsOnly++; }
       if (!terrainOnly) throw new Error("the free terrain reaches no cell better than the streets do");
+      const fill = await readTifFromZip(b.buf, "reach_interpolated.tif"), diffFill = await readTifFromZip(b.buf, "reach_difference_interpolated.tif");
+      const streets = await readTifFromZip(b.buf, "network.tif"), energy = await readTifFromZip(b.buf, "energy.tif");
+      if (!fill || !diffFill) throw new Error("the energy was interpolated and the reach was not");
+      let filled = 0;
+      for (let i = 0; i < fill.length; i++) {
+        if (streets[i]) {
+          if (Math.abs(fill[i] - net[i]) > 1e-4 || Math.abs(diffFill[i] - Math.max(0, ter[i] - net[i])) > 1e-4) throw new Error(`the interpolation changed street cell ${i}`);
+        } else if (fill[i] > 0) {
+          filled++;
+          if (!Number.isFinite(energy[i])) throw new Error(`cell ${i} has an interpolated reach and no energy`);
+        }
+      }
+      if (!filled) throw new Error("no cell off the streets has an interpolated reach");
+      const shown = { constrained: fill, unconstrained: ter, difference: diffFill };
       await setChecked(page, "reach-visible", true);
       const c0 = await page.evaluate(() => ({ created: window.__smoke.created, writes: window.__smoke.metaWrites }));
       const views = {}, keys = {};
@@ -1876,18 +1908,52 @@ async function groupNet(browser, port, F) {
         views[v] = await reachImage(page);
         keys[v] = await mapKey(page);
         if (!views[v]) throw new Error(`no reach overlay for the "${v}" scenario`);
-        if (keys[v].lo !== "0%" || keys[v].hi !== "100%") throw new Error(`"${v}": the key is not the 0–100 % one: ` + JSON.stringify(keys[v]));
+        const auto = reachKeyEnds(shown[v]);
+        if (keys[v].lo !== auto.lo || keys[v].hi !== auto.hi) throw new Error(`"${v}": the key does not span what is shown: ` + JSON.stringify({ key: keys[v], auto }));
       }
       const c1 = await page.evaluate(() => ({ created: window.__smoke.created, writes: window.__smoke.metaWrites }));
       if (c1.created !== c0.created) throw new Error(`the scenario picker spawned ${c1.created - c0.created} worker(s) with the reach layer on`);
       if (new Set(Object.values(views).map((v) => v.srcSha)).size !== 3) throw new Error("the three scenarios draw the same reach overlay");
       if (keys.difference.cap === keys.constrained.cap) throw new Error("the difference view keeps the plain caption: " + keys.difference.cap);
+      // The pointer says when the value is an estimate from the streets around.
+      const W = 240;
+      const probe = fill.findIndex((v, i) => v > 0 && !streets[i] && !streets[i - 1] && !streets[i + 1] && !streets[i - W] && !streets[i + W] && i > 60 * W && i % W > 60 && i % W < 180);
+      if (probe < 0) throw new Error("no interpolated cell to point at");
+      const pt = await cellPoint(page, [Math.floor(probe / W), probe % W]);
+      await page.mouse.move(pt.x - 6, pt.y - 6);
+      await page.mouse.move(pt.x, pt.y, { steps: 3 });
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const read = (await uiText(page, ["map-legend-read"]))["map-legend-read"];
+      if (!/^≈ \d+(,\d+)?% · /.test(read)) throw new Error("the readout off the streets does not say it is an estimate: " + read);
+      // Without the interpolation: the count alone, clear off the streets.
+      await setChecked(page, "net-interp", false);
+      await runCompute(page);
+      const plain = await exportBundle(page, "m-reach-nointerp");
+      if (plain.files["reach_interpolated.tif"] || plain.files["reach_difference_interpolated.tif"]) throw new Error("reach interpolated with the option off");
+      if (plain.files["reach.tif"].sha256 !== b.files["reach.tif"].sha256) throw new Error("the interpolation changed the count itself");
+      const pix = await reachPixels(page);
+      for (let i = 0; i < net.length; i++) if ((pix.px[4 * i + 3] > 0) !== (net[i] > 0)) throw new Error(`without interpolation, cell ${i} is not drawn as counted`);
+      await setChecked(page, "net-interp", true);
+      // The interpolated picture comes back from its bundle as it was.
+      const w0 = await page.evaluate(() => window.__smoke.metaWrites);
+      await page.setInputFiles("#bundle-file", b.file);
+      await page.waitForFunction((w0) => window.__smoke.metaWrites > w0 || !!document.getElementById("status").querySelector('span[style*="ff6b6b"]'),
+        w0, { timeout: STEP_TIMEOUT, polling: 50 });
+      await waitIdle(page);
+      await setChecked(page, "reach-visible", true);
+      await waitIdle(page);
+      const back = await reachImage(page);
+      if (!back || back.srcSha !== views.constrained.srcSha) throw new Error("the interpolated reach did not come back from the bundle as exported");
+      const again = await exportBundle(page, "m-reach-reexport");
+      for (const f of ["reach.tif", "reach_interpolated.tif", "reach_difference_interpolated.tif"]) {
+        if (again.files[f]?.sha256 !== b.files[f].sha256) throw new Error(f + " does not survive a bundle round trip");
+      }
       // Back to the plain density state the next steps start from.
       await setChecked(page, "reach-visible", false);
       await setValue(page, "e-max", 0);
       await setChecked(page, "vec-compare", false);
       await waitIdle(page);
-      return { ...run, hist, terrainOnly, streetsOnly, views, keys, files: Object.keys(b.files).sort() };
+      return { ...run, hist, terrainOnly, streetsOnly, filled, read, views, keys, files: Object.keys(b.files).sort() };
     });
     await step("m.net-path", async () => {
       await setChecked(page, "want-density", false);
@@ -2620,6 +2686,24 @@ async function groupFirst(browser, port, F) {
         }
         if (seen.difference === seen.constrained) throw new Error("the difference is captioned like the streets");
         return seen;
+      });
+      await step("u.example-tip-is-about-energy", async () => {
+        const tip = () => page.evaluate(() => {
+          const box = document.getElementById("map-legend");
+          if (!box.querySelector(".map-legend-tip")) { // the step before (or its 30 s) already took it away
+            const d = document.createElement("div");
+            d.className = "map-legend-tip";
+            box.append(d);
+          }
+        });
+        await tip();
+        await setChecked(page, "reach-visible", true);
+        await waitIdle(page);
+        const left = await page.evaluate(() => !!document.querySelector("#map-legend .map-legend-tip"));
+        await setChecked(page, "reach-visible", false);
+        await waitIdle(page);
+        if (left) throw new Error("the sentence about the energy colours stays while the key shows the reach");
+        return { gone: true };
       });
       await step("u.example-gives-controls-back", async () => {
         await loadDem(page, F.dem);

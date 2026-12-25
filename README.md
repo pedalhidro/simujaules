@@ -78,7 +78,8 @@ first load).
 - **Outputs** — a reproducible bundle (`.zip`) of georeferenced GeoTIFFs
   (`energy.tif` f32, `passes.tif` f64, `network.tif` u8; density runs also write
   `reach.tif` f32 — the percentage of reference points that reach each cell
-  within the energy limit), route/path GeoJSON, and
+  within the energy limit — and, when the energy is interpolated off the streets,
+  `reach_interpolated.tif`), route/path GeoJSON, and
   a `metadata.jsonld` capturing every parameter (vocabulary in
   [`vocab/simujoules.jsonld`](vocab/simujoules.jsonld)). Rendered map layers
   export as PNG + world file. Everything opens directly in QGIS.

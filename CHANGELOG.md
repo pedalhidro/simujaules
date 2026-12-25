@@ -12,6 +12,30 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v106 — 2026-12-25
+
+> **O alcance preenche o mapa e usa todas as cores.** Num cálculo pelas ruas,
+> a camada *Alcance* agora é interpolada fora delas junto com a energia, pela
+> mesma opção em 1B. As cores vão da menor à maior porcentagem que aparece no
+> mapa, em vez de sempre 0 a 100%; para comparar dois resultados com as mesmas
+> cores, fixe a faixa em 3D.
+
+- The fill is the energy's own worker job (`kind: "interp"`, same distance and
+  smoothing) over the reach count of the open street cells; a street no point
+  reaches is a 0, not a gap. The compare run's difference is filled the same
+  way. No engine changed.
+- The counts are untouched: `reach.tif` is byte-identical with the option on
+  or off. The fill is a second array (`fill` / `differenceFill`, 2 bytes per
+  cell, whole points exact), saved as `reach_interpolated.tif` and
+  `reach_difference_interpolated.tif`. A bundle from an older version shows
+  the count alone, as before.
+- Off the streets the value under the pointer reads "≈ … estimado pelas ruas
+  em volta".
+- The key marks an end ≤ / ≥ only when something shown lies beyond it.
+- The time estimate counts the second fill.
+- The key's first-result sentence, which is about the energy colours, goes
+  away when the reach layer is the one on top.
+
 ## v105 — 2026-12-24
 
 > Cada valor sugerido na janela do Pix diz para que serve, e o menor já soma
