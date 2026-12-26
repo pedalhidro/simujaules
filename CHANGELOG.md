@@ -12,6 +12,13 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v120 — 2026-12-26
+
+> **Créditos públicos: cameratopo mais barata.** R$ 10 agora pagam uns 8 usos da
+> Câmera Topográfica, em vez de 4.
+
+- `lib/creditos.js`: copy of `client/` in `pedalhidro/atencao`, re-synced.
+
 ## v119 — 2026-12-25
 
 > **O *Fluxo padrão* conhece a água.** Os dois fluxos do grupo 0 que usam a parte do
