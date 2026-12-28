@@ -5,7 +5,7 @@
 //   sampa      São Paulo's urban site at 30 m, WITH its streets, water and
 //              bridges and 100 reference points placed by the census: free
 //              terrain, all the streets and the cycling streets compared, under
-//              a 150 kJ limit. Two files of this site, examples/sampa-30m.tif
+//              a 150 kJ limit on each leg of a round trip. Two files of this site, examples/sampa-30m.tif
 //              and examples/sampa-30m-setup.zip (about 5 MB): pulling the same
 //              streets live reads 67 MB twice, and costs the public credits.
 //              The setup is an ordinary bundle
@@ -51,7 +51,7 @@ const ARIQUEMES = { lat: -9.9133, lng: -63.0408, half: 0.15 };
 // What each example decides. Everything else in the panel — the rider's
 // weight and power, the palette, where to compute — stays the person's.
 const SAMPA_CONTROLS = {
-  "mode": "from", "e-max": "150", "e-max-mode": "leg",
+  "mode": "round", "e-max": "150", "e-max-mode": "leg",
   "want-topn": false, "want-pairflow": false,
   "n-refs": "100", "ref-sampling": "census", "want-density": true,
   "vec-graph-mode": false, "vec-constrain": true, "vec-compare": true,
@@ -135,7 +135,9 @@ async function sampa() {
   if (state.dem !== dem) return;
   await lendControls([...Object.keys(SAMPA_CONTROLS), ...RESTORE_TOUCHES], () => {
     setControls(SAMPA_CONTROLS);
-    applyMetadataToUI(md, bin);
+    // The restore writes the file's own mode, and a setup cached from before
+    // says "from": the example's is the one above.
+    applyMetadataToUI({ ...md, params: { ...md.params, mode: SAMPA_CONTROLS.mode } }, bin);
   });
   if (!state.networkMask || !state.impassable || !state.bridges || !state.refPoints.length) {
     throw new Error("the example's setup does not match its terrain");
