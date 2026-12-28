@@ -181,7 +181,7 @@ const STRINGS = {
   "examples.heading": { pt: "Escolha um terreno:", en: "Choose a terrain:" },
   "ex.sampa30": { pt: "Exemplo 1: Sítio Urbano de São Paulo", en: "Example 1: São Paulo urban site" },
   "ex.ariquemes": { pt: "Exemplo 2: Ariquemes, Rondônia", en: "Example 2: Ariquemes, Rondônia" },
-  "ex.tag.sampa30": { pt: "100 pontos onde as pessoas moram, 150 kJ, no terreno, em todas as vias e nas cicláveis · ~5 MB", en: "100 points where people live, 150 kJ, over the terrain, all streets and cycling streets · ~5 MB" },
+  "ex.tag.sampa30": { pt: "100 pontos onde as pessoas moram, ida e volta com 150 kJ por perna, no terreno, em todas as vias e nas cicláveis · ~5 MB", en: "100 points where people live, round trip with 150 kJ each way, over the terrain, all streets and cycling streets · ~5 MB" },
   "ex.tag.ariquemes": { pt: "do centro para todo lado · ~7 MB", en: "from the centre outwards · ~7 MB" },
   "flow.standard": { pt: "Fluxo padrão, nesta parte do mapa", en: "Standard flow, on this part of the map" },
   "flow.tag.standard": { pt: "relevo FABDEM, ruas, água e 200 pontos onde as pessoas moram, 200 kJ, no terreno, em todas as vias e nas cicláveis", en: "FABDEM relief, streets, water and 200 points where people live, 200 kJ, over the terrain, all streets and cycling streets" },

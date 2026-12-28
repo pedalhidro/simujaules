@@ -12,6 +12,15 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v121 — 2026-12-28
+
+> **Exemplo de São Paulo em ida e volta.** O cálculo agora é de ida e volta, com
+> 150 kJ em cada perna, em vez de só a ida.
+
+- `app/examples.js`: `SAMPA_CONTROLS.mode` is `round`; the setup file's restore
+  takes the mode from there, so a cached older setup (`from`) cannot undo it.
+- `examples/build-setup.mjs` writes `round`; the next rebuild of the setup carries it.
+
 ## v120 — 2026-12-26
 
 > **Créditos públicos: cameratopo mais barata.** R$ 10 agora pagam uns 8 usos da

@@ -101,7 +101,7 @@ try {
         dxM: d.dxM, dyM: d.dyM, isGeographic: true,
       },
       params: {
-        mode: "from", eMax: 150, eMaxMode: "leg", wantTopN: false,
+        mode: "round", eMax: 150, eMaxMode: "leg", wantTopN: false,
         wantDensity: true, nRefs: 100, refSource: "census",
         refPoints: state.refPoints, refPopM: Math.round(state.refPopM),
       },

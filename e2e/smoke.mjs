@@ -3404,7 +3404,7 @@ async function groupFirst(browser, port, F) {
         if (r.points !== 100 || r.reach !== 100 || !r.compared) throw new Error("not the 100-point comparison: " + JSON.stringify(r));
         if (r.streets < 1e6 || r.water < 1e5 || r.bridges < 1000) throw new Error("streets, water or bridges missing: " + JSON.stringify(r));
         const now = await controls();
-        if (now["e-max"] !== "150" || now["n-refs"] !== "100" || now["ref-sampling"] !== "census" || !now["want-density"] || !now["vec-compare"]) throw new Error("wrong settings: " + JSON.stringify(now));
+        if (now["mode"] !== "round" || now["e-max"] !== "150" || now["n-refs"] !== "100" || now["ref-sampling"] !== "census" || !now["want-density"] || !now["vec-compare"]) throw new Error("wrong settings: " + JSON.stringify(now));
         // The example's settings are not the visitor's saved ones.
         for (const id of LENT) if (id in r.saved && r.saved[id] !== before[id]) throw new Error(`the example saved its own ${id}: ${r.saved[id]}`);
         delete r.saved;
