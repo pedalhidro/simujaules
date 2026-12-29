@@ -96,6 +96,9 @@ Este serviço só cuida do ciclo de vida.
 | `STATIC_IP`         | — (vazio = IP efêmero)                   | IP reservado da VM (`simu-compute-ip`): recriações reclamam o mesmo endereço; sete `DNS_PLACEHOLDER_IP` com o MESMO valor pro registro A nunca mudar (fim do DNS podre no navegador). |
 | `STARTUP_SCRIPT_URL`| `gs://simujaules/vm/startup-script.sh`   | Startup-script (create-when-missing).     |
 | `BACKEND_BINARY_URL`| — (vazio)                                | Binário pré-compilado (vazio = compila do fonte no boot, ~10 min). |
+| `BACKEND_BINARY_SHA256` | — (vazio)                            | Hash do binário acima; sem ele a URL é ignorada. |
+| `VM_SERVICE_ACCOUNT`| `simu-compute-vm@…`                      | Conta da VM: só lê os dois segredos dela. |
+| `AUTH_TOKEN_SECRET` / `CF_TOKEN_SECRET` | `simu-cloud-token` / `simu-cf-dns-token` | Nomes (não valores) que vão pra metadata da VM. |
 | `REAP_IDLE_DAYS`    | `30`                                     | Dias parada até o reaper deletar.         |
 | `DRY_RUN`           | `0`                                      | `1` → máquina de estados fake, sem GCP.   |
 
@@ -122,9 +125,23 @@ CF_ZONE_ID=<id-da-zona> ./deploy-orchestrator.sh
 Pré-requisitos (uma vez): os 3 secrets no Secret Manager (`simu-cloud-token`,
 `simu-cf-dns-token`, `simu-reap-token`), a service account `simu-orchestrator`
 com o papel mínimo (start/stop/create/delete de instância, disks.create,
-firewalls.get/update, `actAs` na SA da VM, `secretAccessor` nos 3 secrets), e o
-`startup-script.sh` publicado em `gs://simujaules/vm/`. Detalhes no header do
-`deploy-orchestrator.sh` e em `vm/README.md`.
+firewalls.get/update, `secretAccessor` nos 3 secrets). O deploy cria a conta da
+VM, deixa o orquestrador agir como ela e publica o `startup-script.sh`. Detalhes
+no header do `deploy-orchestrator.sh` e em `vm/README.md`.
+
+### Trocar os tokens
+
+Até 12/2026 os dois tokens da VM iam na metadata dela. Depois do primeiro deploy
+da versão nova, uma vez:
+
+1. apague a VM (o app a recria sozinho no próximo uso; ela não guarda dados):
+   `gcloud compute instances delete simu-compute --zone=southamerica-east1-a`
+2. crie um token novo da Cloudflare (DNS:Edit só na zona) e um valor novo pro
+   token do app, e grave os dois:
+   `gcloud secrets versions add simu-cf-dns-token --data-file=-` e
+   `gcloud secrets versions add simu-cloud-token --data-file=-`
+3. rode o `deploy-orchestrator.sh` de novo (o orquestrador lê os segredos ao
+   subir), revogue o token antigo na Cloudflare e digite o token novo no app.
 
 ## Custo
 

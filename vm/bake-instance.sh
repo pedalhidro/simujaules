@@ -34,8 +34,8 @@
 #   FW_SOURCE_RANGE, BACKEND_BINARY_URL (repassado à VM via metadata),
 #   MAX_UPTIME_S (teto do watchdog em-guest), MAX_RUN_DURATION (teto SPOT
 #   enforçado pelo próprio GCP — backstop independente do watchdog).
-#   CLOUD_AUTH_TOKEN é OBRIGATÓRIO (sem ele o bake recusa rodar, mesmo em
-#   --dry-run — ver guard logo após o parse de argumentos).
+#   Os tokens NÃO passam por aqui: a VM os lê do Secret Manager com a conta de
+#   serviço dela (ver vm-identity.sh). O bake recusa rodar se faltar um segredo.
 #
 # Uso:
 #   ./bake-instance.sh            # cria de verdade (COBRADO)
@@ -54,12 +54,9 @@ FIREWALL_RULE="${FIREWALL_RULE:-simu-compute-allow-443}"
 NETWORK_TAG="${NETWORK_TAG:-simu-compute}"
 
 # Plano de dados (Caddy): hostname estável (TLS por DNS-01), origem do app pra
-# CORS, e os tokens (auth do plano de dados + token DNS Cloudflare). Os tokens
-# vão por metadata — passe-os no ambiente ao rodar o bake manual.
+# CORS.
 DATA_HOST="${DATA_HOST:-compute.simujaules.pedalhidrografi.co}"
 APP_ORIGIN="${APP_ORIGIN:-https://simujaules.pedalhidrografi.co}"
-CLOUD_AUTH_TOKEN="${CLOUD_AUTH_TOKEN:-}"   # token compartilhado app↔Caddy
-CF_API_TOKEN="${CF_API_TOKEN:-}"           # token Cloudflare DNS:Edit (DNS-01)
 MAX_UPTIME_S="${MAX_UPTIME_S:-7200}"       # teto rígido de uptime no watchdog
 MAX_RUN_DURATION="${MAX_RUN_DURATION:-4h}" # teto ENFORÇADO PELO GCP (Scheduling),
                                             # backstop mesmo se a VM nunca rodar
@@ -86,9 +83,11 @@ BOOT_DISK_SIZE="${BOOT_DISK_SIZE:-50GB}"
 # reescreve esta regra pro IP de origem na hora de ligar a VM e abre o mínimo.
 FW_SOURCE_RANGE="${FW_SOURCE_RANGE:-0.0.0.0/0}"
 
-# URL opcional de um binário pré-compilado; se setada, a startup-script baixa
-# em vez de compilar do zero. Repassada à VM como metadata `backend-binary-url`.
+# URL opcional de um binário pré-compilado + o sha256 dele; com os dois, a
+# startup-script baixa e confere em vez de compilar do zero. Sem o sha256 a URL
+# é ignorada.
 BACKEND_BINARY_URL="${BACKEND_BINARY_URL:-}"
+BACKEND_BINARY_SHA256="${BACKEND_BINARY_SHA256:-}"
 
 # Caminho da startup-script ao lado deste arquivo (independe do cwd).
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -103,17 +102,6 @@ for arg in "$@"; do
   esac
 done
 
-# Recusa baker sem token: CLOUD_AUTH_TOKEN vazio deixa o Caddy da VM comparando
-# "Bearer " (com espaço) contra um header — comportamento de auth que depende de
-# trivia de parsing de whitespace, atrás de um firewall placeholder 0.0.0.0/0
-# até o primeiro aperto do orquestrador. Roda TAMBÉM sob --dry-run (de propósito:
-# é o único jeito barato de exercitar este guard sem gastar dinheiro numa
-# chamada gcloud real — exporte um CLOUD_AUTH_TOKEN placeholder só pra prever).
-if [[ -z "$CLOUD_AUTH_TOKEN" ]]; then
-  echo "ERRO: defina CLOUD_AUTH_TOKEN (o plano de dados ficaria sem auth definida)" >&2
-  exit 1
-fi
-
 # run: executa, ou só imprime quando --dry-run. Usa printf %q pra escapar.
 run() {
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -122,6 +110,15 @@ run() {
     "$@"
   fi
 }
+
+# shellcheck source=vm/vm-identity.sh
+source "${SCRIPT_DIR}/vm-identity.sh"
+for secret in "$AUTH_TOKEN_SECRET" "$CF_TOKEN_SECRET"; do
+  if ! gcloud secrets describe "$secret" --project="$GCP_PROJECT" >/dev/null 2>&1; then
+    echo "ERRO: não achei o segredo $secret no Secret Manager (sem ele o plano de dados nega tudo)" >&2
+    [[ "$DRY_RUN" -eq 1 ]] || exit 1
+  fi
+done
 
 if [[ ! -f "$STARTUP_SCRIPT" ]]; then
   echo "ERRO: não achei a startup-script em $STARTUP_SCRIPT" >&2
@@ -160,6 +157,7 @@ if gcloud compute instances describe "$INSTANCE_NAME" \
     --project="$GCP_PROJECT" --zone="$GCP_ZONE" >/dev/null 2>&1; then
   echo "  já existe — pulando criação."
 else
+  ensure_vm_identity
   # --provisioning-model aceita SPOT ou STANDARD; --instance-termination-action
   # e --max-run-duration só são válidos p/ SPOT (preempção/shutdown PARAM a VM,
   # não a deletam). --max-run-duration é o teto ENFORÇADO PELO GCP — backstop
@@ -181,7 +179,9 @@ else
     --image-project="$IMAGE_PROJECT" \
     --boot-disk-size="$BOOT_DISK_SIZE" \
     --tags="$NETWORK_TAG" \
-    --metadata="vm-port=${VM_PORT},data-port=${DATA_PORT},data-host=${DATA_HOST},app-origin=${APP_ORIGIN},backend-binary-url=${BACKEND_BINARY_URL},max-mem-gb=${MAX_MEM_GB},max-uptime-s=${MAX_UPTIME_S},auth-token=${CLOUD_AUTH_TOKEN},cf-api-token=${CF_API_TOKEN}" \
+    --service-account="$VM_SERVICE_ACCOUNT" \
+    --scopes=cloud-platform \
+    --metadata="vm-port=${VM_PORT},data-port=${DATA_PORT},data-host=${DATA_HOST},app-origin=${APP_ORIGIN},backend-binary-url=${BACKEND_BINARY_URL},backend-binary-sha256=${BACKEND_BINARY_SHA256},max-mem-gb=${MAX_MEM_GB},max-uptime-s=${MAX_UPTIME_S},auth-token-secret=${AUTH_TOKEN_SECRET},cf-api-token-secret=${CF_TOKEN_SECRET}" \
     --metadata-from-file="startup-script=${STARTUP_SCRIPT}"
 fi
 echo

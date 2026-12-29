@@ -31,14 +31,16 @@ liga o backend nativo e aponta o orquestrador pra ela.
 
 ```sh
 cd vm/
-export CLOUD_AUTH_TOKEN=algum-valor  # obrigatório mesmo em --dry-run (o bake recusa rodar sem ele)
-
 # 1. Veja o que seria executado (NÃO cobra nada):
 ./bake-instance.sh --dry-run
 
 # 2. Provisione de verdade (CRIA a VM — começa a poder cobrar quando ligada):
-CLOUD_AUTH_TOKEN=<o token real de produção> ./bake-instance.sh
+./bake-instance.sh
 ```
+
+Os segredos `simu-cloud-token` e `simu-cf-dns-token` têm que existir no Secret
+Manager: a VM os lê de lá com a conta de serviço dela (`simu-compute-vm`, criada
+pelo `vm-identity.sh`). Token nenhum passa pela metadata.
 
 Ao final a VM `simu-compute` existe e está **STOPPED**. O bake imprime os
 próximos passos (que são do **orquestrador**, não seus):
@@ -53,12 +55,21 @@ próximos passos (que são do **orquestrador**, não seus):
 
 Por padrão a `startup-script.sh` instala o Rust e compila o backend na primeira
 boot. Pra pular a compilação, exporte `BACKEND_BINARY_URL` apontando pra um
-binário Linux já compilado — o bake repassa isso à VM via metadata e a
-startup-script baixa em vez de compilar:
+binário Linux já compilado e `BACKEND_BINARY_SHA256` com o hash dele — a
+startup-script baixa e confere em vez de compilar. Sem o hash a URL é ignorada:
 
 ```sh
-BACKEND_BINARY_URL="https://…/simujoules-backend" ./bake-instance.sh
+BACKEND_BINARY_URL="https://…/simujoules-backend" \
+BACKEND_BINARY_SHA256="$(sha256sum simujoules-backend | cut -d' ' -f1)" ./bake-instance.sh
 ```
+
+### O que a VM executa e quem executa
+
+- Go, Rust (rustup) e o backend pronto são conferidos por sha256; o Caddy é
+  compilado de versões fixadas, com os módulos conferidos pelo `sum.golang.org`.
+  Versões e hashes ficam no topo da `startup-script.sh`.
+- O backend roda com um usuário descartável que só fala com o localhost; o
+  Caddy, com o usuário `caddy`. Só o watchdog é root (ele desliga a máquina).
 
 ## Modelo de custo / segurança
 
@@ -111,6 +122,8 @@ fazendo.
 | `IMAGE_PROJECT`      | `debian-cloud`           | bake            | projeto da imagem |
 | `BOOT_DISK_SIZE`     | `50GB`                   | bake            | tamanho do disco de boot |
 | `BACKEND_BINARY_URL` | *(vazio → compila)*      | bake→startup    | binário pré-compilado opcional |
+| `BACKEND_BINARY_SHA256` | *(vazio → ignora a URL)* | bake→startup | hash do binário acima |
+| `VM_SERVICE_ACCOUNT` | `simu-compute-vm@…`      | bake            | conta da VM; nunca a padrão do projeto |
 | `MAX_MEM_GB`         | `460`                    | startup         | `--max-mem-gb` do backend (ver abaixo) |
 | `IDLE_MAX_S`         | `900`                    | startup→watchdog| ociosidade máx. antes de desligar |
 | `SIMU_REPO`/`SIMU_REF` | repo `pedalhidro/simujaules` @ `main` | startup | fonte pra compilar |

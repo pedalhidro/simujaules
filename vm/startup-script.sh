@@ -9,13 +9,20 @@
 #      a cada 1 min) ANTES de qualquer coisa que dependa de rede — backstop de
 #      custo mesmo se apt-get/Caddy/rustup+build falhar nos passos seguintes.
 #   1. Instala dependências de build + Rust (ou baixa um binário pré-compilado
-#      se a metadata `backend-binary-url` estiver setada).
+#      se a metadata tiver `backend-binary-url` E `backend-binary-sha256`).
 #   2. Compila/instala o backend simujoules em /opt/simujoules/simujoules-backend.
 #   3. Escreve o systemd unit `simujoules-backend.service` (backend em
 #      0.0.0.0:VM_PORT com --max-mem-gb dimensionado pra n2-standard-128) e o
 #      Caddy (TLS/auth/CORS) do passo 3b.
 #   4. Habilita + inicia o backend e o Caddy (o watchdog já foi habilitado no
 #      passo 0).
+#
+# Regras de segurança (auditoria de 12/2026):
+#   • Os tokens vêm do Secret Manager, com a identidade da VM, e só tocam a
+#     memória (/run, modo 0600). Nada de token em metadata, unit ou disco.
+#   • Tudo que é baixado e executado é conferido por um hash fixado AQUI.
+#   • Backend e Caddy rodam cada um com o seu usuário sem privilégio; o backend
+#     só fala com o próprio localhost. Só o watchdog é root (ele desliga a VM).
 
 set -euo pipefail
 exec > >(tee -a /var/log/simujoules-startup.log) 2>&1
@@ -29,15 +36,35 @@ metadata() {
 }
 VM_PORT="$(metadata vm-port)"; VM_PORT="${VM_PORT:-8077}"
 BACKEND_BINARY_URL="$(metadata backend-binary-url)"
+BACKEND_BINARY_SHA256="$(metadata backend-binary-sha256)"
 MAX_MEM_GB_META="$(metadata max-mem-gb)"
-# Plano de dados (Caddy/TLS): hostname estável, origem do app pra CORS e os
-# tokens (auth do plano de dados + token DNS Cloudflare pra DNS-01). Os tokens
-# chegam por metadata (o orquestrador os repassa); não há Secret Manager aqui.
+# Plano de dados (Caddy/TLS): hostname estável e origem do app pra CORS.
 DATA_HOST="$(metadata data-host)"; DATA_HOST="${DATA_HOST:-compute.simujaules.pedalhidrografi.co}"
 DATA_PORT="$(metadata data-port)"; DATA_PORT="${DATA_PORT:-443}"
 APP_ORIGIN="$(metadata app-origin)"; APP_ORIGIN="${APP_ORIGIN:-https://simujaules.pedalhidrografi.co}"
-CLOUD_AUTH_TOKEN="$(metadata auth-token)"
-CF_API_TOKEN="$(metadata cf-api-token)"
+
+# Versões e hashes fixados. Pra atualizar: troque a versão E o hash (go.dev/dl e
+# static.rust-lang.org/rustup/archive/<versão>/…/rustup-init.sha256).
+GO_VERSION="1.27.5"
+GO_SHA256="174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
+RUSTUP_VERSION="1.29.0"
+RUSTUP_SHA256="4acc9acc76d5079515b46346a485974457b5a79893cfb01112423c89aeb5aa10"
+CADDY_VERSION="v2.11.9"
+CADDY_CLOUDFLARE_VERSION="v0.2.4"
+
+# fetch_verified URL SHA256 DESTINO — o destino só existe se o hash bateu.
+fetch_verified() {
+  local tmp="$3.part"
+  rm -f "$tmp"
+  if curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$tmp" "$1" \
+      && printf '%s  %s\n' "$2" "$tmp" | sha256sum -c --quiet -; then
+    mv "$tmp" "$3"
+    return 0
+  fi
+  rm -f "$tmp"
+  echo "ERRO: $1 não baixou ou não bate com o sha256 fixado" >&2
+  return 1
+}
 
 # Configuração do watchdog (default: desliga após 15 min ociosa).
 IDLE_MAX_S="${IDLE_MAX_S:-900}"
@@ -153,21 +180,66 @@ apt-get update -y
 apt-get install -y --no-install-recommends \
   curl ca-certificates git build-essential pkg-config python3
 
+# --- 1b) Tokens do Secret Manager --------------------------------------------
+# secret NOME → o valor da versão mais nova. Tudo dentro do python: o token de
+# acesso não aparece em argumento de processo, e nada disto vai pro log.
+secret() {
+  python3 - "$1" <<'PY'
+import base64, json, sys, time, urllib.request
+MD = "http://metadata.google.internal/computeMetadata/v1/"
+def get(url, headers):
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as r:
+        return r.read().decode()
+for attempt in range(5):
+    try:
+        md = {"Metadata-Flavor": "Google"}
+        project = get(MD + "project/project-id", md)
+        token = json.loads(get(MD + "instance/service-accounts/default/token", md))["access_token"]
+        body = get(f"https://secretmanager.googleapis.com/v1/projects/{project}/secrets/"
+                   f"{sys.argv[1]}/versions/latest:access", {"Authorization": f"Bearer {token}"})
+        print(base64.b64decode(json.loads(body)["payload"]["data"]).decode().strip())
+        sys.exit(0)
+    except Exception as e:
+        print(f"segredo {sys.argv[1]}: tentativa {attempt + 1}: {e}", file=sys.stderr)
+        time.sleep(2 ** attempt)
+sys.exit(1)
+PY
+}
+# token CHAVE → o valor: do segredo que a metadata nomeia ou, numa VM criada
+# antes da mudança, do valor que ainda está na metadata dela.
+token() {
+  local name old
+  name="$(metadata "$1-secret")"
+  if [[ -n "$name" ]]; then secret "$name" || true; return 0; fi
+  old="$(metadata "$1")"
+  [[ -z "$old" ]] || echo "AVISO: $1 veio da METADATA (VM antiga). Apague esta VM, deixe o app recriar e troque o token." >&2
+  printf '%s' "$old"
+}
+CLOUD_AUTH_TOKEN="$(token auth-token)"
+CF_API_TOKEN="$(token cf-api-token)"
+# Um valor de EnvironmentFile entre aspas: escapa o que o systemd interpreta.
+env_line() { printf '%s="%s"\n' "$1" "$(printf '%s' "$2" | sed 's/[\\"$`]/\\&/g')"; }
+CADDY_ENV="/run/simujoules/caddy.env"      # memória: some quando a VM desliga
+install -d -m 0700 /run/simujoules
+( umask 077
+  { env_line CF_API_TOKEN "$CF_API_TOKEN"; env_line CLOUD_AUTH_TOKEN "$CLOUD_AUTH_TOKEN"; } > "$CADDY_ENV" )
+
 # --- 2) Obter o binário ------------------------------------------------------
 # FAIL-OPEN: um BACKEND_BINARY_URL ausente/errado/404 NÃO deve abortar o script
 # (estamos sob `set -e`, e o passo de build a seguir ainda é uma via legítima,
 # só mais lenta). Se abortasse aqui, Caddy e o backend nunca seriam configurados
 # e a VM nunca ficaria saudável, independente do timeout do cliente.
 DOWNLOADED_BINARY=0
-if [[ -n "$BACKEND_BINARY_URL" ]]; then
+if [[ -n "$BACKEND_BINARY_URL" && -z "$BACKEND_BINARY_SHA256" ]]; then
+  echo "AVISO: backend-binary-url sem backend-binary-sha256 — não executo um binário que não dá pra conferir." >&2
+elif [[ -n "$BACKEND_BINARY_URL" ]]; then
   # Caminho rápido: binário pré-compilado (evita instalar a toolchain Rust).
   echo "-- baixando binário pré-compilado de: $BACKEND_BINARY_URL --"
-  if curl -fSL "$BACKEND_BINARY_URL" -o "$BIN_PATH"; then
-    chmod +x "$BIN_PATH"
+  if fetch_verified "$BACKEND_BINARY_URL" "$BACKEND_BINARY_SHA256" "$BIN_PATH"; then
+    chmod 0755 "$BIN_PATH"
     DOWNLOADED_BINARY=1
   else
-    echo "AVISO: falha ao baixar BACKEND_BINARY_URL ($BACKEND_BINARY_URL) — não abortando (fail-open); caindo pro binário em cache ou build do fonte." >&2
-    rm -f "$BIN_PATH"
+    echo "AVISO: seguindo com o binário em cache ou com o build do fonte." >&2
   fi
 fi
 
@@ -193,8 +265,11 @@ else
   # toolchain instalado E setado como default.
   echo "-- instalando Rust (rustup, limpo) --"
   rm -rf /root/.rustup /root/.cargo
-  curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
-    | sh -s -- -y --profile minimal --default-toolchain stable
+  fetch_verified \
+    "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+    "$RUSTUP_SHA256" "${INSTALL_DIR}/rustup-init"
+  chmod 0755 "${INSTALL_DIR}/rustup-init"
+  "${INSTALL_DIR}/rustup-init" -y --profile minimal --default-toolchain stable
   export PATH="/root/.cargo/bin:${PATH}"
 
   echo "-- clonando fonte ($SIMU_REPO @ $SIMU_REF) --"
@@ -202,7 +277,7 @@ else
   git clone --depth 1 --branch "$SIMU_REF" "$SIMU_REPO" "$SRC_DIR"
 
   echo "-- compilando (cargo build --release) --"
-  ( cd "${SRC_DIR}/backend" && cargo build --release )
+  ( cd "${SRC_DIR}/backend" && cargo build --release --locked )
   cp "${SRC_DIR}/backend/target/release/simujoules-backend" "$BIN_PATH"
   chmod +x "$BIN_PATH"
 fi
@@ -242,6 +317,22 @@ Type=simple
 ExecStart=${BIN_PATH} 127.0.0.1:${VM_PORT} --max-mem-gb ${MAX_MEM_GB}
 Restart=on-failure
 RestartSec=2
+# Lê grades enviadas pelo navegador: se um dia uma delas o dominar, ele é um
+# usuário descartável que só fala com o localhost — inclusive sem o servidor de
+# metadata, de onde sairia a identidade da VM.
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
 
 [Install]
 WantedBy=multi-user.target
@@ -254,14 +345,44 @@ UNIT
 # do app; o preflight OPTIONS passa SEM token. O cert é emitido por DNS-01 via
 # Cloudflare (não precisa de porta 80 aberta) e fica em cache no disco (sobrevive
 # stop/start — não re-emite a cada boot, evitando rate-limit do Let's Encrypt).
-CADDY_BIN="/usr/local/bin/caddy"
+# O nome leva as versões: atualizar aqui recompila, e um caddy de antes (baixado
+# sem conferência) nunca é reaproveitado.
+CADDY_BIN="${INSTALL_DIR}/caddy-${CADDY_VERSION}-cloudflare-${CADDY_CLOUDFLARE_VERSION}"
 if [[ ! -x "$CADDY_BIN" ]]; then
-  # Build oficial customizado COM o módulo DNS da Cloudflare (a stable padrão
-  # não traz). Em cache no disco como o binário do backend.
-  echo "-- baixando Caddy (com módulo caddy-dns/cloudflare) --"
-  curl -fsSL -o "$CADDY_BIN" \
-    "https://caddyserver.com/api/download?os=linux&arch=amd64&p=github.com/caddy-dns/cloudflare"
-  chmod +x "$CADDY_BIN"
+  # A stable padrão não traz o módulo DNS da Cloudflare, e o build sob medida do
+  # caddyserver.com não publica hash. Compila daqui: o Go é conferido pelo sha256
+  # acima, e cada módulo, pelo registro público de hashes (sum.golang.org).
+  # Só no 1º boot (~2 min); depois fica em cache no disco, como o backend.
+  echo "-- compilando Caddy ${CADDY_VERSION} (com caddy-dns/cloudflare ${CADDY_CLOUDFLARE_VERSION}) --"
+  BUILD="${INSTALL_DIR}/caddy-build"
+  rm -rf "$BUILD"
+  mkdir -p "$BUILD/src"
+  fetch_verified "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" "$GO_SHA256" "$BUILD/go.tgz"
+  tar -xzf "$BUILD/go.tgz" -C "$BUILD"
+  cat > "$BUILD/src/main.go" <<'GO'
+package main
+
+import (
+	caddycmd "github.com/caddyserver/caddy/v2/cmd"
+
+	_ "github.com/caddy-dns/cloudflare"
+	_ "github.com/caddyserver/caddy/v2/modules/standard"
+)
+
+func main() { caddycmd.Main() }
+GO
+  (
+    cd "$BUILD/src"
+    export GOROOT="$BUILD/go" GOPATH="$BUILD/gopath" GOCACHE="$BUILD/gocache" HOME="$BUILD"
+    export GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=mod
+    export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
+    "$GOROOT/bin/go" mod init simujaules/caddy
+    "$GOROOT/bin/go" get "github.com/caddyserver/caddy/v2@${CADDY_VERSION}" \
+      "github.com/caddy-dns/cloudflare@${CADDY_CLOUDFLARE_VERSION}"
+    "$GOROOT/bin/go" build -trimpath -ldflags="-s -w" -o "$BUILD/caddy" .
+  )
+  install -m 0755 "$BUILD/caddy" "$CADDY_BIN"
+  rm -rf "$BUILD"
 fi
 
 echo "-- escrevendo /etc/caddy/Caddyfile ($DATA_HOST → 127.0.0.1:$VM_PORT) --"
@@ -273,10 +394,11 @@ if [[ -z "$CLOUD_AUTH_TOKEN" ]]; then
   # (o cert continua sendo emitido normalmente por DNS-01, sem retry-storm no
   # Let's Encrypt), mas o corpo interno vira um 401 incondicional — nem o
   # preflight OPTIONS passa (não há nada legítimo a proteger atrás dele).
-  echo "AVISO: CLOUD_AUTH_TOKEN vazio na metadata — plano de dados NEGADO (fail-closed, 401 incondicional)." >&2
+  echo "AVISO: sem token de auth (Secret Manager inacessível?) — plano de dados NEGADO (fail-closed, 401 incondicional)." >&2
   cat > /etc/caddy/Caddyfile <<'CADDY'
 {
 	email admin@pedalhidrografi.co
+	admin off
 }
 
 __DATA_HOST__:__DATA_PORT__ {
@@ -294,6 +416,7 @@ else
   cat > /etc/caddy/Caddyfile <<'CADDY'
 {
 	email admin@pedalhidrografi.co
+	admin off
 }
 
 __DATA_HOST__:__DATA_PORT__ {
@@ -353,7 +476,11 @@ sed -i \
   -e "s|__VM_PORT__|${VM_PORT}|g" \
   /etc/caddy/Caddyfile
 
-echo "-- escrevendo caddy.service (tokens via Environment; certs em /var/lib/caddy) --"
+echo "-- escrevendo caddy.service (tokens em ${CADDY_ENV}; certs em /var/lib/caddy) --"
+id caddy >/dev/null 2>&1 \
+  || useradd --system --home-dir /var/lib/caddy --shell /usr/sbin/nologin caddy
+install -d -m 0700 /var/lib/caddy
+chown -R caddy: /var/lib/caddy        # certs de quando o Caddy rodava como root
 cat > /etc/systemd/system/caddy.service <<UNIT
 [Unit]
 Description=Caddy TLS/auth/CORS para o plano de dados do Simujaules
@@ -362,21 +489,28 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Tokens vêm do metadata (acima) pro ambiente do Caddy: o token DNS da Cloudflare
-# (DNS-01) e o token de auth do plano de dados (o @unauth compara com ele).
-Environment=CF_API_TOKEN=${CF_API_TOKEN}
-Environment=CLOUD_AUTH_TOKEN=${CLOUD_AUTH_TOKEN}
+# O token DNS da Cloudflare (DNS-01) e o de auth do plano de dados (o @unauth
+# compara com ele). Quem lê o arquivo é o systemd, como root.
+EnvironmentFile=${CADDY_ENV}
 # Cert/estado no disco (persiste entre stop/start → não re-emite o cert).
 Environment=XDG_DATA_HOME=/var/lib/caddy
+Environment=XDG_CONFIG_HOME=/var/lib/caddy
 ExecStart=${CADDY_BIN} run --config /etc/caddy/Caddyfile --adapter caddyfile
 Restart=on-failure
 RestartSec=2
 LimitNOFILE=1048576
-
-[Install]
-WantedBy=multi-user.target
+User=caddy
+Group=caddy
+# A única coisa de root que ele precisa: abrir a porta 443.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/caddy
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
 UNIT
-mkdir -p /var/lib/caddy
 
 # --- 4) Habilitar + iniciar (watchdog já habilitado no passo 0) --------------
 echo "-- habilitando e iniciando serviços --"
@@ -385,7 +519,11 @@ systemctl daemon-reload
 # units habilitadas com a config antiga do disco ANTES deste script rodar —
 # `enable --now` seria no-op numa unit ativa e a Caddyfile/unit recém-escritas
 # nunca carregariam (visto na prática: allowlist de CORS ignorada até restart).
-systemctl enable simujoules-backend.service caddy.service
+# O Caddy NÃO fica habilitado: no boot o arquivo dos tokens (em /run) ainda não
+# existe, e ele falharia até este script rodar. Quem o inicia é sempre este script.
+systemctl disable caddy.service 2>/dev/null || true
+rm -f /etc/systemd/system/multi-user.target.wants/caddy.service
+systemctl enable simujoules-backend.service
 systemctl restart simujoules-backend.service caddy.service
 
 echo "== startup-script concluída :: backend 127.0.0.1:${VM_PORT}, Caddy ${DATA_HOST}:${DATA_PORT} =="

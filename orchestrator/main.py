@@ -158,6 +158,8 @@ ALLOWED_MACHINE_TYPES = {
 # qualquer tamanho N2 agende na MESMA geração (ver README "Limitações").
 MIN_CPU_PLATFORM = _env("MIN_CPU_PLATFORM", "Intel Ice Lake")
 BACKEND_BINARY_URL = _env("BACKEND_BINARY_URL", "")
+# Sem o sha256 a VM ignora a URL e compila do fonte.
+BACKEND_BINARY_SHA256 = _env("BACKEND_BINARY_SHA256", "")
 # Backstops de custo (ver vm/startup-script.sh e vm/idle-watchdog.sh):
 #   MAX_UPTIME_S_META  — teto do watchdog DENTRO da VM (repassado por metadata,
 #                        paridade com bake-instance.sh).
@@ -169,9 +171,13 @@ MAX_UPTIME_S_META = _env_int("MAX_UPTIME_S_META", 7200)
 MAX_RUN_DURATION_S = _env_int("MAX_RUN_DURATION_S", 14400)
 # startup-script.sh lido de um objeto GCS (a SA da VM precisa de objectViewer).
 STARTUP_SCRIPT_URL = _env("STARTUP_SCRIPT_URL", "gs://simujaules/vm/startup-script.sh")
-# SA da VM (vazio = SA default do projeto). Precisa só de storage.objectViewer no
-# bucket do startup-script; os tokens vão por metadata (não via Secret Manager).
-VM_SERVICE_ACCOUNT = _env("VM_SERVICE_ACCOUNT", "")
+# SA da VM: só lê os dois segredos abaixo (vm/vm-identity.sh a cria). NUNCA a SA
+# default do projeto, que costuma ser Editor. Pela metadata vão os NOMES dos
+# segredos; os valores a VM busca no Secret Manager a cada boot.
+VM_SERVICE_ACCOUNT = _env(
+    "VM_SERVICE_ACCOUNT", f"simu-compute-vm@{GCP_PROJECT}.iam.gserviceaccount.com")
+AUTH_TOKEN_SECRET = _env("AUTH_TOKEN_SECRET", "simu-cloud-token")
+CF_TOKEN_SECRET = _env("CF_TOKEN_SECRET", "simu-cf-dns-token")
 
 ORCH_PORT = _env_int("PORT", 8079)             # Cloud Run injeta $PORT
 
@@ -390,17 +396,15 @@ def _gcp_create_instance(machine_type=None):
     nic.access_configs = [ac]
     inst.network_interfaces = [nic]
 
-    # SA opcional + escopo de leitura do bucket (startup-script em GCS).
-    if VM_SERVICE_ACCOUNT:
-        sa = compute_v1.ServiceAccount()
-        sa.email = VM_SERVICE_ACCOUNT
-        sa.scopes = ["https://www.googleapis.com/auth/devstorage.read_only"]
-        inst.service_accounts = [sa]
+    # O Secret Manager só aceita o escopo cloud-platform; o que limita de fato
+    # são os papéis da SA (os dois segredos, ver vm/vm-identity.sh).
+    sa = compute_v1.ServiceAccount()
+    sa.email = VM_SERVICE_ACCOUNT
+    sa.scopes = ["https://www.googleapis.com/auth/cloud-platform"]
+    inst.service_accounts = [sa]
 
-    # Metadata: startup-script-url + parâmetros + tokens do Caddy (auth do plano
-    # de dados + token DNS do Cloudflare pra DNS-01). Tokens via metadata (não
-    # Secret Manager): mais simples, e o projeto é privado (modelo de confiança
-    # de projeto, igual aos outros serviços self-hosted do Pedal).
+    # Metadata: startup-script-url + parâmetros + o NOME dos segredos. Valor de
+    # token nunca: a metadata aparece no console pra quem lê o projeto.
     items = {
         "startup-script-url": STARTUP_SCRIPT_URL,
         "vm-port": str(VM_PORT),
@@ -410,8 +414,9 @@ def _gcp_create_instance(machine_type=None):
         "max-mem-gb": str(MAX_MEM_GB),
         "max-uptime-s": str(MAX_UPTIME_S_META),
         "backend-binary-url": BACKEND_BINARY_URL,
-        "auth-token": CLOUD_AUTH_TOKEN,
-        "cf-api-token": CF_API_TOKEN,
+        "backend-binary-sha256": BACKEND_BINARY_SHA256,
+        "auth-token-secret": AUTH_TOKEN_SECRET,
+        "cf-api-token-secret": CF_TOKEN_SECRET,
     }
     md = compute_v1.Metadata()
     md.items = [compute_v1.Items(key=k, value=v) for k, v in items.items()]

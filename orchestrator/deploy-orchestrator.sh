@@ -21,8 +21,12 @@
 #      iam.serviceAccounts.actAs na SA da VM, e secretAccessor nos 3 secrets.
 #      (setMetadata/setTags: o GCP os exige já no INSERT com metadata/tags;
 #      setMachineType: o resize do seletor "Máquina da nuvem" do app.)
-#   3. O startup-script da VM publicado em gs://simujaules/vm/startup-script.sh
-#      (a SA da VM precisa de storage.objectViewer nesse bucket).
+#
+# Este script cuida do resto: cria a SA da VM (vm/vm-identity.sh), deixa o
+# orquestrador agir como ela e publica o vm/startup-script.sh.
+#
+# Mudou da versão que punha os tokens na metadata? Apague a VM uma vez (o app a
+# recria) e troque os dois tokens — ver "Trocar os tokens" no README.
 #
 # Uso:
 #   GCP_PROJECT=pedal-hidrografico CF_ZONE_ID=<id> ./deploy-orchestrator.sh
@@ -53,6 +57,7 @@ ENV_VARS="${ENV_VARS},REAP_IDLE_DAYS=${REAP_IDLE_DAYS:-30}"
 # ver vm/startup-script.sh), mas é melhor o operador saber que precisa publicar
 # o binário pra evitar o build de ~10 min em toda VM recriada do zero.
 ENV_VARS="${ENV_VARS},BACKEND_BINARY_URL=${BACKEND_BINARY_URL:-}"
+ENV_VARS="${ENV_VARS},BACKEND_BINARY_SHA256=${BACKEND_BINARY_SHA256:-}"
 # IP reservado da VM (endereço regional simu-compute-ip). Com ele, VMs
 # recriadas reclamam o mesmo endereço e o registro A nunca muda — configure
 # DNS_PLACEHOLDER_IP com o MESMO valor pra parar a dança de DNS por completo
@@ -60,16 +65,35 @@ ENV_VARS="${ENV_VARS},BACKEND_BINARY_URL=${BACKEND_BINARY_URL:-}"
 ENV_VARS="${ENV_VARS},STATIC_IP=${STATIC_IP:-}"
 ENV_VARS="${ENV_VARS},DNS_PLACEHOLDER_IP=${DNS_PLACEHOLDER_IP:-127.0.0.1}"
 
-if [[ -z "${BACKEND_BINARY_URL:-}" ]]; then
-  echo ">> AVISO: BACKEND_BINARY_URL não definido." >&2
+if [[ -z "${BACKEND_BINARY_URL:-}" || -z "${BACKEND_BINARY_SHA256:-}" ]]; then
+  echo ">> AVISO: BACKEND_BINARY_URL e BACKEND_BINARY_SHA256 não definidos (os dois)." >&2
   echo "   VMs recriadas pelo orquestrador (após /cloud/delete ou o reaper de" >&2
   echo "   30 dias) vão compilar o backend do fonte no boot (~10 min) em vez de" >&2
   echo "   baixar um binário pronto. Publique-o uma vez com:" >&2
   echo "     gsutil cp backend/target/release/simujoules-backend gs://simujaules/vm/simujoules-backend" >&2
   echo "   e rode este script de novo com:" >&2
-  echo "     BACKEND_BINARY_URL=https://storage.googleapis.com/simujaules/vm/simujoules-backend" >&2
+  echo "     BACKEND_BINARY_URL=https://storage.googleapis.com/simujaules/vm/simujoules-backend \\" >&2
+  echo "     BACKEND_BINARY_SHA256=\$(sha256sum backend/target/release/simujoules-backend | cut -d' ' -f1)" >&2
   echo >&2
 fi
+
+run() { "$@"; }
+# shellcheck source=vm/vm-identity.sh
+source ../vm/vm-identity.sh
+ENV_VARS="${ENV_VARS},VM_SERVICE_ACCOUNT=${VM_SERVICE_ACCOUNT}"
+ENV_VARS="${ENV_VARS},AUTH_TOKEN_SECRET=${AUTH_TOKEN_SECRET},CF_TOKEN_SECRET=${CF_TOKEN_SECRET}"
+
+echo ">> Conta de serviço da VM: ${VM_SERVICE_ACCOUNT}"
+ensure_vm_identity
+gcloud iam service-accounts add-iam-policy-binding "$VM_SERVICE_ACCOUNT" \
+  --project="$GCP_PROJECT" --member="serviceAccount:${SERVICE_ACCOUNT}" \
+  --role=roles/iam.serviceAccountUser >/dev/null
+
+# ANTES do serviço: uma VM criada pelo orquestrador novo com o script antigo não
+# acharia os tokens.
+echo ">> Publicando o startup-script da VM"
+gcloud storage cp ../vm/startup-script.sh "${STARTUP_SCRIPT_URL:-gs://simujaules/vm/startup-script.sh}" \
+  --project="$GCP_PROJECT" --cache-control=no-store
 
 # Secrets montados como variáveis de ambiente (lidos do Secret Manager).
 SECRETS="CLOUD_AUTH_TOKEN=simu-cloud-token:latest"
