@@ -50,10 +50,10 @@ first load).
   large runs.
 - **Pair flow — importance segments and interventions** (an option of the
   density run). Counts the trips between reference points that fit an energy
-  budget and sums their optimal routes per cell: which stretches carry the
+  budget and sums their optimal routes per cell: which segments carry the
   trips people can actually make (with census sampling every reference stands
   for the same population). The max-density segment search then names the
-  most important stretch. With the network-vs-terrain compare it also maps
+  most important segment. With the network-vs-terrain compare it also maps
   the same trips **over free terrain** (the corridors the relief itself would
   load) and the **latent demand** — trips the network does not serve and the
   relief would — and the accessibility block reports how much of the

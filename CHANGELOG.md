@@ -12,6 +12,16 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v122 — 2026-12-30
+
+> **Em inglês, "segment" no lugar de "stretch".** Na versão em inglês, os trechos
+> agora se chamam "segments". Em português nada muda.
+
+- `app/i18n.js`: every English string that said "stretch" says "segment": the 3C.c
+  search, the ready-made flow, the 1B street counts and the help. The title of the
+  help topic drops its repeated "segment" ("maximum density").
+- Words only: no key, control id, saved setting, link or exported file changed.
+
 ## v121 — 2026-12-28
 
 > **Exemplo de São Paulo em ida e volta.** O cálculo agora é de ida e volta, com
