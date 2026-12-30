@@ -195,13 +195,13 @@ export const state = {
   // clears the segments too.
   maxseg: null,
   maxsegGen: 0,
-  // The search's optional FIXED POINT (v93): { lat, lng } where every stretch
+  // The search's optional FIXED POINT (v93): { lat, lng } where every segment
   // must start (or end), and its draggable marker. It is the person's choice,
   // not a result: it survives a new compute (clearMaxseg leaves it) and goes
   // away with the terrain. Never saved in a bundle, a config or a share link.
   maxsegAnchor: null,
   maxsegAnchorMarker: null,
-  // Where the stretch ENDS once a start is set (v97): "free" (anywhere — the
+  // Where the segment ENDS once a start is set (v97): "free" (anywhere — the
   // start-only search), "loop" (back at the start: a circuit) or "point"
   // (at maxsegEnd, with its own marker). Same lifetime as the start, and it
   // goes with it (an end alone is no search).

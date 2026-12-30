@@ -15,7 +15,7 @@
 //              collective's cloud, and the energy field from the centre.
 //   standard   the same comparison for the part of the map in view: FABDEM, its
 //              streets, its rivers, lakes and sea, 200 points by the census, 200 kJ.
-//   segments   the standard flow, then 3C.c's search: the 10 stretches of 5 km
+//   segments   the standard flow, then 3C.c's search: the 10 segments of 5 km
 //              that most routes share.
 //
 // Display and orchestration only: every computation goes through the ordinary

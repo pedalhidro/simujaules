@@ -46,12 +46,12 @@ export function clearMaxseg() {
 // test-maxseg.mjs).
 
 // ---- Fixed point (v93) and fixed end (v97) --------------------------------
-// "Starting or ending at": an optional point every stretch must leave from
+// "Starting or ending at": an optional point every segment must leave from
 // (a line has no direction, so "arrive at" is the same search). The panel
 // row shows it, a diamond marker holds it on the map (drag to move), and the
 // worker gets the search cell it falls in as `anchor`. The answer on screen
 // follows the point: moving or removing it re-runs a search that is showing.
-// v97: with the point set, "and ending at" says where the stretch ends —
+// v97: with the point set, "and ending at" says where the segment ends —
 // anywhere (the search above), the same point (a circuit: `anchorEnd` =
 // `anchor`) or a second point, held by the diamond inverted (`anchorEnd` =
 // its search cell). Changing the end, or moving either point, re-runs a
@@ -445,8 +445,8 @@ export function recolorMaxsegStrokes() {
   for (const s of ms.strokes) s.stroke.setStyle({ color: maxsegColour(s.t) });
 }
 
-// Under the button: how many stretches are on the map, what the search had to
-// change (`notes`), and every stretch's figures folded away. Any other message
+// Under the button: how many segments are on the map, what the search had to
+// change (`notes`), and every segment's figures folded away. Any other message
 // written to #maxseg-meta takes the fold with it.
 let figuresOpen = false; // as the person left it, from one search to the next
 function showFound(lines, maxKm, notes) {

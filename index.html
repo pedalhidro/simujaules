@@ -2226,7 +2226,7 @@
               <input type="number" id="maxseg-len" value="20" min="0.5" step="any" data-i18n-aria="maxseg.len" />
               <span data-i18n="maxseg.q.b">km mais gente usaria?</span>
             </p>
-            <!-- v93: an optional FIXED POINT — every stretch then starts (or
+            <!-- v93: an optional FIXED POINT — every segment then starts (or
                  ends: the line has no direction) at it. The next map tap after
                  "choose" sets it; the diamond marker can be dragged. -->
             <div class="point-rows" id="maxseg-anchor-row">
@@ -2234,7 +2234,7 @@
             </div>
             <button type="button" class="secondary" id="maxseg-anchor-pick" data-i18n="btn.maxseg_anchor_pick" aria-pressed="false" style="margin-top: 4px;">Escolher um ponto no mapa</button>
             <button type="button" class="secondary" id="maxseg-anchor-clear" data-i18n="btn.maxseg_anchor_clear" style="margin-top: 4px; display: none;">Tirar o ponto</button>
-            <!-- v97: once the start is set, where the stretch ENDS — anywhere
+            <!-- v97: once the start is set, where the segment ENDS — anywhere
                  (the start-only search), the same point (a circuit) or a second
                  point (a line joining the two; an inverted diamond holds it). -->
             <div id="maxseg-end-row" style="display: none; margin-top: 8px;">

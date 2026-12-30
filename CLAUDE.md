@@ -301,7 +301,7 @@ hashes.
 
 - PAIR FLOW RUNS IN THE BROWSER POOL — JS AND WASM, NEVER `/density` (v86;
   wasm since v87). The density run's opt-in
-  `#want-pairflow` answers "which stretches carry the trips people can make":
+  `#want-pairflow` answers "which segments carry the trips people can make":
   the engine counts the ordered ref→ref trips whose
   matrix value is ≤ `pairBudget` (and not flagged in `pairExclude`), seeds
   weight 1 at each destination cell and accumulates it up the SAME tree(s)
@@ -371,7 +371,7 @@ hashes.
   — and the 3C.c segment search reads `displayedPassesField()`, the
   renderer's own selection, so it always answers for the channel on screen.
   What it is NOT: a removal test. Use is an upper bound on importance; the
-  confirmation (barrier over the stretch, re-run, compare KPIs) is manual.
+  confirmation (barrier over the segment, re-run, compare KPIs) is manual.
 
 - THE SEGMENT SEARCH'S CEILING IS A PROOF, NOT A HEURISTIC (3C.c, v91).
   `maxDensitySegment` (`energy-worker.js`, JS only — no backend twin) returns
@@ -708,7 +708,7 @@ hashes.
     layer), partida/chegada — start/end (shown as **A** and **B** on the
     map), ponto de referência/reference point, limite de energia/energy
     limit (never orçamento/budget), pacote/bundle, servidor de
-    cálculo/compute server, trecho/stretch for the 3C.c search. The group
+    cálculo/compute server, trecho/segment for the 3C.c search. The group
     codes (1A–1D, 2A–2C, 3A–3D, 3C.a/b/c) stay — help and messages refer to
     them — but every group has a plain name. A string with a data acronym
     belongs inside a folded "technical" block (`details.tech`). The HTML
@@ -926,7 +926,7 @@ hashes.
     `.tip-text`; a static one is `<button class="tip-btn" data-tip="<id>">`
     next to a hidden `#<id>`, wired by `wireStaticTips()` in `app/guide.js`)
     or inside a `details.tech` fold — not in a visible paragraph. So do long
-    lists of figures (3C.c's stretches: one line, the rest folded; v116). A status
+    lists of figures (3C.c's segments: one line, the rest folded; v116). A status
     line that only says "nothing here yet" is listed in `EMPTY_NOTES`
     (`app/guide.js`): a MutationObserver gives it `.empty-note`
     (`display: none`) while its text is empty or equals its empty sentence in
