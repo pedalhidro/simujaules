@@ -12,6 +12,13 @@ Backfill note: v1–v11 entries were reconstructed from the `sw.js` version
 history and git log on 2026-06-12; v4–v10 shipped between 2026-05-08 and
 2026-05-13 without individually recorded dates.
 
+## v123 — 2027-01-02
+
+> **Créditos públicos: preços refeitos.** Com as contas reais de dezembro, R$ 10
+> agora pagam uns 80 usos do Simujaules.
+
+- `lib/creditos.js`: copy of `client/` in `pedalhidro/atencao`, re-synced.
+
 ## v122 — 2026-12-30
 
 > **Em inglês, "segment" no lugar de "stretch".** Na versão em inglês, os trechos
